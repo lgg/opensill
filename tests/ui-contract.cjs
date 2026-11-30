@@ -244,7 +244,13 @@ async function pathsSmoke(page){
  ensure(calls.some(c=>c.cmd==="open_document"&&c.args.text===items[0].path),"document action missing");
  await nodes.get("items").children.at(-1).children.find(b=>b.textContent==="Open folder").click();await settle();
  ensure(calls.some(c=>c.cmd==="open_folder"&&c.args.text==="C:\\Folder"),"folder action missing");
- return 7;
+ const failed=mockDom(page.html),failedCalls=[];
+ const failedWindow={__TAURI__:{core:{invoke:async(cmd)=>{failedCalls.push(cmd);if(cmd==="selected_paths")throw Error("load failed");}}}};
+ new Function("window","document",page.js)(failedWindow,failed.document);await settle();
+ await failed.nodes.get("copy-all").click();await settle();
+ await failed.nodes.get("folder-copy").click();await settle();
+ ensure(!failedCalls.includes("copy_text"),"failed selection overwrote clipboard");
+ return 8;
 }
 module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke};
 if(typeof require==="function"&&require.main===module){

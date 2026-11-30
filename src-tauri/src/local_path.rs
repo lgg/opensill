@@ -2,6 +2,19 @@
 //! alternate streams before opening. Re-check the canonical target to catch
 //! junctions to network shares. This is not a filesystem sandbox or race-proof.
 use std::path::Path;
+
+// Windows interprets these aliases as devices even with extensions.
+fn normal_name(name:&str)->bool{
+    if name.is_empty()||name.ends_with([' ','.'])||name.chars().any(|c|c.is_control()||matches!(c,':'|'<'|'>'|'"'|'|'|'?'|'*')){return false;}
+    let stem=name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$"){return false;}
+    for prefix in ["COM","LPT"]{
+        if let Some(suffix)=stem.strip_prefix(prefix){
+            if matches!(suffix,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³"){return false;}
+        }
+    }
+    true
+}
 #[cfg(windows)]
 fn drive(path:&Path,allow_verbatim:bool)->Option<u8>{
     use std::path::{Component,Prefix};
@@ -9,7 +22,7 @@ fn drive(path:&Path,allow_verbatim:bool)->Option<u8>{
     let Component::Prefix(prefix)=parts.next()? else{return None;};
     let letter=match prefix.kind(){Prefix::Disk(c)=>c,Prefix::VerbatimDisk(c) if allow_verbatim=>c,_=>return None};
     if !matches!(parts.next(),Some(Component::RootDir)){return None;}
-    if parts.any(|p|matches!(p,Component::Normal(s) if s.to_string_lossy().contains(':')||s.to_string_lossy().chars().any(char::is_control))){return None;}
+    if parts.any(|p|match p{Component::Normal(s)=>!s.to_str().is_some_and(normal_name),Component::ParentDir=>true,_=>false}){return None;}
     Some(letter)
 }
 #[cfg(windows)]
@@ -24,6 +37,22 @@ pub fn existing(path:&Path)->bool{
         std::fs::canonicalize(path).ok().and_then(|p|drive(&p,true)).is_some_and(local_drive)
     }
     #[cfg(not(windows))]{path.is_absolute()&&path.exists()}
+}
+/// Validate a destination before creating a new file. The caller must use
+/// non-clobbering creation; this check does not eliminate filesystem races.
+pub fn new_file(path:&Path)->bool{
+    if !path.file_name().and_then(|n|n.to_str()).is_some_and(normal_name){return false;}
+    #[cfg(windows)]
+    if !drive(path,false).is_some_and(local_drive){return false;}
+    path.parent().is_some_and(|p|existing(p)&&p.is_dir())
+}
+#[cfg(test)]
+mod name_tests{
+    use super::*;
+    #[test]fn rejects_aliases_and_ambiguous_names(){
+        for n in ["NUL.txt","con","AUX .json","COM1.log","LPT²","CONIN$","a.txt:stream","report.","report ","a?b","a\0b"]{assert!(!normal_name(n),"{n}");}
+        for n in ["COM10.txt","normal.json","отчёт.json","conifer.txt"]{assert!(normal_name(n),"{n}");}
+    }
 }
 #[cfg(all(test,windows))]
 mod tests{

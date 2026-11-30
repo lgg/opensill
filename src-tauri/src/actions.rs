@@ -171,7 +171,7 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         let bytes=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;
         let Some(path)=app.dialog().file().set_file_name(format!("{}.json",manifest.id)).add_filter("OpenSill manifest",&["json"]).blocking_save_file()else{return Ok(false);};
         let path=path.into_path().map_err(|e|e.to_string())?;
-        if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err("Choose a local file".into());}
+        if !crate::local_path::new_file(&path){return Err("Choose an unambiguous local output file".into());}
         let parent=path.parent().ok_or("No output directory")?;
         if !crate::local_path::existing(parent)||!parent.is_dir(){return Err("Choose a local output directory".into());}
         let mut file=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;

@@ -20,9 +20,9 @@ function render(){
  $("copy-all").textContent=omitted?"Copy shown paths":"Copy all paths";
  $("status").textContent=items.length+" local items"+(omitted?" · "+omitted+" unavailable or beyond selection limit":"")+(imageCount>20?" · Batch limit: 20 images; use individual tools or select fewer":"");
 }
-$("copy-all").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:items.map(x=>x.path).join("\n")});$("status").textContent="Paths copied";}));
+$("copy-all").addEventListener("click",()=>run(async()=>{if(!items.length)throw Error("No local paths to copy");await invoke("copy_text",{text:items.map(x=>x.path).join("\n")});$("status").textContent="Paths copied";}));
 $("images").addEventListener("click",()=>run(()=>{const paths=items.filter(x=>x.image).map(x=>x.path);if(!paths.length||paths.length>20)throw Error("Choose 1–20 images");return invoke("context_images",{paths});}));
 $("folder-open").addEventListener("click",()=>run(()=>invoke("open_folder",{text:folder})));
 $("folder-terminal").addEventListener("click",()=>run(()=>invoke("terminal_here",{text:folder})));
-$("folder-copy").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:folder});$("status").textContent="Folder path copied";}));
+$("folder-copy").addEventListener("click",()=>run(async()=>{if(!folder)throw Error("No local folder to copy");await invoke("copy_text",{text:folder});$("status").textContent="Folder path copied";}));
 run(async()=>{const result=await invoke("selected_paths");({items,folder,omitted}=result);$("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();});
