@@ -101,21 +101,21 @@ async function change(action,text) {
   $("status").textContent = "Result copied to clipboard";
 }
 async function poll() {
-  if (polling || busy || Date.now() < pointerUntil) return;
+  if (polling || busy || Date.now() < pointerUntil || document.hidden) return;
   polling = true;
   try {
-    const [next, enabled, selectionEnabled, executable] = await Promise.all([invoke("read_context",{preferSelection}),invoke("clipboard_enabled"),invoke("selection_enabled"),invoke("active_application")]);
-    const [actions,control]=await Promise.all([invoke("available_actions",{text:next.text,executable}),invoke("call_control",{executable})]);
+    const data=await invoke("panel_context",{preferSelection});
+    const {snapshot:next,clipboard_enabled:enabled,selection_enabled:selectionEnabled,executable,actions,call_control:control,history_enabled:historyEnabled}=data;
     if (busy || Date.now() < pointerUntil) return;
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
     $("selection").textContent = selection ? "Pause selection" : "Resume selection";
-    const key = JSON.stringify([next,executable,actions,control]);
+    const key = JSON.stringify([next,executable,actions,control,historyEnabled]);
     if (key !== signature) {
       signature = key;
       snapshot = next; activeApp=executable;customActions=actions;callControl=control; render();
-      $("status").textContent = next.status === "ready" ? (next.source === "selection" ? "Selected text · local only" : "Current clipboard · local only · no history") : next.status;
+      $("status").textContent = next.status === "ready" ? (next.source === "selection" ? "Selected text · local only" : "Current clipboard · local only · "+(historyEnabled?"history enabled":"history disabled")) : next.status;
     }
   } catch (e) { $("status").textContent = String(e); }
   finally { polling = false; }
@@ -123,11 +123,11 @@ async function poll() {
 $("refresh").addEventListener("click", () => run(() => invoke("refresh_context")));
 $("capture").addEventListener("click", () => run(async () => {
   await invoke("set_clipboard_enabled",{enabled:!capture});
-  snapshot = {text:"",kind:"empty"}; signature = ""; render();
+  snapshot = {text:"",kind:"empty"}; customActions=[]; signature = ""; render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
   await invoke("set_selection_enabled",{enabled:!selection});
-  snapshot = {text:"",kind:"empty"}; signature = ""; render();
+  snapshot = {text:"",kind:"empty"}; customActions=[]; signature = ""; render();
 }));
 $("source").addEventListener("click", () => {
   preferSelection = !preferSelection; signature = "";

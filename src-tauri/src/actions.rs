@@ -3,7 +3,7 @@ use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 use crate::settings::Preferences;
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
 fn rules(app:&AppHandle)->Vec<(String,Rule)>{
     let settings=app.state::<Preferences>().get();
@@ -13,9 +13,18 @@ fn rules(app:&AppHandle)->Vec<(String,Rule)>{
 }
 #[tauri::command]
 pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Available>{
+    matching_actions(&app,&text,&[],&executable)
+}
+pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
-    let c=Context{text:&text,kind:classify(&text),executable:&executable};
-    rules(&app).into_iter().filter(|(_,r)|r.matches(&c)).map(|(key,r)|Available{key,name:r.name}).collect()
+    let c=Context{text,kind:classify(text),executable};
+    rules(app).into_iter().filter(|(_,r)|{
+        if files.len()!=1{return r.matches(&c);}
+        match &r.trigger{
+            actions::Trigger::FileExtension{..}=>files.iter().all(|p|r.matches(&Context{text:p,kind:opensill_core::ContextKind::Path,executable})),
+            _=>r.matches(&c),
+        }
+    }).map(|(key,r)|Available{key,name:r.name}).collect()
 }
 #[tauri::command]
 pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)->Result<(),String>{

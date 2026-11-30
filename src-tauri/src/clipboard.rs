@@ -12,13 +12,14 @@ pub struct Snapshot {
     pub source: &'static str,
     pub files: Vec<String>,
     pub image_available: bool,
+    #[serde(skip)] pub sequence:Option<u32>,
 }
 impl Snapshot {
     fn empty(status: &'static str) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard", files:Vec::new(),image_available:false }
+        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard", files:Vec::new(),image_available:false,sequence:None }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: "ready", source: "clipboard", files:Vec::new(),image_available:false }
+        Self { kind: classify(&text), text, status: "ready", source: "clipboard", files:Vec::new(),image_available:false,sequence:None }
     }
 }
 #[derive(Clone)]
@@ -41,6 +42,12 @@ impl ClipboardState {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub fn refresh(&self) { self.refresh.store(true, Ordering::Release); }
+    pub(crate) fn current(&self)->Snapshot {
+        let s=self.snapshot();
+        if !self.enabled(){return Snapshot::empty("paused");}
+        if self.refresh.load(Ordering::Acquire)||s.sequence!=sequence(){return Snapshot::empty("reading");}
+        s
+    }
     pub fn enabled(&self) -> bool { self.enabled.load(Ordering::Acquire) }
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Release);
@@ -85,7 +92,7 @@ impl ClipboardState {
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().get();
                         match read_bundle(history.enabled() && record_change,&prefs.excluded_apps) {
-                            Ok((value,bundle)) => {
+                            Ok((mut value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
                                     if record_change && state.enabled() && !bundle.parts.is_empty() {
@@ -94,6 +101,7 @@ impl ClipboardState {
                                     }
                                     record_change = false;
                                     retry=0;
+                                    value.sequence=seq;
                                     state.publish(value);
                                 } else { state.refresh(); }
                             }
@@ -118,7 +126,7 @@ pub(crate) fn sequence() -> Option<u32> {
     (n != 0).then_some(n)
 }
 #[cfg(not(windows))]
-fn sequence() -> Option<u32> { None }
+pub(crate) fn sequence() -> Option<u32> { None }
 
 #[cfg(windows)]
 fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
@@ -136,6 +144,8 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
     let kinds=if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
     let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
+    let owner=unsafe{GetClipboardOwner()};
+    let name=crate::foreground::window_executable(owner as isize);
     let mut bundle=Bundle::default();
     let image_available;
     {
@@ -145,9 +155,8 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
         for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
             let data=read(*id,64)?.unwrap_or_default();if data.len()<4||data[..4]==[0,0,0,0]{return Ok((Snapshot::empty("private clipboard"),bundle));}
         }}
-        let owner=unsafe{GetClipboardOwner()};
-        // Check the owner before requesting delayed-rendered content.
-        let name=crate::foreground::window_executable(owner as isize);
+        // Reject changes between the process lookup and opening the clipboard.
+        if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((Snapshot::empty("excluded application"),bundle));}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         let mut remaining=MAX_PAYLOAD;
@@ -168,7 +177,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
     if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard",files:Vec::new(),image_available:false}}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard",files:Vec::new(),image_available:false,sequence:None}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
         else{Snapshot::empty("image or rich text copied")};
     snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
