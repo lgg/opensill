@@ -342,7 +342,40 @@ async function aiSmoke(page){
  await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
  return 7;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke};
+async function resultSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[];let resolve;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+  if(cmd==="action_result")return new Promise(r=>resolve=r);
+ }}}};
+ new Function("window","document",page.js)(window,document);await settle();
+ ensure(nodes.get("copy").disabled,"copy enabled before load");
+ await nodes.get("copy").click();ensure(calls.length===1,"unloaded result modified clipboard");
+ resolve("exact result");await settle();
+ ensure(!nodes.get("copy").disabled,"valid result cannot be copied");
+ await nodes.get("copy").click();await settle();
+ ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="exact result"),"result copy lost text");
+ const empty=mockDom(page.html);
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>""}}},empty.document);await settle();
+ ensure(empty.nodes.get("copy").disabled&&empty.nodes.get("status").textContent==="Empty result","empty result enabled copy");
+ const failed=mockDom(page.html);
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
+ ensure(failed.nodes.get("copy").disabled&&failed.nodes.get("status").textContent.includes("unavailable"),"failed result enabled copy");
+ return 6;
+}
+async function qrSmoke(page){
+ const {document,nodes}=mockDom(page.html);
+ const svg='<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>svg}}},document);await settle();
+ ensure(nodes.get("qr").hidden,"QR visible before image decode");
+ ensure(nodes.get("qr").src==="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg),"QR source not safely encoded");
+ nodes.get("qr").events.load();ensure(!nodes.get("qr").hidden,"loaded QR hidden");
+ nodes.get("qr").events.error();ensure(nodes.get("qr").hidden&&nodes.get("status").textContent.includes("could not"),"QR decode error not surfaced");
+ const failed=mockDom(page.html);
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
+ ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
+ return 5;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -350,5 +383,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
