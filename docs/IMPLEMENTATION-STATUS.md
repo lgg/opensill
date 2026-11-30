@@ -25,11 +25,19 @@ This document records source implementation and validation separately. The requi
 - Explorer folder detection feeds the confirmed terminal working directory; JSON validation does not copy over clipboard contents. Pinned applications are saved locally and can be placed directly on selected panel profiles.
 - Settings includes a copyable local diagnostic report with monitor dimensions, status, memory/CPU and capture counters; no clipboard text, filenames, credentials or monitor identifiers are included.
 
+## Follow-up source audit
+
+- Clipboard: lightweight context published before rich history capture; bounded retries for unchanged sequences; stale sequence rejection for file/image actions; alternate image encodings for explicit image processing; revision-driven history updates.
+- Mixed DPI: common utility placement across all invoking monitors, including smaller displays and disconnected monitor fallback. Concurrent AI and file operations are guarded against reloading their input. Mouse wheel scrolls horizontal tool strips; short context previews are opt-in per profile.
+- Media: application identity and supported controls checked before dispatch. Keyboard chords use SendInput with failure reporting and partial-release cleanup rather than silent keybd_event success.
+- Explorer: bounded subprocess cleanup and exact-target checks. Custom file-extension rules support copied file lists and bounded non-recursive file placeholders, with disclosure confirmation for HTTP/RPC.
+- AI: fixed an out-of-scope provider variable in the response parser; distinct instruction and data roles; provider controls locked while an operation is pending.
+
 ## Known limitations and outstanding work
 
 - Windows-native code has not been compiled or run in the current environment. Rust test code is present, but passing Rust tests and a working executable are not established. Resolve compiler and dependency errors and produce a lockfile from a successful local resolution.
 - UIA selection availability depends on the application's accessibility provider; no simulated Ctrl+C fallback. Current clipboard remains available independently.
-- Windows delayed-rendered clipboard data and UIA calls are isolated in supervised helper processes. The host discards timed-out workers and starts new ones when needed; no unbounded process-exit wait. Verify actual Windows clipboard lock recovery, UIA recovery and coexistence under stress. Cross-process UIA selections may be rejected by the conservative PID check; clipboard remains available. History payloads are capped at 8 MiB, explicit image input at 64 MiB with dimension/decoded-size bounds; large or unsupported formats may be rejected.
+- Windows delayed-rendered clipboard data and UIA calls are isolated in supervised helper processes. The host discards timed-out workers and starts new ones when needed; no unbounded process-exit wait. Verify actual Windows clipboard lock recovery, UIA recovery and coexistence under stress. Media, OCR and native Windows history WinRT calls also use supervised workers with timeouts; a timed-out side effect is not automatically repeated. Cross-process UIA selections are accepted only when the focused and enclosing elements can be traced to the foreground window, with exclusions and password checks on that ancestry. Some providers may still fail closed; clipboard remains available. History payloads are capped at 8 MiB, explicit image input at 64 MiB with dimension/decoded-size bounds; large or unsupported formats may be rejected.
 - Native Windows history requires OS capability/permission; own history is optional and disabled by default on restart. External clipboard manager coexistence is not yet demonstrated.
 - AppBar reservation, monitor identity behavior and focus restore require real Windows verification. Fallback identity may be ambiguous when hardware identifiers are unavailable.
 - External RPC plugins are trusted local executables, not sandboxed. Windows Job Objects limit process lifetime/child count after attachment, but launch and attachment are not atomic. A plugin that cannot be attached is rejected; no guarantee against hostile code.
@@ -48,6 +56,6 @@ This document records source implementation and validation separately. The requi
 
 ## Evidence at the source-review checkpoint
 
-The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 106 command references and 256 DOM ID references matched 89 Rust handler registrations. Mock panel and action lifecycle scenarios passed (14 and five reported checks). These are not a browser/WebView2 or Rust integration run.
+The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 106 literal command references and 257 literal DOM ID references matched 90 registered Rust handlers. Mock panel, plugin lifecycle and history scenarios passed (22, five and six reported checks). Dynamic command dispatch is additionally exercised by the mock scenarios. These are not a browser/WebView2 or Rust integration run.
 
 Rust unit, HTTP mock and Windows worker timeout/restart tests were added but not executed: this environment lacks Cargo/Rust and cannot run Windows. No GitHub Actions workflows were created or executed. Do not request a runner until the owner approves the transition to build/acceptance.
