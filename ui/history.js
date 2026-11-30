@@ -25,9 +25,12 @@ async function load(epoch=dataEpoch){
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   const rev=await invoke("history_revision");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
-  const [enabled,rows]=await Promise.all([invoke("history_enabled"),queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart})]);
+  const enabled=await invoke("history_enabled");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   if(!recordingBusy){$("enabled").checked=enabled;recordingKnown=true;$("enabled").disabled=false;}
+  // Recording control is available even if querying the SQLite store fails.
+  const rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
@@ -68,7 +71,7 @@ $("full-search").addEventListener("click",()=>run(async()=>{
  fullQuery=query||null;await load();
 }));
 $("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(async()=>{fullQuery=$("search").value.trim()||null;await load();});}});
-run(async()=>{await load();await loadPolicy();});
+run(async()=>{try{await load();}finally{await loadPolicy();}});
 
 $("native-load").addEventListener("click",()=>run(async()=>{
     $("native-items").replaceChildren();
