@@ -1,6 +1,6 @@
 //! Explicit Windows history access. Does not enable history or import records.
-use serde::Serialize;
-#[derive(Serialize)]
+use serde::{Serialize,Deserialize};
+#[derive(Serialize,Deserialize)]
 pub struct Item{pub id:String,pub preview:String}
 #[cfg(windows)]
 pub fn list()->Result<Vec<Item>,String>{

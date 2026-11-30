@@ -77,9 +77,10 @@ pub async fn recognize_images(app:AppHandle)->Result<String,String>{
         let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         let mut text=String::new();
+        let mut worker=crate::winrt_worker::Worker::default();
         for path in paths{
             if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
-            let recognized=crate::winrt::ocr(&path)?;
+            let recognized=worker.ocr(path)?;
             text.push_str(&format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized));
             if text.len()>256*1024{return Err("OCR output exceeds limit".into());}
         }Ok(text)

@@ -5,7 +5,7 @@ use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
 pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<bool>,pub speaker:Option<crate::audio::Speaker>}
 #[derive(Clone,Default)]
-pub struct MediaState{value:Arc<Mutex<Status>>,audio_gate:Arc<Mutex<()>>}
+pub struct MediaState{value:Arc<Mutex<Status>>,audio_gate:Arc<Mutex<()>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
 impl MediaState{
     pub fn get(&self)->Status{self.value.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn start(&self){
@@ -21,10 +21,16 @@ impl MediaState{
         });
         let media=self.clone();
         std::thread::spawn(move||loop{
-            let value=crate::winrt::media().ok();
+            let value=media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).media().ok();
             media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
             std::thread::sleep(Duration::from_secs(3));
         });
+    }
+    pub fn control(&self,action:&str)->Result<Option<bool>,String>{
+        let mut worker=self.media_worker.try_lock().map_err(|_|"Media service is busy; retry")?;
+        let result=worker.control(action)?;
+        if result==Some(true){self.value.lock().unwrap_or_else(|e|e.into_inner()).media=worker.media().ok();}
+        Ok(result)
     }
     pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{
         let _gate=self.audio_gate.lock().unwrap_or_else(|e|e.into_inner());

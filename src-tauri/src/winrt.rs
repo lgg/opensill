@@ -1,6 +1,6 @@
 //! Native Windows 10 media and OCR adapters. Initialize COM per blocking operation.
-use serde::Serialize;
-#[derive(Clone,Default,Serialize)]
+use serde::{Serialize,Deserialize};
+#[derive(Clone,Default,Serialize,Deserialize)]
 pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool}
 #[cfg(windows)]
 pub(crate) struct Com;

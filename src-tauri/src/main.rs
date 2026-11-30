@@ -24,6 +24,7 @@ mod plugin_job;
 mod foreground;
 mod panel_context;
 mod winrt;
+mod winrt_worker;
 mod system_clipboard;
 mod media_state;
 mod desktop;
@@ -301,10 +302,11 @@ fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { sta
 fn timer_toggle(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.toggle() }
 
 #[tauri::command]
-async fn media_key(action: String) -> Result<(), String> {
+async fn media_key(action: String,state:tauri::State<'_,media_state::MediaState>) -> Result<(), String> {
+    let state=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         if matches!(action.as_str(),"play_pause"|"next"|"previous"){
-            match winrt::media_control(&action)?{
+            match state.control(&action)?{
                 Some(true)=>return Ok(()),
                 Some(false)=>return Err("The active media session rejected this action".into()),
                 None=>{} // No native session: retain the fixed media-key fallback.
@@ -419,7 +421,7 @@ async fn show_result_window(app:tauri::AppHandle)->Result<(),String>{
 }
 #[tauri::command]
 async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
-    tauri::async_runtime::spawn_blocking(system_clipboard::list).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(||winrt_worker::Worker::default().history()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn native_history_restore(id:String)->Result<(),String>{
@@ -483,6 +485,9 @@ fn main() {
     }
     if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-clipboard-writer"){
         std::process::exit(if clipboard_write::serve().is_ok(){0}else{1});
+    }
+    if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-winrt-worker"){
+        std::process::exit(if winrt_worker::serve().is_ok(){0}else{1});
     }
     let app=tauri::Builder::default()
         // Internal native workers have already branched out above.

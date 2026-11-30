@@ -1,0 +1,77 @@
+//! Native WinRT operations can wait indefinitely on a COM broker or app provider.
+//! Use independent workers for media, OCR and optional Windows clipboard history.
+use serde::{Deserialize,Serialize};
+use std::io;
+use crate::{winrt::MediaInfo,system_clipboard::Item};
+
+const REQUEST_LIMIT:usize=64*1024;
+const RESPONSE_LIMIT:usize=512*1024;
+#[derive(Serialize,Deserialize)]
+enum Request{Media,MediaControl(String),Ocr(String),History,Restore(String)}
+#[derive(Serialize,Deserialize)]
+enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),History(Vec<Item>),Restored}
+type Reply=Result<Response,String>;
+fn valid(r:&Request)->bool{
+    match r{
+        Request::Media|Request::History=>true,
+        Request::MediaControl(s)=>matches!(s.as_str(),"play_pause"|"next"|"previous"),
+        Request::Ocr(s)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0'),
+        Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
+    }
+}
+pub fn serve()->io::Result<()>{
+    crate::worker_ipc::serve(REQUEST_LIMIT,RESPONSE_LIMIT,|r:Request|{
+        if !valid(&r){return Err(crate::worker_ipc::invalid());}
+        let result=match r{
+            Request::Media=>crate::winrt::media().map(Response::Media),
+            Request::MediaControl(action)=>crate::winrt::media_control(&action).map(Response::Control),
+            Request::Ocr(path)=>crate::winrt::ocr(std::path::Path::new(&path)).and_then(|text|{
+                if text.len()>256*1024{Err("OCR output exceeds limit".into())}else{Ok(Response::Text(text))}
+            }),
+            Request::History=>crate::system_clipboard::list().map(Response::History),
+            Request::Restore(id)=>crate::system_clipboard::restore(&id).map(|_|Response::Restored),
+        };Ok(result)
+    })
+}
+#[derive(Default)]
+pub struct Worker{
+    #[cfg(windows)]
+    client:crate::worker_ipc::Client<Request,Reply>,
+}
+impl Worker{
+    fn ask(&mut self,request:Request,seconds:u64)->Result<Response,String>{
+        if !valid(&request){return Err("Invalid native request".into());}
+        #[cfg(windows)]{
+            use crate::worker_ipc::TransportError;
+            self.client.request("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,std::time::Duration::from_secs(seconds))
+                .map_err(|e|match e{
+                    TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
+                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
+                }.to_owned())?
+        }
+        #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
+    }
+    pub fn media(&mut self)->Result<MediaInfo,String>{
+        match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
+    }
+    pub fn control(&mut self,action:&str)->Result<Option<bool>,String>{
+        match self.ask(Request::MediaControl(action.into()),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
+    }
+    pub fn ocr(&mut self,path:&std::path::Path)->Result<String,String>{
+        match self.ask(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into()),30)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
+    }
+    pub fn history(&mut self)->Result<Vec<Item>,String>{
+        match self.ask(Request::History,5)?{Response::History(v)=>Ok(v),_=>Err("Invalid history response".into())}
+    }
+    pub fn restore(&mut self,id:&str)->Result<(),String>{
+        match self.ask(Request::Restore(id.into()),5)?{Response::Restored=>Ok(()),_=>Err("Invalid history response".into())}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn rejects_invalid_commands(){
+        assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into())));
+        assert!(valid(&Request::MediaControl("next".into())));assert!(valid(&Request::History));
+    }
+}

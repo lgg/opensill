@@ -35,7 +35,7 @@ pub fn bundle(value:Bundle)->Result<(),String>{
 pub fn native_history(id:&str)->Result<(),String>{
     if id.is_empty()||id.len()>1024{return Err("Invalid Windows history item".into());}
     let _guard=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
-    crate::system_clipboard::restore(id)
+    crate::winrt_worker::Worker::default().restore(id)
 }
 #[cfg(windows)]
 pub fn serve()->std::io::Result<()>{
