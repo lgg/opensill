@@ -33,18 +33,20 @@ impl KeyboardContext{
     }
 }
 /// Target-sensitive actions may use a retained HWND only from the actual focused panel.
-pub fn action_target(app:&AppHandle)->Option<isize>{
+pub fn action_target(app:&AppHandle,caller:&WebviewWindow)->Option<isize>{
+    if !caller.label().starts_with("panel-"){return None;}
     if let Some(target)=crate::foreground::target(){return Some(target);}
-    let state=app.state::<KeyboardContext>();
-    app.webview_windows().into_values().find_map(|w|state.for_panel(&w).map(|s|s.target))
+    // The calling webview, not an arbitrary focused panel, owns its frozen
+    // target. A click on a different no-activate panel must not borrow it.
+    app.state::<KeyboardContext>().for_panel(caller).map(|s|s.target)
 }
 
 fn token(hwnd:isize)->Option<String>{
     let pid=crate::foreground::window_pid(hwnd)?;
     Some(format!("{hwnd:x}:{pid:x}"))
 }
-pub fn checked_target(app:&AppHandle,expected:Option<&str>)->Result<isize,String>{
-    let hwnd=action_target(app).ok_or("No active target window")?;
+pub fn checked_target(app:&AppHandle,caller:&WebviewWindow,expected:Option<&str>)->Result<isize,String>{
+    let hwnd=action_target(app,caller).ok_or("No active target window for this panel")?;
     let actual=token(hwnd).ok_or("Target window closed")?;
     if expected!=Some(actual.as_str()){return Err("Target changed. Refresh the panel and try again.".into());}
     Ok(hwnd)

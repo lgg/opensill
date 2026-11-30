@@ -69,7 +69,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
     let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
     if !r.matches_files(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files){return Err("Context no longer matches".into());}
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
-        let target=crate::panel_context::checked_target(&app,target_token.as_deref())?;
+        let target=crate::panel_context::checked_target(&app,&window,target_token.as_deref())?;
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
         Some(target)
     }else{None};
@@ -77,7 +77,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
     let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
     match r.action{
         Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction).await,
-        Action::PowerShell{template}=>crate::confirm_terminal(app,template,target_token).await.map(|_|()),
+        Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
             match action{

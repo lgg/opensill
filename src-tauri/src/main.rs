@@ -180,12 +180,12 @@ fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,Strin
 }
 
 #[tauri::command]
-async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Option<String>) -> Result<bool, String> {
+async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, text: String,target_token:Option<String>) -> Result<bool, String> {
     // A real native confirmation is mandatory; webview cannot pass a boolean to bypass it.
     if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
-    let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,Some(token))?),None=>None}.filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
+    let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,&window,Some(token))?),None=>None}.filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
@@ -195,7 +195,7 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Optio
             if let Some(hwnd)=explorer{
                 let pid=foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
                 let folder=files::explorer_folder(hwnd)?;
-                if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
+                if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}
         }else{std::path::PathBuf::from(configured)};
@@ -462,9 +462,9 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn end_call(app:tauri::AppHandle,executable:String,target_token:String)->Result<bool,String>{
+async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
-    let target=panel_context::checked_target(&app,Some(&target_token))?;
+    let target=panel_context::checked_target(&app,&window,Some(&target_token))?;
     let pid=foreground::window_pid(target).ok_or("Target window closed")?;
     if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
     tauri::async_runtime::spawn_blocking(move||{
