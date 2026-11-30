@@ -6,6 +6,7 @@ use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 #[derive(Default)]
 pub struct AiState(Mutex<(String,String)>);
+impl AiState{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=(String::new(),String::new());}}
 #[derive(Serialize)]
 pub struct Seed{pub text:String,pub instruction:String}
 #[tauri::command]

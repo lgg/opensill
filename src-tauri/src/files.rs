@@ -5,6 +5,7 @@ use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
 pub struct Files(Mutex<FileBatch>);
+impl Files{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=FileBatch::default();}}
 #[derive(Clone,Default)]
 struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>}
 impl FileBatch{fn local(paths:Vec<PathBuf>)->Self{Self{paths,_temp:None}}}

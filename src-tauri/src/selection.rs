@@ -5,7 +5,7 @@ use opensill_core::classify;
 
 #[derive(Clone)]
 pub struct SelectionState {
-    value: Arc<Mutex<Option<(Instant, Snapshot)>>>,
+    value: Arc<Mutex<Option<(Instant, Option<isize>, Snapshot)>>>,
     enabled: Arc<AtomicBool>,
 }
 impl Default for SelectionState {
@@ -22,12 +22,12 @@ impl SelectionState {
     pub fn snapshot(&self) -> Option<Snapshot> {
         if !self.enabled() { return None; }
         self.value.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            .filter(|(at,_)| at.elapsed() < Duration::from_secs(2))
-            .map(|(_,s)| s.clone())
+            .filter(|(at,target,_)| at.elapsed() < Duration::from_secs(2)&&*target==crate::foreground::target())
+            .map(|(_,_,s)| s.clone())
     }
     fn publish(&self, value: Option<Snapshot>) {
         let mut slot = self.value.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = if self.enabled() { value.map(|s|(Instant::now(),s)) } else { None };
+        *slot = if self.enabled() { value.map(|s|(Instant::now(),crate::foreground::target(),s)) } else { None };
     }
     #[cfg(windows)]
     pub fn start(&self,app:tauri::AppHandle) {
@@ -41,6 +41,7 @@ impl SelectionState {
                     let prefs=app.state::<crate::settings::Preferences>().get();
                     if prefs.excludes(&crate::foreground::executable()){state.publish(None);std::thread::sleep(Duration::from_millis(450));continue;}
                     if automation.is_none() { automation = UIAutomation::new().ok(); }
+                    let target=crate::foreground::target();
                     let captured = automation.as_ref().and_then(|a| {
                         let element = a.get_focused_element().ok()?;
                         if element.get_process_id().ok()? as u32 == std::process::id() {
@@ -57,7 +58,7 @@ impl SelectionState {
                         if text.trim().is_empty() || text.chars().count() > 8192 { return None; }
                         Some(Snapshot { kind: classify(&text), text, status: "ready", source: "selection",files:Vec::new(),image_available:false })
                     });
-                    state.publish(captured);
+                    if target==crate::foreground::target(){state.publish(captured);}else{state.publish(None);}
                 }
                 std::thread::sleep(Duration::from_millis(450));
             }

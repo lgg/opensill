@@ -5,6 +5,7 @@ mod clipboard_formats;
 mod clipboard_listener;
 mod displays;
 mod appbar;
+mod tray;
 mod selection;
 mod history;
 mod audio;
@@ -458,13 +459,28 @@ fn main() {
         .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
+            if matches!(event,tauri::WindowEvent::Destroyed){
+                let app=window.app_handle();
+                match window.label(){
+                    "utility-ai"=>app.state::<ai::AiState>().clear(),
+                    "utility-files"=>app.state::<files::Files>().clear(),
+                    "utility-qr"=>*app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner())=None,
+                    "utility-result"=>app.state::<ActionResult>().0.lock().unwrap_or_else(|e|e.into_inner()).clear(),
+                    _=>{}
+                }
+            }
         })
         .setup(|app| {
             if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
             let shortcut=app.state::<settings::Preferences>().get().shortcut;
             let handle=app.handle().clone();
             std::thread::spawn(move||{if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
+            if let Err(e)=tray::install(app.handle()){eprintln!("Tray unavailable: {e}");}
             displays::reconcile(app.handle())?;
+            if !app.webview_windows().keys().any(|label|label.starts_with("panel-")){
+                let handle=app.handle().clone();
+                tauri::async_runtime::spawn(async move{let _=show_settings(handle).await;});
+            }
             displays::start(app.handle().clone());
             let history = app.state::<history::History>();
             if let Ok(dir) = app.path().app_local_data_dir() {

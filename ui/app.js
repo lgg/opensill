@@ -30,7 +30,7 @@ function button(name, fn) {
   b.textContent = name; b.addEventListener("click", () => run(fn)); $(group).append(b);
 }
 function render() {
-  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;
+  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
