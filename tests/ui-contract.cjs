@@ -112,6 +112,8 @@ async function historySmoke(page){
    if(cmd==="history_revision")return revision;
    if(cmd==="history_entries")return rows;
    if(cmd==="history_enabled")return enabled;
+   if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
+   if(cmd==="history_search")return rows.filter(r=>r.id===1);
    if(cmd==="history_detail")return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
@@ -124,7 +126,12 @@ async function historySmoke(page){
  ensure(nodes.get("detail").hidden,"deleted item still visible");ensure(nodes.get("entries").children.length===0,"deleted item not removed");
  document.hidden=true;revision="3";await intervals[0]();await settle();
  ensure(calls.filter(c=>c.cmd==="history_entries").length===reads+1,"hidden window reread database");
- return 6;
+ document.hidden=false;rows=[{id:1,kind:"text",preview:"first",copied_at:1}];
+ nodes.get("search").value="content beyond preview";await nodes.get("full-search").click();await settle();
+ ensure(calls.some(c=>c.cmd==="history_search"&&c.args.query==="content beyond preview"),"full history search not dispatched");
+ ensure(nodes.get("entries").children.length===1,"full search incorrectly filtered by preview");
+ ensure(String(nodes.get("max-items").value)==="100","retention limits not loaded");
+ return 9;
 }
 module.exports={contract,panelSmoke,actionSmoke,historySmoke};
 if(typeof require==="function"&&require.main===module){

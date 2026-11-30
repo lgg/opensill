@@ -1,12 +1,12 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,inspected=null,revision=null;
+let entries=[],busy=false,inspected=null,revision=null,fullQuery=null;
 function closeDetail(){inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){const d=await invoke("history_detail",{id});inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
 async function run(work){if(busy)return;busy=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
-  const query=$("search").value.toLocaleLowerCase();
+  const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
   $("entries").replaceChildren();
   for(const row of entries.filter(r=>r.preview.toLocaleLowerCase().includes(query))){
     const li=document.createElement("li"), span=document.createElement("span");
@@ -20,10 +20,10 @@ function render(){
 }
 async function load(){
   const rev=await invoke("history_revision");
-  const [enabled,rows]=await Promise.all([invoke("history_enabled"),invoke("history_entries")]);
+  const [enabled,rows]=await Promise.all([invoke("history_enabled"),fullQuery===null?invoke("history_entries"):invoke("history_search",{query:fullQuery})]);
   $("enabled").checked=enabled;entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
-  render();$("status").textContent=entries.length+" items · "+(enabled?"Recording future copies":"Recording disabled");
+  render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
 }
 async function refreshIfChanged(){
   if(document.hidden||busy)return;
@@ -33,7 +33,15 @@ setInterval(refreshIfChanged,1000);
 $("enabled").addEventListener("change",()=>run(async()=>{try{await invoke("set_history_enabled",{enabled:$("enabled").checked});}finally{await load();}}));
 $("refresh").addEventListener("click",()=>run(load));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");closeDetail();await load();}));
-$("search").addEventListener("input",render);
+$("search").addEventListener("input",()=>{
+ if(fullQuery!==null){fullQuery=null;revision=null;run(load);}
+ else render();
+});
+$("full-search").addEventListener("click",()=>run(async()=>{
+ const query=$("search").value.trim();
+ fullQuery=query||null;await load();
+}));
+$("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(async()=>{fullQuery=$("search").value.trim()||null;await load();});}});
 run(load);
 
 $("native-load").addEventListener("click",()=>run(async()=>{

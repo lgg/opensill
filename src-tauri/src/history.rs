@@ -88,6 +88,32 @@ impl History{
         let rows=stmt.query_map([],|r|Ok(Entry{id:r.get(0)?,preview:r.get(1)?,kind:r.get(2)?,copied_at:r.get(3)?})).map_err(|e|e.to_string())?;
         rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
     })}
+    /// Full text and path search on explicit request. No extra plaintext index or
+    /// image decoding, and at most one bounded payload is held at a time.
+    pub fn search(&self,query:&str)->Result<Vec<Entry>,String>{
+        let query=query.trim();
+        if query.is_empty(){return self.entries();}
+        if query.len()>1024{return Err("Search query too long".into());}
+        let needle=query.to_lowercase();
+        self.with_db(|db|{
+            let mut stmt=db.prepare("SELECT id,preview,kind,copied_at,payload FROM history_v2 WHERE length(payload)<=?1 ORDER BY copied_at DESC,id DESC").map_err(|e|e.to_string())?;
+            let mut rows=stmt.query([MAX_PAYLOAD+4096]).map_err(|e|e.to_string())?;
+            let mut result=Vec::new();
+            while let Some(row)=rows.next().map_err(|e|e.to_string())?{
+                let entry=Entry{id:row.get(0).map_err(|e|e.to_string())?,preview:row.get(1).map_err(|e|e.to_string())?,kind:row.get(2).map_err(|e|e.to_string())?,copied_at:row.get(3).map_err(|e|e.to_string())?};
+                let matched=entry.preview.to_lowercase().contains(&needle)||entry.kind.to_lowercase().contains(&needle);
+                let found=if matched{true}else{
+                    let bytes:&[u8]=row.get_ref(4).map_err(|e|e.to_string())?.as_blob().map_err(|e|e.to_string())?;
+                    match codec().deserialize::<Bundle>(bytes){
+                        Ok(b) if b.validate().is_ok()=>b.plain_text().is_some_and(|s|s.to_lowercase().contains(&needle))||b.files().iter().any(|p|p.to_string_lossy().to_lowercase().contains(&needle)),
+                        _=>false,
+                    }
+                };
+                if found{result.push(entry);}
+            }
+            Ok(result)
+        })
+    }
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
     pub fn remove(&self,id:i64)->Result<(),String>{self.with_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
     pub fn clear(&self)->Result<(),String>{self.with_db(|db|{self.generation.fetch_add(1,Ordering::AcqRel);db.execute("DELETE FROM history_v2",[]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
@@ -142,5 +168,17 @@ mod configurable_tests{
         assert_eq!(h.entries().unwrap()[0].preview,"item 14");
         assert!(h.apply_policy(HistoryPolicy{max_items:0,..p}).is_err());
         assert_eq!(h.policy(),p);
+    }
+}
+
+#[cfg(test)]
+mod search_tests{
+    use super::*;
+    #[test]fn full_text_beyond_preview_and_case_insensitive(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        h.record_bundle(&Bundle::text(&format!("{} УНИКАЛЬНЫЙ", "a".repeat(200)))).unwrap();
+        h.record_bundle(&Bundle::text("unrelated")).unwrap();
+        assert_eq!(h.search("уникальный").unwrap().len(),1);
+        assert!(h.search("missing").unwrap().is_empty());assert_eq!(h.search("").unwrap().len(),2);
     }
 }
