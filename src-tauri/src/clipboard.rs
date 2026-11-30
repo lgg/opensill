@@ -12,7 +12,7 @@ pub struct Snapshot {
     pub source: String,
     pub files: Vec<String>,
     pub image_available: bool,
-    #[serde(skip)] pub sequence:Option<u32>,
+    #[serde(default)] pub sequence:Option<u32>,
 }
 impl Snapshot {
     pub(crate) fn empty(status: &'static str) -> Self {
@@ -64,6 +64,11 @@ impl ClipboardState {
         if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty("Clipboard owner is delayed; waiting for Windows");}
         if self.refresh.load(Ordering::Acquire)||s.sequence!=sequence(){return Snapshot::empty("reading");}
         s
+    }
+    pub(crate) fn checked_current(&self,expected:Option<u32>)->Result<Snapshot,String>{
+        let current=self.current();
+        if expected.is_none()||current.sequence!=expected||sequence()!=expected{return Err("Clipboard changed. Refresh the panel and retry.".into());}
+        Ok(current)
     }
     pub fn enabled(&self) -> bool { self.enabled.load(Ordering::Acquire) }
     pub fn set_enabled(&self, enabled: bool) {

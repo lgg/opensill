@@ -50,10 +50,11 @@ impl SelectionState{
         let state=self.clone();
         std::thread::spawn(move||{
             let mut reader=Reader::default();
-            let mut failed:Option<(Target,Instant)>=None;
+            let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();
             loop{
                 if !state.enabled(){reader.reset();failed=None;std::thread::sleep(Duration::from_millis(450));continue;}
                 let epoch=state.generation();
+                if epoch!=last_epoch{failed=None;last_epoch=epoch;}
                 let Some(id)=target(crate::foreground::target())else{state.set_status("no external target");std::thread::sleep(Duration::from_millis(450));continue;};
                 if failed.is_some_and(|(t,at)|t==id&&at.elapsed()<Duration::from_secs(8)){
                     std::thread::sleep(Duration::from_millis(450));continue;

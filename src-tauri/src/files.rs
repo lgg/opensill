@@ -152,9 +152,9 @@ pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<
     }).await.map_err(|e|e.to_string())??;
     show_files_at(&app,monitor,true)
 }
-fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
+fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
-    if !state.enabled()||!state.current().image_available{return Err("No allowed clipboard image detected".into());}
+    if !state.enabled()||!state.checked_current(expected_sequence)?.image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=crate::clipboard::sequence();
     let bundle=state.image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
@@ -163,9 +163,9 @@ fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
     images::encode(&image,"png",100)
 }
 #[tauri::command]
-pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{
+pub async fn save_clipboard_image(app:AppHandle,expected_sequence:Option<u32>)->Result<Option<String>,String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let data=clipboard_png(&app)?;
+        let data=clipboard_png(&app,expected_sequence)?;
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
@@ -173,11 +173,11 @@ pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
-        let data=clipboard_png(&handle)?;
+        let data=clipboard_png(&handle,expected_sequence)?;
         let temp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
@@ -222,9 +222,9 @@ pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_tok
     show_paths(&app,monitor)
 }
 #[tauri::command]
-pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let paths=app.state::<crate::clipboard::ClipboardState>().current().files;
+    let paths=app.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence)?.files;
     if paths.is_empty(){return Err("No current clipboard files".into());}
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{

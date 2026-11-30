@@ -29,6 +29,8 @@ function button(name, fn) {
 }
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
+  const preview=$("preview");const detail=snapshot.text?.replace(/\s+/g," ").trim()||((snapshot.files||[]).length?`${snapshot.files.length} file(s)`:"");
+  preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":Array.from(detail).slice(0,100).join("")+(Array.from(detail).length>100?"…":"");
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   const widgets={
@@ -59,7 +61,7 @@ function render() {
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}));}
   for(const a of builtinActions){
-    const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,path=text.trim().replace(/^"(.*)"$/,"$1");
+    const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,expectedSequence=snapshot.sequence??null,path=text.trim().replace(/^"(.*)"$/,"$1");
     const work={
       copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
       translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
@@ -68,11 +70,11 @@ function render() {
       shorten:async()=>{const result=await invoke("shorten_url",{text});await invoke("copy_text",{text:result});$("status").textContent="Short URL copied";},
       git_hub:()=>invoke("open_link",{text:a.value}),
       explorer:()=>invoke("explorer_paths",{targetToken:targetTokenAtRender}),
-      clipboard_files:()=>invoke("clipboard_paths"),
+      clipboard_files:()=>invoke("clipboard_paths",{expectedSequence}),
       copy_paths:()=>invoke("copy_text",{text:paths.join("\n")}),
       images:()=>invoke("context_images",{paths:a.value==="clipboard"?paths:[path]}),
-      clipboard_image:()=>invoke("clipboard_image_tools"),
-      save_image:async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";},
+      clipboard_image:()=>invoke("clipboard_image_tools",{expectedSequence}),
+      save_image:async()=>{const file=await invoke("save_clipboard_image",{expectedSequence});$("status").textContent=file?"Saved: "+file:"Cancelled";},
       open_folder:()=>invoke("open_folder",{text:path}),
       reveal:()=>invoke("reveal_path",{text:path}),
       open_document:()=>invoke("open_document",{text:path}),
@@ -164,4 +166,17 @@ function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.fl
 $("timer").addEventListener("click",async()=>{if(timerBusy)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
 window.addEventListener("pointerup",()=>{speakerDragging=false;});
 window.addEventListener("pointercancel",()=>{speakerDragging=false;});
+// Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.
+// On vertical panels normal vertical scrolling remains intact.
+for(const strip of [document.querySelector(".top"),document.querySelector(".action-strip")]){
+  if(!strip)continue;
+  strip.addEventListener("wheel",e=>{
+    if(["left","right"].includes(profile.edge)||e.ctrlKey||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return;
+    if(strip.scrollWidth<=strip.clientWidth)return;
+    const before=strip.scrollLeft;
+    const multiplier=e.deltaMode===1?20:e.deltaMode===2?strip.clientWidth:1;
+    strip.scrollLeft+=e.deltaY*multiplier;
+    if(strip.scrollLeft!==before)e.preventDefault();
+  },{passive:false});
+}
 render();clock();setInterval(clock,1000);poll();setInterval(poll,500);
