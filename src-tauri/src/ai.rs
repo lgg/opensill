@@ -32,7 +32,7 @@ fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
 #[tauri::command]
 pub async fn ai_store_key(config:AiConfig,key:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
-        if key.trim().is_empty()||key.len()>4096{return Err("Invalid key".into());}
+        if key.trim().is_empty()||key.len()>4096||key.chars().any(char::is_control){return Err("Invalid key".into());}
         #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
         #[cfg(not(windows))]{let _=(config,key);Err("Secure storage not available on this platform yet".into())}
     }).await.map_err(|e|e.to_string())?
@@ -53,8 +53,12 @@ pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String
     let url=ai::endpoint(&config)?;
     let body=ai::request(&config,&instruction,&text)?;
     tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::DialogBusy>();
+        if state.0.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("A confirmation is already open".into());}
+        let guard=crate::DialogGuard(&state.0);
         let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url);
         if !app.dialog().message(prompt).title("OpenSill — AI request").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
+        drop(guard);
         let token=key(&config)?;
         call_provider(config.provider,url,body,token)
 
@@ -83,7 +87,7 @@ fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Opt
         let mut bytes=Vec::new();res.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|"AI response read failed")?;
         if bytes.len()>1024*1024{return Err("AI response exceeds limit".into());}
         let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid AI response")?;
-        ai::response(config.provider,&value)
+        ai::response(provider,&value)
 }
 
 #[cfg(test)]

@@ -4,7 +4,12 @@ const providers=["ollama","llama_cpp","lm_studio","local_ai","open_ai","gemini",
 for(const p of providers){const o=document.createElement("option");o.value=p;o.textContent=p.replaceAll("_"," ");$("provider").append(o);}
 function config(){return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
 let busy=false;
-async function run(work){if(busy)return;busy=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
+const controls=["provider","endpoint","model","key","preset","instruction","text","store","delete","run","copy","save"];
+async function run(work){
+ if(busy)return;busy=true;for(const id of controls)$(id).disabled=true;
+ try{await work();}catch(e){$("status").textContent=String(e);}
+ finally{busy=false;for(const id of controls)$(id).disabled=false;}
+}
 $("provider").addEventListener("change",()=>run(async()=>{const selected=$("provider").value;const saved=await invoke("get_ai_config",{provider:selected});$("endpoint").value=saved.endpoint;$("model").value=saved.model;$("key").value="";$("status").textContent="Loaded provider settings";}));
 $("preset").addEventListener("change",()=>$("instruction").value=$("preset").value);
 $("store").addEventListener("click",()=>run(async()=>{const key=$("key").value;$("key").value="";await invoke("ai_store_key",{config:config(),key});$("status").textContent="Key stored";}));
