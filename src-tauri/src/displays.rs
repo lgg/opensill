@@ -81,8 +81,11 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         if !visible && panel.is_visible().unwrap_or(false) {panel.hide()?;}
     }
     // If every connected profile is disabled, retain an existing panel as recovery.
-    if desired.is_empty(){
-        if let Some((label,panel))=app.webview_windows().into_iter().find(|(label,_)|label.starts_with("panel-")){let _=panel.show();desired.insert(label);}
+    if desired.is_empty()&&!app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){
+        if let Some((label,panel))=app.webview_windows().into_iter().find(|(label,_)|label.starts_with("panel-")){
+            #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+            let _=panel.show();desired.insert(label);
+        }
     }
     *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
     for (label, panel) in app.webview_windows() {

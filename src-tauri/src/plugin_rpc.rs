@@ -9,7 +9,9 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str)->R
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app}})).map_err(|e|e.to_string())?;
     let mut command=Command::new(path);command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    let job=crate::plugin_job::Job::new()?;
     let mut child=command.spawn().map_err(|e|e.to_string())?;
+    if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e);}
     let mut input=child.stdin.take().ok_or("Plugin input unavailable")?;
     let mut output=child.stdout.take().ok_or("Plugin output unavailable")?;
     // No deadlock if the plugin writes output before reading stdin.
@@ -21,7 +23,9 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str)->R
         if start.elapsed()>Duration::from_secs(10){let _=child.kill();let _=child.wait();return Err("Plugin timed out".into());}
         std::thread::sleep(Duration::from_millis(25));
     };
-    // A child process could inherit pipes. Never block the caller indefinitely on reader join.
+    // Close the job after the root process exits, terminating descendants holding pipes.
+    drop(job);
+    // Never block the caller indefinitely on reader join.
     while (!reader.is_finished()||!writer.is_finished())&&start.elapsed()<Duration::from_secs(10){std::thread::sleep(Duration::from_millis(20));}
     if !reader.is_finished()||!writer.is_finished(){return Err("Plugin pipe timed out".into());}
     writer.join().map_err(|_|"Plugin input thread failed")?.map_err(|e|e.to_string())?;

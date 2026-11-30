@@ -16,6 +16,7 @@ mod files;
 mod ai;
 mod actions;
 mod plugin_rpc;
+mod plugin_job;
 mod foreground;
 mod panel_context;
 mod winrt;
@@ -147,6 +148,8 @@ fn terminal(text: String, cwd: std::path::PathBuf) -> Result<(), String> {
 
 #[derive(Default)]
 struct DialogBusy(AtomicBool);
+#[derive(Default)]
+struct Lifecycle{tray_ready:AtomicBool,quitting:AtomicBool}
 struct DialogGuard<'a>(&'a AtomicBool);
 impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
@@ -444,10 +447,10 @@ fn countdown_stop(state:tauri::State<'_,timer::Countdown>){state.stop();}
 #[tauri::command]
 fn countdown_status(state:tauri::State<'_,timer::Countdown>)->timer::CountdownStatus{state.status()}
 #[tauri::command]
-fn quit(app: tauri::AppHandle) {let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
+fn quit(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
 
 fn main() {
-    tauri::Builder::default()
+    let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(clipboard::ClipboardState::default())
@@ -465,6 +468,7 @@ fn main() {
         .manage(panel_context::KeyboardContext::default())
         .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
+        .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
         .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_detail, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
@@ -475,6 +479,7 @@ fn main() {
                 match window.label(){
                     "utility-ai"=>app.state::<ai::AiState>().clear(),
                     "utility-files"=>app.state::<files::Files>().clear(),
+                    "utility-paths"=>app.state::<files::SelectedPaths>().clear(),
                     "utility-qr"=>*app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner())=None,
                     "utility-result"=>app.state::<ActionResult>().0.lock().unwrap_or_else(|e|e.into_inner()).clear(),
                     _=>{}
@@ -486,7 +491,7 @@ fn main() {
             let shortcut=app.state::<settings::Preferences>().get().shortcut;
             let handle=app.handle().clone();
             std::thread::spawn(move||{if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
-            if let Err(e)=tray::install(app.handle()){eprintln!("Tray unavailable: {e}");}
+            match tray::install(app.handle()){Ok(())=>app.state::<Lifecycle>().tray_ready.store(cfg!(windows),Ordering::Release),Err(e)=>eprintln!("Tray unavailable: {e}")};
             displays::reconcile(app.handle())?;
             if !app.webview_windows().keys().any(|label|label.starts_with("panel-")){
                 let handle=app.handle().clone();
@@ -503,5 +508,12 @@ fn main() {
             timer::Countdown::worker(app.handle().clone());
             app.state::<media_state::MediaState>().start();
             Ok(())
-        }).run(tauri::generate_context!()).expect("OpenSill startup failed");
+        }).build(tauri::generate_context!()).expect("OpenSill startup failed");
+    app.run(|handle,event|{
+        if let tauri::RunEvent::ExitRequested{api,code,..}=event{
+            let state=handle.state::<Lifecycle>();
+            // A normal last-window close is not an explicit application exit.
+            if code.is_none()&&state.tray_ready.load(Ordering::Acquire)&&!state.quitting.load(Ordering::Acquire){api.prevent_exit();}
+        }
+    });
 }

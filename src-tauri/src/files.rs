@@ -178,6 +178,7 @@ pub async fn clipboard_image_tools(app:AppHandle)->Result<(),String>{
 
 #[derive(Default)]
 pub struct SelectedPaths(Mutex<Vec<PathBuf>>);
+impl SelectedPaths{pub fn clear(&self){self.0.lock().unwrap_or_else(|e|e.into_inner()).clear();}}
 #[derive(Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool}
 #[tauri::command]

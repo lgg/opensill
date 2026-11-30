@@ -35,3 +35,5 @@ Rules and manifests may specify `enabled` (defaults to true for existing saved c
 
 ## Built-in plugins
 The independent core owns the built-in context action registry in `builtins.rs` (text, links, files, developer, AI). The desktop panel receives typed action IDs and binds them to local commands. Individual groups can be disabled in settings; extra translation languages are configurable. Disabled built-ins are removed from the context menu, not a security sandbox for IPC. The host still validates inputs and prompts for side effects.
+
+On Windows the process host also creates a kill-on-close Job Object (maximum eight active processes), attaches the executable before sending selection data, and terminates attached descendants on completion/timeout. Launch and attachment are not atomic; this is lifetime containment for trusted plugins, not a sandbox or defense against hostile executables. If containment cannot be established, the action is rejected.
