@@ -106,7 +106,15 @@ mod native{
         let Some(actual)=rect(abd.rc)else{remove(handle);return Err("Invalid shell AppBar position".into());};
         if actual.x<full.x||actual.y<full.y||i64::from(actual.x)+i64::from(actual.width)>i64::from(right)||i64::from(actual.y)+i64::from(actual.height)>i64::from(bottom){remove(handle);return Err("Shell returned a position outside the display".into());}
         entry.actual=Some(actual);
-        BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
+        let saved=BARS.with(|bars|{
+            let mut bars=bars.borrow_mut();
+            // The shell can deliver TaskbarCreated or destroy the window
+            // reentrantly while we are asking for a position.
+            let Some(current)=bars.get(&handle)else{return false;};
+            if !current.registered{return false;}
+            bars.insert(handle,entry);true
+        });
+        if !saved{remove(handle);return Err("AppBar registration changed during positioning".into());}
         Ok(actual)
     }
     pub fn remove_all(){

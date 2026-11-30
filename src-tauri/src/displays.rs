@@ -91,7 +91,15 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         desired.insert(label.clone());
         let Some(info)=inventory.last_mut()else{continue;};
         let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
-        let Some(full)=edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge)else{info.panel_status="invalid work area".into();continue;};
+        let Some(full)=edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge)else{
+            // A disconnected or temporarily unusable work area must not leave
+            // an existing always-on-top panel or reserved shell space behind.
+            if let Some(panel)=app.get_webview_window(&label){
+                #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+                let _=panel.hide();
+            }
+            info.panel_status="invalid work area".into();continue;
+        };
         let Some(panel)=app.get_webview_window(&label)else{
             state.schedule(app,&label);info.panel_status=state.creation_status(&label);continue;
         };
@@ -128,6 +136,12 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             if !visible&&panel.is_visible().unwrap_or(false){panel.hide()?;}
             Ok(())
         })();
+        if applied.is_err(){
+            // Shell reservation is useful only when the panel actually occupies
+            // its assigned position. Do not retain an invisible dead strip.
+            #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+            let _=panel.hide();
+        }
         info.panel_status=match applied{Ok(())=>if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
     }
     // If tray installation failed, keep settings reachable even when every

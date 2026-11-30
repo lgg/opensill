@@ -265,7 +265,9 @@ fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,S
 }
 #[tauri::command]
 pub async fn save_clipboard_image(app:AppHandle,expected_sequence:Option<u32>)->Result<Option<String>,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         let data=clipboard_png(&app,expected_sequence)?;
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
