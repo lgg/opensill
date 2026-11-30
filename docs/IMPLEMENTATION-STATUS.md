@@ -117,3 +117,7 @@ Baseline `c4d291c`, source head `3230b9b`. Reject truncated worker frames/late r
 ## AppBar registration, plugin pipe and path recovery checkpoint — 2026-11-30
 
 Baseline `d83f505`, source head `ae00da3`. Protect registration from reentrant invalidation, terminate plugin on oversized/broken output, handle thread creation failures, validate shortener output, and support retry of selected-path loading without exposing stale data. All 149 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust tests written but not executed; native compilation and dependency resolution remain outstanding. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Clipboard opt-in and decode bounds checkpoint — 2026-11-30
+
+Baseline `069974b`, source head `af81531`. New clipboard sequence required for recording eligibility; exclude the opt-in baseline and preserve generation across retries. Explicit deletion on an open database no longer depends on successful automatic retention cleanup. Share bounded decoding across clipboard image previews and explicit image tools. All 149 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Independent SQLite reproduction passed; Rust regression tests written but not executed. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
