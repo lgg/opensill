@@ -69,11 +69,11 @@ function render() {
         label.append(value,range);$("widgets").append(label);
       }
       button(speaker?.muted?"Unmute speaker":"Speaker mute",async()=>{if(speaker){speaker=await invoke("speaker_volume",{volume:null,toggle:true});render();}else await invoke("media_key",{action:"mute"});});
-    }}
+    }},
+    metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
+    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}}
   };
-  for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media"])widgets[key]?.();
-  if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}
-  if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}
+  for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"])widgets[key]?.();
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}),a.key);}

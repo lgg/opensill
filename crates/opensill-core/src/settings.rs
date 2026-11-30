@@ -22,13 +22,25 @@ pub enum Density{#[default] Comfortable,Compact}
 pub enum Surface{Solid,#[default] Glass,Translucent}
 #[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Hash)]
 #[serde(rename_all="snake_case")]
-pub enum Widget{Desktop,Custom,Files,Call,Clipboard,Media}
-pub const DEFAULT_WIDGETS:[Widget;6]=[Widget::Desktop,Widget::Custom,Widget::Files,Widget::Call,Widget::Clipboard,Widget::Media];
+pub enum Widget{Desktop,Custom,Files,Call,Clipboard,Media,Metrics,Countdown}
+pub const DEFAULT_WIDGETS:[Widget;8]=[Widget::Desktop,Widget::Custom,Widget::Files,Widget::Call,Widget::Clipboard,Widget::Media,Widget::Metrics,Widget::Countdown];
+/// Preserve the existing order from settings written before optional widgets
+/// became reorderable. Reject malformed or duplicate orders during validation.
+fn deserialize_widget_order<'de,D:serde::Deserializer<'de>>(d:D)->Result<Vec<Widget>,D::Error>{
+    let mut order=Vec::<Widget>::deserialize(d)?;
+    let legacy=&DEFAULT_WIDGETS[..6];
+    if order.len()==legacy.len()&&legacy.iter().all(|w|order.contains(w)){
+        order.extend_from_slice(&DEFAULT_WIDGETS[6..]);
+    }
+    Ok(order)
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Profile {
     pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
-    pub accent:Accent,pub density:Density,pub surface:Surface,pub widget_order:Vec<Widget>,pub prefer_selection:bool,
+    pub accent:Accent,pub density:Density,pub surface:Surface,
+    #[serde(deserialize_with="deserialize_widget_order")]
+    pub widget_order:Vec<Widget>,pub prefer_selection:bool,
     pub autohide:bool,
     pub reserve_space:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
@@ -268,5 +280,24 @@ mod history_policy_tests{
         let mut p:HistoryPolicy=serde_json::from_str("{}").unwrap();
         assert_eq!(p,HistoryPolicy::default());assert!(p.validate().is_ok());
         p.retention_days=0;assert!(p.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod widget_migration_tests{
+    use super::*;
+    #[test]fn legacy_order_is_preserved_and_new_widgets_are_appended(){
+        let mut settings=Settings::default();
+        settings.default_profile=serde_json::from_str(r#"{"widget_order":["media","desktop","files","call","clipboard","custom"]}"#).unwrap();
+        assert_eq!(settings.default_profile.widget_order,vec![Widget::Media,Widget::Desktop,Widget::Files,Widget::Call,Widget::Clipboard,Widget::Custom,Widget::Metrics,Widget::Countdown]);
+        assert!(settings.validate().is_ok());
+        let serialized=serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&serialized).unwrap(),settings);
+        settings.default_profile=serde_json::from_str(r#"{"widget_order":["media","media","files","call","clipboard","custom"]}"#).unwrap();
+        assert!(settings.validate().is_err());
+    }
+    #[test]fn missing_order_uses_all_defaults(){
+        let p:Profile=serde_json::from_str("{}").unwrap();
+        assert_eq!(p.widget_order,DEFAULT_WIDGETS.to_vec());
     }
 }

@@ -89,11 +89,12 @@ async function panelSmoke(page){
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.instruction==="Rewrite clearly and concisely."&&c.args.text===" test "),"AI preset not forwarded");
  responses.transform_text="test";await click("Trim whitespace");ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="test"),"local text transform did not copy result");
- responses.panel_context={...context,context_stamp:"desktop",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_metrics:true,show_countdown:true},metrics:{cpu:25,memory_used:1073741824,memory_total:2147483648},countdown:{remaining:65,expired:false}};
+ responses.panel_context={...context,context_stamp:"desktop",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_metrics:true,show_countdown:true,widget_order:["countdown","desktop","custom","files","call","clipboard","media","metrics"]},metrics:{cpu:25,memory_used:1073741824,memory_total:2147483648},countdown:{remaining:65,expired:false}};
  await api.poll();const widget=nodes.get("widgets").children;
  ensure(!widget.some(b=>b.textContent==="Windows history (Win+V)"),"optional Windows history shown by default");
  ensure(widget.some(b=>b.textContent==="CPU 25% · RAM 1.0/2.0 GiB"),"metrics widget missing");
  ensure(widget.some(b=>b.textContent==="1:05"),"countdown widget missing");
+ ensure(widget[0].textContent==="1:05"&&widget.at(-1).dataset.widget==="metrics","custom widget placement ignored");
  responses.panel_context={...responses.panel_context,context:null,countdown:{remaining:64,expired:false}};
  await api.poll();ensure(nodes.get("widgets").children===widget,"countdown update replaced widget list");ensure(widget.some(b=>b.textContent==="1:04"),"countdown not updated");
  responses.panel_context={...context,context_stamp:"old",context:{...context.context,builtins:[{id:"copy",label:"Copy",value:""}]}};
@@ -103,7 +104,7 @@ async function panelSmoke(page){
  ensure(calls.some(c=>c.cmd==="validate_panel_context"&&c.args.expected==="old"),"context guard not dispatched");
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount,"stale context action executed");
  ensure(nodes.get("actions").children.length===0,"stale action buttons remain visible");
- return 32;
+ return 33;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
@@ -156,7 +157,7 @@ async function historySmoke(page){
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
  const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
- const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media"]};
+ const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
  let token="first",fail=false;
