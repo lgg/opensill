@@ -24,6 +24,21 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
             .title(title).inner_size(width,height).visible(false).build().map_err(|e|e.to_string())?,
     };
     if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
+    // An existing editor already on its invoking monitor should not lose
+    // user-chosen dimensions, placement or maximized state on every open.
+    if !is_new&&!reload{
+        let keep=match (&monitor,w.current_monitor().ok().flatten()){
+            (Some(target),Some(current)) if target.position()==current.position()&&target.size()==current.size()=>{
+                let area=target.work_area();
+                w.is_maximized().unwrap_or(false)||w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(pos,size)|
+                    contains_window(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},
+                        Rect{x:pos.x,y:pos.y,width:size.width,height:size.height}))
+            }
+            (None,_)=>true,
+            _=>false,
+        };
+        if keep{w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
+    }
     if w.is_maximized().unwrap_or(false){w.unmaximize().map_err(|e|e.to_string())?;}
     if let Some(m)=monitor{
         let area=m.work_area();let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
@@ -48,6 +63,12 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
     w.set_focus().map_err(|e|e.to_string())
 }
 
+fn contains_window(work:Rect,window:Rect)->bool{
+    window.width>0&&window.height>0&&window.x>=work.x&&window.y>=work.y
+        &&i64::from(window.x)+i64::from(window.width)<=i64::from(work.x)+i64::from(work.width)
+        &&i64::from(window.y)+i64::from(window.height)<=i64::from(work.y)+i64::from(work.height)
+}
+
 /// An owned lease is Send and survives async IPC until the native operation finishes.
 /// Reopening a utility cannot replace its in-flight input or reload its result page.
 #[derive(Clone,Default)]
@@ -65,6 +86,13 @@ impl Drop for Lease{fn drop(&mut self){self.0.store(false,std::sync::atomic::Ord
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn retained_window_must_fit_the_current_work_area(){
+        let work=Rect{x:-1600,y:-100,width:1600,height:900};
+        assert!(contains_window(work,Rect{x:-1500,y:0,width:500,height:500}));
+        assert!(!contains_window(work,Rect{x:-100,y:0,width:500,height:500}));
+        assert!(!contains_window(work,Rect{x:-1700,y:0,width:500,height:500}));
+        assert!(!contains_window(work,Rect{x:-100,y:0,width:0,height:0}));
+    }
     #[test]fn lease_blocks_until_dropped(){
         let busy=Busy::default();let copy=busy.clone();let lease=busy.acquire().unwrap();
         assert!(copy.acquire().is_err());drop(lease);assert!(copy.acquire().is_ok());

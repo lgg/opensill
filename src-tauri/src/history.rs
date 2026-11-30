@@ -81,7 +81,10 @@ impl History{
         self.purge_locked(&mut store)
     }
     fn purge_locked(&self,store:&mut Store)->Result<(),String>{
-        if store.connection.is_none()&&!store.path.as_ref().is_some_and(|p|p.exists()){return Ok(());}
+        if store.connection.is_none(){
+            let Some(path)=store.path.as_ref()else{return Ok(());};
+            if !path.try_exists().map_err(|e|e.to_string())?{return Ok(());}
+        }
         let policy=self.policy();
         let was_closed=store.connection.is_none();
         let db=store.open(policy)?;

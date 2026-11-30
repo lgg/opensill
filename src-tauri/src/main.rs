@@ -243,7 +243,7 @@ async fn save_history_policy(app:tauri::AppHandle,policy:opensill_core::settings
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         app.state::<settings::Preferences>().update(|s|s.history_policy=policy)?;
-        app.state::<history::History>().apply_policy(policy)
+        app.state::<history::History>().apply_policy(policy).map_err(|e|format!("Retention settings saved, but cleanup failed: {e}. Retry to apply the limits."))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -342,7 +342,10 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let old=current.shortcut;
         let new=value.shortcut.clone();
         let changed=shortcut_changed(&old,&new)?;
-        if changed{register_shortcut(&clone,&new)?;}
+        // Startup registration can fail when another program owns the hotkey.
+        // Saving the same setting later must be able to retry registration.
+        let newly_registered=!clone.global_shortcut().is_registered(new.as_str());
+        if newly_registered{register_shortcut(&clone,&new)?;}
         let result=clone.state::<history::History>().capture_transition(||{
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
@@ -352,7 +355,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
             clone.state::<selection::SelectionState>().invalidate();
             Ok(token)
         });
-        if result.is_err()&&changed{if let Err(e)=clone.global_shortcut().unregister(new.as_str()){eprintln!("Shortcut rollback: {e}");}}
+        if result.is_err()&&newly_registered{if let Err(e)=clone.global_shortcut().unregister(new.as_str()){eprintln!("Shortcut rollback: {e}");}}
         if result.is_ok()&&changed{if let Err(e)=clone.global_shortcut().unregister(old.as_str()){eprintln!("Old shortcut cleanup: {e}");}}
         result
     }).await.map_err(|e|e.to_string())??;
