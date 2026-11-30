@@ -116,3 +116,19 @@ Baseline `1cf73ee`; reviewed/fixed source head `4747827`. No CI or runner used.
 | Verification | Add supplementary source contract matching annotated Rust definitions to handler registration and camelCase IPC argument keys, including required arguments and duplicate keys. Dynamic calls remain covered by mock scenarios; the source checker is deliberately limited to ordinary signatures and literal objects, not a compiler. |
 
 Evidence: 129 reported UI mock checks passed (panel 33, races 10, actions 10, desktop 12, settings 11, paths 8, AI 7, images 8, history 19, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 95 registered Rust commands, 95 annotated definitions in the seven command-containing source modules, 108 literal command references, 107 statically checked argument lists (one conditional argument expression), 373 DOM references. No new definite compilation blocker identified by this pass; native compilation is still unverified. Added Rust regression tests for clipboard validation, exclusions, timer generation. Checked changed internal target API call sites. Actual Rust tests, dependency resolution, lockfile, vulnerability audit and Windows/WebView2 behavior remain pending. No acceptance criterion closed.
+
+## Retention recovery and asynchronous native state audit — 2026-11-30
+
+Baseline `2593a78`, fixed source head `27f2340`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| History startup | The previous fail-closed capture change did not prevent opening/migrating/pruning the existing history database with guessed defaults after settings load failure. Initialize the retention policy and store before creating panels; skip opening and maintenance when settings are unavailable. |
+| History recording / retention | Reject opt-in and policy saves when storage has not initialized. Keep opt-out independent of database lock. Add availability to diagnostics and IPC. |
+| History UI | Disable local mutations when initialization failed, preserve independent Windows history access, remove stale previews after failed reads. |
+| UI Automation | Bound selection in UTF-16 units (not Unicode scalar count), reject embedded NUL, recheck focused element and selected range after reading. Confirmed GetText truncation and compare signatures against Microsoft Learn and uiautomation 0.25 documentation. |
+| Display / AppBar | Release reservation and hide an existing panel if work area is invalid or geometry/visibility application fails. Do not republish a reservation invalidated by a reentrant shell restart or destruction. |
+| Image save | Serialize direct clipboard image saving with the shared image operation lease to prevent parallel native dialogs/processing. |
+| Panel races | Reject panel polls during microphone or call timer mutation; invalidate outstanding snapshots at completion as well as initiation. |
+
+Verification: 136 reported mock UI checks passed (panel 33, races 14, actions 10, desktop 12, settings 11, paths 8, AI 7, images 8, history 22, QR 5, result 6), plus 5 static checker self-tests. 10 UI pages, 96 registered commands and matching annotated definitions, 109 literal IPC names, 108 literal argument lists, 376 literal DOM references. One conditional IPC argument expression remains exercised by mocks. Added Rust regression tests for uninitialized history storage and bounded UTF-16 selection; not run. No new definite compilation blocker identified from inspected code; native compile, Cargo.lock, resolved dependency audit, and live Windows behavior remain unverified. No acceptance criterion closed.

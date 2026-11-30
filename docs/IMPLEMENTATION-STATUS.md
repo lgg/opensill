@@ -101,3 +101,7 @@ Source baseline `fff6e28`, corrected head `18f238d`. Fixed an actual Windows-onl
 ## Capture and IPC audit checkpoint — 2026-11-30
 
 Baseline `1cf73ee`, source head `4747827`. Capture starts paused when persisted settings cannot be read, unknown non-null clipboard owners cannot bypass exclusions, retained targets are scoped to invoking panel, failed IPC removes stale stateful controls, countdown notifications are generation-checked. Settings failure is surfaced to the user. Source contract verifies 95 annotated command definitions and 107 literal argument lists; all 129 UI mock checks and five checker self-tests passed. Native Rust regression tests are written but not executed. No CI or real runner invoked; compilation, Cargo.lock, dependency audit and native acceptance remain outstanding. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Retention recovery and asynchronous state audit — 2026-11-30
+
+Baseline `2593a78`, source head `27f2340`. Protect existing history from default-policy pruning when settings fail to load, expose storage availability, retain Windows history independently, revalidate UIA selection, release invalid shell reservations, serialize image-save dialogs and prevent mid-mutation panel snapshots. All 136 reported UI mock checks and five checker self-tests passed. 96 registered Rust commands / matching annotated definitions, 108 literal argument lists checked. Rust regression tests added but not executed. No CI or runner used, native acceptance pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
