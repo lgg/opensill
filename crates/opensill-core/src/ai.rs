@@ -43,6 +43,8 @@ pub fn request(config:&AiConfig,instruction:&str,text:&str)->Result<Value,String
     else{Ok(json!({"model":config.model,"messages":[{"role":"system","content":system},{"role":"user","content":text}],"stream":false}))}
 }
 pub fn response(provider:Provider,value:&Value)->Result<String,String>{
+    if value.get("error").is_some_and(|e|!e.is_null()){return Err("Provider reported an error".into());}
+    if matches!(value.pointer("/choices/0/finish_reason").and_then(Value::as_str),Some("length"|"content_filter"))||value.get("stop_reason").and_then(Value::as_str)==Some("max_tokens"){return Err("Provider returned incomplete text; try a shorter input or adjust model limits".into());}
     let text=if provider==Provider::Anthropic{
         value.get("content").and_then(Value::as_array).map(|a|a.iter().filter_map(|v|v.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
     }else{value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned)};
@@ -61,7 +63,7 @@ mod tests{
         assert_eq!(endpoint(&c).unwrap().as_str(),"https://api.anthropic.com/v1/messages");
         assert_eq!(response(c.provider,&json!({"content":[{"type":"text","text":"hello"}]})).unwrap(),"hello");
     }
-    #[test]fn errors_are_not_content(){assert!(response(Provider::OpenAi,&json!({"error":"bad"})).is_err());}
+    #[test]fn errors_are_not_content(){assert!(response(Provider::OpenAi,&json!({"error":"bad"})).is_err());assert!(response(Provider::OpenAi,&json!({"error":"bad","choices":[{"message":{"content":"partial"}}]})).is_err());assert!(response(Provider::OpenAi,&json!({"choices":[{"finish_reason":"length","message":{"content":"partial"}}]})).is_err());assert!(response(Provider::Anthropic,&json!({"stop_reason":"max_tokens","content":[{"text":"partial"}]})).is_err());}
 }
 
 #[cfg(test)]

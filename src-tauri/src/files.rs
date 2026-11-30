@@ -144,13 +144,16 @@ fn explorer_context(_:isize)->Result<ExplorerContext,String>{Err("Windows adapte
 fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{Ok(explorer_context(hwnd)?.paths)}
 pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(explorer_context(hwnd)?.folder)}
 #[tauri::command]
-pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
     let _lease=app.state::<Files>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select images first")?;
+    let hwnd=crate::panel_context::checked_target(&app,Some(&target_token))?;
+    if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select images first".into());}
+    let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<_>=explorer_selected(hwnd)?.into_iter().filter(|p|is_image(p)).collect();
+        if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
         *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;

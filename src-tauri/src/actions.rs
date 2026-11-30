@@ -67,10 +67,13 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
         Some(target)
     }else{None};
+    // Reserve the shared result channel before external side effects start.
+    let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
     match r.action{
         Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction).await,
         Action::PowerShell{template}=>crate::confirm_terminal(app,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
+            let _result_lease=result_lease;
             match action{
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
@@ -145,7 +148,6 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
 
 fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
-    let _lease=state.1.acquire()?;
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
     crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
 }
