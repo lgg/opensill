@@ -41,3 +41,20 @@ pub fn ocr(path:&std::path::Path)->Result<String,String>{
 }
 #[cfg(not(windows))]
 pub fn ocr(_: &std::path::Path)->Result<String,String>{Err("Windows adapter only".into())}
+
+#[cfg(windows)]
+pub fn media_control(action:&str)->Result<Option<bool>,String>{
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+    let _com=Com::init()?;
+    let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
+    let Ok(session)=manager.GetCurrentSession()else{return Ok(None)};
+    let result=match action{
+        "play_pause"=>session.TryTogglePlayPauseAsync(),
+        "next"=>session.TrySkipNextAsync(),
+        "previous"=>session.TrySkipPreviousAsync(),
+        _=>return Err("Unknown media action".into()),
+    }.and_then(|v|v.join()).map_err(|e|e.to_string())?;
+    Ok(Some(result))
+}
+#[cfg(not(windows))]
+pub fn media_control(_: &str)->Result<Option<bool>,String>{Err("Windows adapter only".into())}

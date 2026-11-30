@@ -23,3 +23,30 @@ pub fn explorer_window()->Option<isize>{
 }
 #[cfg(not(windows))]
 pub fn explorer_window()->Option<isize>{None}
+
+#[cfg(windows)]
+pub fn target()->Option<isize>{
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowThreadProcessId};
+    let w=unsafe{GetForegroundWindow()};if w.is_null(){return None;}
+    let mut pid=0;unsafe{GetWindowThreadProcessId(w,&mut pid)};
+    if pid==0||pid==std::process::id(){None}else{Some(w as isize)}
+}
+#[cfg(not(windows))]
+pub fn target()->Option<isize>{None}
+#[cfg(windows)]
+pub fn restore_target(target:isize)->bool{
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow,GetForegroundWindow,SetForegroundWindow};
+    let w=target as windows_sys::Win32::Foundation::HWND;
+    unsafe{
+        if IsWindow(w)==0{return false;}
+        let active=GetForegroundWindow();
+        if active==w{return true;}
+        // Never steal focus from an unrelated app after the confirmation dialog.
+        let mut pid=0;windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(active,&mut pid);
+        if pid!=std::process::id(){return false;}
+        if SetForegroundWindow(w)==0{return false;}
+        GetForegroundWindow()==w
+    }
+}
+#[cfg(not(windows))]
+pub fn restore_target(_:isize)->bool{false}

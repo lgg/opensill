@@ -52,9 +52,11 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)-
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
+                    let target=crate::foreground::target().ok_or("No target window")?;
+                    if !crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
                     if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming.")){return Ok(());}
                     // Confirmation can change foreground: never send to an unrelated app.
-                    if executable.is_empty()||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
+                    if !crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
                     send_chord(&keys)
                 }
                 Action::Rpc{executable:program,args,method}=>{
@@ -97,11 +99,11 @@ fn show_result(app:&AppHandle,text:String)->Result<(),String>{
     Ok(())
 }
 #[cfg(windows)]
-fn send_chord(keys:&[u16])->Result<(),String>{
+pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event,KEYEVENTF_KEYUP,KEYEVENTF_EXTENDEDKEY};
     for &key in keys{unsafe{keybd_event(key as u8,0,if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
     for &key in keys.iter().rev(){unsafe{keybd_event(key as u8,0,KEYEVENTF_KEYUP|if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
     Ok(())
 }
 #[cfg(not(windows))]
-fn send_chord(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
+pub(crate) fn send_chord(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}

@@ -5,7 +5,7 @@ let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom"
 let targetLanguage="ru";
 let configKey="";
 let activeApp="";
-let customActions=[];
+let customActions=[];let callControl=null;
 let mediaTitle="";let mediaPolling=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
@@ -36,6 +36,7 @@ function render() {
   button("Custom actions",()=>invoke("show_actions"));
   if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));
   if(activeApp.toLowerCase()==="explorer.exe")button("Selected Explorer images",()=>invoke("explorer_images"));
+  if(profile.show_call!==false&&callControl){const executable=activeApp;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable})?"Shortcut sent to "+executable:"Cancelled";});}
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
   button("Windows history (Win+V)", () => invoke("system_history"));
@@ -97,16 +98,16 @@ async function poll() {
   polling = true;
   try {
     const [next, enabled, selectionEnabled, executable] = await Promise.all([invoke("read_context",{preferSelection}),invoke("clipboard_enabled"),invoke("selection_enabled"),invoke("active_application")]);
-    const actions=await invoke("available_actions",{text:next.text,executable});
+    const [actions,control]=await Promise.all([invoke("available_actions",{text:next.text,executable}),invoke("call_control",{executable})]);
     if (busy || Date.now() < pointerUntil) return;
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
     $("selection").textContent = selection ? "Pause selection" : "Resume selection";
-    const key = JSON.stringify([next,executable,actions]);
+    const key = JSON.stringify([next,executable,actions,control]);
     if (key !== signature) {
       signature = key;
-      snapshot = next; activeApp=executable;customActions=actions; render();
+      snapshot = next; activeApp=executable;customActions=actions;callControl=control; render();
       $("status").textContent = next.status === "ready" ? (next.source === "selection" ? "Selected text · local only" : "Current clipboard · local only · no history") : next.status;
     }
   } catch (e) { $("status").textContent = String(e); }
