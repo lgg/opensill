@@ -67,6 +67,8 @@ pub struct PanelContext{
     pub prefer_selection:bool,
     pub media:crate::media_state::Status,
     pub call_elapsed:Option<u64>,
+    pub metrics:Option<crate::desktop::Metrics>,
+    pub countdown:Option<crate::timer::CountdownStatus>,
 }
 fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool)->String{
     use std::hash::{Hash,Hasher};
@@ -103,9 +105,11 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
         Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})
     };
+    let metrics=profile.show_metrics.then(||app.state::<crate::desktop::Desktop>().metrics());
+    let countdown=profile.show_countdown.then(||app.state::<crate::timer::Countdown>().status());
     PanelContext{context_stamp,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),
-        call_elapsed:app.state::<crate::timer::CallTimer>().elapsed()}
+        call_elapsed:app.state::<crate::timer::CallTimer>().elapsed(),metrics,countdown}
 }
 #[cfg(test)]
 mod tests{

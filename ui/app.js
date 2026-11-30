@@ -6,7 +6,7 @@ let configKey="",statusKey="",mediaKey="";
 let targetToken=null;
 let activeApp="";
 let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
-let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let speaker=null;let speakerDragging=false;
+let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -38,7 +38,7 @@ function render() {
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},
-    clipboard:()=>{if(profile.show_clipboard){button("Clipboard history",()=>invoke("show_history"));button("Windows history (Win+V)",()=>invoke("system_history"));}},
+    clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
@@ -60,6 +60,8 @@ function render() {
     }}
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media"])widgets[key]?.();
+  if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}
+  if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}));}
@@ -88,6 +90,14 @@ function render() {
     if(work)button(a.label,work);
   }
   restoreFocus(focusKey,strip,offset);
+}
+function metricLabel(m){const gib=n=>(n/1073741824).toFixed(1);return "CPU "+m.cpu.toFixed(0)+"% · RAM "+gib(m.memory_used)+"/"+gib(m.memory_total)+" GiB";}
+function countdownLabel(c){return c.remaining===null?(c.expired?"Time is up!":"Countdown"):Math.floor(c.remaining/60)+":"+String(c.remaining%60).padStart(2,"0");}
+function updateWidgets(){
+ for(const n of $("widgets").children){
+  if(n.dataset.widget==="metrics"&&metrics)n.textContent=metricLabel(metrics);
+  if(n.dataset.widget==="countdown"&&countdown)n.textContent=countdownLabel(countdown);
+ }
 }
 function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
 async function change(action,text) {
@@ -128,7 +138,9 @@ async function poll(){
     }
     if(!micBusy)showMic(data.media?.microphone??null);
     if(!timerBusy)showTimer(data.call_elapsed??null);
-    if(redraw)render();
+    if(Boolean(metrics)!==Boolean(data.metrics)||Boolean(countdown)!==Boolean(data.countdown))redraw=true;
+    metrics=data.metrics||null;countdown=data.countdown||null;
+    if(redraw)render();else updateWidgets();
     const nextStatus=JSON.stringify([signature,data.history_enabled,data.selection_status]);
     if(nextStatus!==statusKey){
       statusKey=nextStatus;

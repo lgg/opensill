@@ -32,10 +32,10 @@ pub struct Profile {
     pub autohide:bool,
     pub reserve_space:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
-    pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool, pub show_quick_apps:bool, pub show_preview:bool,
+    pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool, pub show_quick_apps:bool, pub show_preview:bool, pub show_windows_history:bool, pub show_metrics:bool, pub show_countdown:bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,accent:Default::default(),density:Default::default(),surface:Default::default(),widget_order:DEFAULT_WIDGETS.to_vec(),prefer_selection:true,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true,show_quick_apps:false,show_preview:false } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,accent:Default::default(),density:Default::default(),surface:Default::default(),widget_order:DEFAULT_WIDGETS.to_vec(),prefer_selection:true,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true,show_quick_apps:false,show_preview:false,show_windows_history:false,show_metrics:false,show_countdown:false } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]

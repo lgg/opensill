@@ -89,7 +89,14 @@ async function panelSmoke(page){
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.instruction==="Rewrite clearly and concisely."&&c.args.text===" test "),"AI preset not forwarded");
  responses.transform_text="test";await click("Trim whitespace");ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="test"),"local text transform did not copy result");
- return 24;
+ responses.panel_context={...context,context_stamp:"desktop",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_metrics:true,show_countdown:true},metrics:{cpu:25,memory_used:1073741824,memory_total:2147483648},countdown:{remaining:65,expired:false}};
+ await api.poll();const widget=nodes.get("widgets").children;
+ ensure(!widget.some(b=>b.textContent==="Windows history (Win+V)"),"optional Windows history shown by default");
+ ensure(widget.some(b=>b.textContent==="CPU 25% · RAM 1.0/2.0 GiB"),"metrics widget missing");
+ ensure(widget.some(b=>b.textContent==="1:05"),"countdown widget missing");
+ responses.panel_context={...responses.panel_context,context:null,countdown:{remaining:64,expired:false}};
+ await api.poll();ensure(nodes.get("widgets").children===widget,"countdown update replaced widget list");ensure(widget.some(b=>b.textContent==="1:04"),"countdown not updated");
+ return 29;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

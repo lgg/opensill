@@ -40,3 +40,5 @@ body[data-edge="left"] #preview,body[data-edge="right"] #preview{max-width:100%;
   body main{padding:0;gap:0;overflow:hidden;border-radius:0;background:var(--accent)}
   body main>*{visibility:hidden}
 }
+
+.system-widget{color:var(--ink);font-size:12px;white-space:nowrap;flex-shrink:0}body[data-edge="left"] .system-widget,body[data-edge="right"] .system-widget{white-space:normal;overflow-wrap:anywhere}

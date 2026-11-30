@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let settings,current="",token="",saving=false;
-const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview"];
+const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
 function profile(){return current?(settings.profiles[current]||settings.default_profile):settings.default_profile;}
 function editableProfile(){return current?(settings.profiles[current]??=structuredClone(settings.default_profile)):settings.default_profile;}
 function capture(){const p=structuredClone(profile());for(const key of flags)p[key]=$(key).checked;p.edge=$("edge").value;p.thickness=Number($("thickness").value);p.theme=$("theme").value;p.accent=$("accent").value;p.density=$("density").value;p.surface=$("surface").value;if(!current){p.enabled=true;settings.default_profile=p;}else if(settings.profiles[current]||JSON.stringify(p)!==JSON.stringify(settings.default_profile)){settings.profiles[current]=p;}}
