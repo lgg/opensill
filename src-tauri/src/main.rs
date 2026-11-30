@@ -5,6 +5,7 @@ mod selection;
 mod history;
 mod audio;
 mod timer;
+mod settings;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -32,12 +33,18 @@ fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>, ena
 }
 
 #[tauri::command]
-fn open_link(text: String) -> Result<(), String> {
-    open::that_detached(safe_http_url(&text)?).map_err(|e| e.to_string())
+fn open_link(text: String, prefs:tauri::State<'_,settings::Preferences>) -> Result<(), String> {
+    open_browser(safe_http_url(&text)?, &prefs.get().browser)
+}
+fn open_browser(url:String,browser:&str)->Result<(),String>{
+    if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
+    let path=std::path::Path::new(browser);
+    if !path.is_absolute() || !path.is_file() || !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Browser must be an existing absolute .exe path".into());}
+    std::process::Command::new(path).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn translate(text: String, target: String) -> Result<(), String> {
-    open::that_detached(translation_url(&text, &target)?).map_err(|e| e.to_string())
+fn translate(text: String, target: String,prefs:tauri::State<'_,settings::Preferences>) -> Result<(), String> {
+    open_browser(translation_url(&text,&target)?,&prefs.get().browser)
 }
 #[tauri::command]
 fn open_folder(text: String) -> Result<(), String> {
@@ -95,7 +102,9 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String) -> Result<bool, S
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
         let _guard = DialogGuard(&state.0);
-        let cwd = app.path().home_dir().map_err(|e| e.to_string())?;
+        let configured=app.state::<settings::Preferences>().get().terminal_directory;
+        let cwd=if configured.is_empty(){app.path().home_dir().map_err(|e|e.to_string())?}else{std::path::PathBuf::from(configured)};
+        if !cwd.is_absolute() || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes { terminal(text,cwd)?; }
@@ -228,6 +237,29 @@ fn media_key(action: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_settings(state:tauri::State<'_,settings::Preferences>)->opensill_core::settings::Settings{state.get()}
+#[tauri::command]
+async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Settings)->Result<(),String>{
+    let clone=app.clone();
+    tauri::async_runtime::spawn_blocking(move ||clone.state::<settings::Preferences>().save(value)).await.map_err(|e|e.to_string())??;
+    let handle=app.clone();
+    app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn panel_ids(app:tauri::AppHandle)->Vec<String>{
+    let mut ids:Vec<_>=app.webview_windows().into_keys().filter(|k|k.starts_with("panel-")).collect();
+    ids.sort();ids
+}
+#[tauri::command]
+async fn show_settings(app:tauri::AppHandle)->Result<(),String>{
+    if let Some(w)=app.get_webview_window("utility-settings"){w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
+    tauri::WebviewWindowBuilder::new(&app,"utility-settings",tauri::WebviewUrl::App("settings.html".into())).title("OpenSill — Settings").inner_size(560.,660.).build().map(|_|()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->(opensill_core::settings::Profile,String){
+    let s=state.get();(s.profile(window.label()).clone(),s.translation_language)
+}
+#[tauri::command]
 fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
@@ -237,10 +269,12 @@ fn main() {
         .manage(selection::SelectionState::default())
         .manage(history::History::default())
         .manage(timer::CallTimer::default())
+        .manage(settings::Preferences::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, quit])
         .setup(|app| {
+            if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
             displays::reconcile(app.handle())?;
             displays::start(app.handle().clone());
             let history = app.state::<history::History>();

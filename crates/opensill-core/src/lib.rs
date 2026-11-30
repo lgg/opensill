@@ -123,3 +123,5 @@ mod more_tests {
         assert!(powershell_payload(" ").is_err());
     }
 }
+
+pub mod settings;

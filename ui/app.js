@@ -1,6 +1,9 @@
 "use strict";
 const invoke = window.__TAURI__.core.invoke;
 const $ = id => document.getElementById(id);
+let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom",theme:"dark"};
+let targetLanguage="ru";
+let configKey="";
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -25,18 +28,22 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
   $("actions").replaceChildren();
+  if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
   button("Windows history (Win+V)", () => invoke("system_history"));
+  }
+  if(profile.show_media){
   button("Previous", () => invoke("media_key",{action:"previous"}));
   button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
   button("Next", () => invoke("media_key",{action:"next"}));
   button("Volume −", () => invoke("media_key",{action:"volume_down"}));
   button("Volume +", () => invoke("media_key",{action:"volume_up"}));
   button("Speaker mute", () => invoke("media_key",{action:"mute"}));
-  if (snapshot.kind === "empty") return;
+  }
+  if (!profile.show_context || snapshot.kind === "empty") return;
   const text = snapshot.text;
   button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
-  button("Translate → RU (Google)", async () => { await invoke("translate", {text,target:"ru"}); $("status").textContent = "Opened Google Translate"; });
+  button("Translate → "+targetLanguage.toUpperCase()+" (Google)", async () => { await invoke("translate", {text,target:targetLanguage}); $("status").textContent = "Opened Google Translate"; });
   button("Translate → EN (Google)", async () => { await invoke("translate", {text,target:"en"}); $("status").textContent = "Opened Google Translate"; });
   if (snapshot.kind === "url") {
     button("Open URL", () => invoke("open_link", {text}));
@@ -95,6 +102,8 @@ $("source").addEventListener("click", () => {
   $("source").textContent = preferSelection ? "Prefer selection" : "Clipboard only";
   poll();
 });
+$("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
+async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.edge=p.edge;render();}catch(e){$("status").textContent=String(e);}}
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
@@ -106,4 +115,5 @@ function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.fl
 async function pollTimer(){if(timerPolling||timerBusy)return;timerPolling=true;try{const v=await invoke("timer_elapsed");if(!timerBusy)showTimer(v);}catch(_){}finally{timerPolling=false;}}
 $("timer").addEventListener("click",async()=>{if(timerBusy||timerPolling)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
 render(); clock(); setInterval(clock,1000); poll(); setInterval(poll,500);
+loadConfig();setInterval(loadConfig,2000);
 pollMic();setInterval(pollMic,2500);pollTimer();setInterval(pollTimer,1000);

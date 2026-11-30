@@ -1,5 +1,6 @@
 //! Reconcile panel windows on topology/work-area changes, on the UI thread.
-use opensill_core::{panel_rect, Rect};
+use opensill_core::{Rect,settings::{edge_rect,Mode}};
+use crate::settings::Preferences;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
@@ -7,6 +8,8 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     let monitors = app.available_monitors()?;
     // A transient empty enumeration during sleep/docking must not destroy all windows.
     if monitors.is_empty() { return Ok(()); }
+    let settings=app.state::<Preferences>().get();
+    let focus=foreground_center();
     let mut desired = HashSet::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut monitors = monitors;
@@ -19,7 +22,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let label = format!("panel-{encoded}-{count}");
         *count += 1;
         let area = monitor.work_area();
-        let Some(r) = panel_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),92) else { continue; };
+        let profile=settings.profile(&label);
+        if !profile.enabled {continue;}
+        let in_focus=focus.map(|(x,y)|i64::from(x)>=i64::from(monitor.position().x)&&i64::from(y)>=i64::from(monitor.position().y)&&i64::from(x)<i64::from(monitor.position().x)+i64::from(monitor.size().width)&&i64::from(y)<i64::from(monitor.position().y)+i64::from(monitor.size().height)).unwrap_or(true);
+        let Some(r) = edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),profile.thickness,profile.edge) else { continue; };
         desired.insert(label.clone());
         let existing = app.get_webview_window(&label);
         let is_new = existing.is_none();
@@ -27,13 +33,15 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             Some(w) => w,
             None => WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
                 .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
-                .always_on_top(true).focused(false).visible(false).transparent(true).build()?,
+                .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true).build()?,
         };
         let position = PhysicalPosition::new(r.x,r.y);
         let size = PhysicalSize::new(r.width,r.height);
         if panel.outer_position().ok() != Some(position) { panel.set_position(position)?; }
         if panel.inner_size().ok() != Some(size) { panel.set_size(size)?; }
-        if is_new { panel.show()?; }
+        let visible=settings.mode!=Mode::FollowFocus || in_focus;
+        if visible && (is_new || !panel.is_visible().unwrap_or(false)) {panel.show()?;}
+        if !visible && panel.is_visible().unwrap_or(false) {panel.hide()?;}
     }
     for (label, panel) in app.webview_windows() {
         if label.starts_with("panel-") && !desired.contains(&label) { panel.destroy()?; }
@@ -55,3 +63,19 @@ pub fn start(app: AppHandle) {
         }).is_err() { break; }
     });
 }
+
+#[cfg(windows)]
+fn foreground_center()->Option<(i32,i32)> {
+    use windows_sys::Win32::{UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowRect,GetWindowThreadProcessId},Foundation::RECT};
+    unsafe {
+        let w=GetForegroundWindow(); if w.is_null(){return None;}
+        let mut pid=0;GetWindowThreadProcessId(w,&mut pid);
+        // Utility windows should not cause a different panel to disappear.
+        if pid==std::process::id(){return None;}
+        let mut r:RECT=std::mem::zeroed();
+        if GetWindowRect(w,&mut r)==0 {return None;}
+        Some((((i64::from(r.left)+i64::from(r.right))/2) as i32,((i64::from(r.top)+i64::from(r.bottom))/2) as i32))
+    }
+}
+#[cfg(not(windows))]
+fn foreground_center()->Option<(i32,i32)>{None}

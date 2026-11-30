@@ -1,0 +1,82 @@
+use crate::Rect;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Edge { Top, #[default] Bottom, Left, Right }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Mode { #[default] Mirrored, Independent, FollowFocus, Hybrid }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Theme { #[default] Dark, Light }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Profile {
+    pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
+    pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
+}
+impl Default for Profile {
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,show_media:true,show_clipboard:true,show_context:true } }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Settings {
+    pub mode: Mode, pub default_profile: Profile,
+    pub profiles: BTreeMap<String, Profile>,
+    pub translation_language: String,
+    pub browser: String,
+    pub terminal_directory: String,
+}
+impl Default for Settings {
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new() } }
+}
+impl Settings {
+    pub fn profile(&self, id:&str)-> &Profile {
+        match self.mode { Mode::Mirrored | Mode::FollowFocus => &self.default_profile,
+            _ => self.profiles.get(id).unwrap_or(&self.default_profile) }
+    }
+    pub fn validate(&self)->Result<(),String> {
+        if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
+        for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
+            if !(64..=320).contains(&p.thickness) {return Err("Panel thickness must be 64–320 logical pixels".into());}
+        }
+        crate::translation_url("test",&self.translation_language)?;
+        if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
+        Ok(())
+    }
+}
+pub fn edge_rect(work:Rect,scale:f64,thickness:u32,edge:Edge)->Option<Rect> {
+    if work.width==0 || work.height==0 || !scale.is_finite() || scale<=0. || thickness==0 {return None;}
+    let px=((thickness as f64*scale).round() as u32).max(1);
+    let horizontal=matches!(edge,Edge::Top|Edge::Bottom);
+    let width=if horizontal {work.width}else{px.min(work.width)};
+    let height=if horizontal {px.min(work.height)}else{work.height};
+    let x=i32::try_from(i64::from(work.x)+if edge==Edge::Right {i64::from(work.width-width)}else{0}).ok()?;
+    let y=i32::try_from(i64::from(work.y)+if edge==Edge::Bottom {i64::from(work.height-height)}else{0}).ok()?;
+    Some(Rect{x,y,width,height})
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn all_edges_and_dpi() {
+        let w=Rect{x:-1600,y:-200,width:1600,height:900};
+        assert_eq!(edge_rect(w,1.5,80,Edge::Right),Some(Rect{x:-120,y:-200,width:120,height:900}));
+        assert_eq!(edge_rect(w,1.,80,Edge::Top).unwrap().y,-200);
+        assert_eq!(edge_rect(w,1.,80,Edge::Bottom).unwrap().y,620);
+        assert_eq!(edge_rect(w,1.,80,Edge::Left).unwrap().x,-1600);
+        assert!(edge_rect(w,f64::NAN,80,Edge::Left).is_none());
+    }
+    #[test] fn profiles_and_validation() {
+        let mut s=Settings::default();
+        let p=Profile{edge:Edge::Left,..Default::default()};
+        s.profiles.insert("panel-a".into(),p);
+        assert_eq!(s.profile("panel-a").edge,Edge::Bottom);
+        s.mode=Mode::Independent;
+        assert_eq!(s.profile("panel-a").edge,Edge::Left);
+        assert!(s.validate().is_ok());
+        s.default_profile.thickness=0;
+        assert!(s.validate().is_err());
+    }
+}
