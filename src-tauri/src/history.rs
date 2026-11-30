@@ -78,15 +78,16 @@ impl History{
     }
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
-    pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{
-        if !self.enabled()||self.generation()!=generation{return Ok(());}
+    pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{self.record_generation_if(bundle,generation,||true)}
+    pub fn record_generation_if(&self,bundle:&Bundle,generation:u64,allowed:impl Fn()->bool)->Result<(),String>{
+        if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
         self.with_db(|db|{
-            if !self.enabled()||self.generation()!=generation{return Ok(());}
+            if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
             let tx=db.transaction().map_err(|e|e.to_string())?;
             insert(&tx,bundle,now())?;
             prune(&tx,self.policy())?;
             let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
-            if !self.enabled()||self.generation()!=generation{return Ok(());}
+            if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
             tx.commit().map_err(|e|e.to_string())?;self.changed();Ok(())
         })
     }

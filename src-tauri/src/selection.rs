@@ -6,7 +6,7 @@ use crate::clipboard::Snapshot;
 struct Target{hwnd:isize,pid:u32}
 fn target(hwnd:Option<isize>)->Option<Target>{let hwnd=hwnd?;Some(Target{hwnd,pid:crate::foreground::window_pid(hwnd)?})}
 #[derive(Clone)]
-struct Captured{at:Instant,target:Target,epoch:u64,value:Snapshot}
+struct Captured{at:Instant,target:Target,epoch:u64,policy:u64,value:Snapshot}
 #[derive(Clone)]
 pub struct SelectionState{
     value:Arc<Mutex<Option<Captured>>>,
@@ -28,18 +28,18 @@ impl SelectionState{
     pub fn set_enabled(&self,enabled:bool){
         if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.invalidate();}
     }
-    pub fn snapshot(&self)->Option<Snapshot>{self.for_target(crate::foreground::target())}
-    pub(crate) fn for_target(&self,hwnd:Option<isize>)->Option<Snapshot>{
+    pub fn snapshot(&self,policy:u64)->Option<Snapshot>{self.for_target(crate::foreground::target(),policy)}
+    pub(crate) fn for_target(&self,hwnd:Option<isize>,policy:u64)->Option<Snapshot>{
         let id=target(hwnd)?;
         if !self.enabled(){return None;}
         self.value.lock().unwrap_or_else(|e|e.into_inner()).as_ref()
-            .filter(|s|s.at.elapsed()<Duration::from_secs(2)&&s.target==id&&s.epoch==self.generation())
+            .filter(|s|s.at.elapsed()<Duration::from_secs(2)&&s.target==id&&s.epoch==self.generation()&&s.policy==policy)
             .map(|s|s.value.clone())
     }
-    fn publish(&self,id:Target,epoch:u64,value:Option<Snapshot>){
+    fn publish(&self,id:Target,epoch:u64,policy:u64,value:Option<Snapshot>){
         let mut slot=self.value.lock().unwrap_or_else(|e|e.into_inner());
         if self.enabled()&&self.generation()==epoch{
-            *slot=value.map(|value|Captured{at:Instant::now(),target:id,epoch,value});
+            *slot=value.map(|value|Captured{at:Instant::now(),target:id,epoch,policy,value});
         }
     }
     fn set_status(&self,status:&'static str){*self.status.lock().unwrap_or_else(|e|e.into_inner())=status;}
@@ -50,35 +50,35 @@ impl SelectionState{
         let state=self.clone();
         std::thread::spawn(move||{
             let mut reader=Reader::default();
-            let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();
+            let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();let mut last_policy=None;
             loop{
                 if !state.enabled(){reader.reset();failed=None;std::thread::sleep(Duration::from_millis(450));continue;}
                 let epoch=state.generation();
-                if epoch!=last_epoch{failed=None;last_epoch=epoch;}
+                let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
+                if epoch!=last_epoch||last_policy!=Some(policy){failed=None;last_epoch=epoch;last_policy=Some(policy);}
                 let Some(id)=target(crate::foreground::target())else{state.set_status("no external target");std::thread::sleep(Duration::from_millis(450));continue;};
                 if failed.is_some_and(|(t,at)|t==id&&at.elapsed()<Duration::from_secs(8)){
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
-                let prefs=app.state::<crate::settings::Preferences>().shared().0;
                 let executable=crate::foreground::window_executable(id.hwnd);
                 if executable.is_empty()||prefs.excludes(&executable){
-                    state.publish(id,epoch,None);state.set_status("excluded or unidentified application");
+                    state.publish(id,epoch,policy,None);state.set_status("excluded or unidentified application");
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
                 let request=Request{target:id.hwnd,pid:id.pid,parent_pid:std::process::id(),excluded:prefs.excluded_apps.clone()};
-                match reader.read(request,||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)){
+                match reader.read(request,||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy){
                     Ok(text)=>{
                         failed=None;
                         if target(crate::foreground::target())==Some(id){
                             state.set_status(if text.is_some(){"ready"}else{"no readable selection"});
                             let value=text.map(|text|Snapshot{kind:opensill_core::classify(&text),text,status:"ready".into(),source:"selection".into(),files:Vec::new(),image_available:false,sequence:None});
-                            state.publish(id,epoch,value);
-                        }else{state.publish(id,epoch,None);}
+                            state.publish(id,epoch,policy,value);
+                        }else{state.publish(id,epoch,policy,None);}
                     }
-                    Err(TransportError::Cancelled)=>{failed=None;state.publish(id,epoch,None);continue;}
+                    Err(TransportError::Cancelled)=>{failed=None;state.publish(id,epoch,policy,None);continue;}
                     Err(e)=>{
                         failed=Some((id,Instant::now()));
-                        state.publish(id,epoch,None);
+                        state.publish(id,epoch,policy,None);
                         state.set_status(if e==TransportError::Timeout{"selection provider timed out"}else{"selection worker unavailable"});
                     }
                 }
@@ -95,9 +95,9 @@ mod tests{
     #[test]fn old_generation_cannot_publish_after_resume(){
         let s=SelectionState::default();let id=Target{hwnd:1,pid:2};let generation=s.generation();
         s.set_enabled(false);s.set_enabled(true);
-        s.publish(id,generation,Some(Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None}));
+        s.publish(id,generation,0,Some(Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None}));
         assert!(s.value.lock().unwrap().is_none());
-        s.publish(id,s.generation(),Some(Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None}));
+        s.publish(id,s.generation(),0,Some(Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None}));
         assert!(s.value.lock().unwrap().is_some());s.invalidate();assert!(s.value.lock().unwrap().is_none());
     }
 }

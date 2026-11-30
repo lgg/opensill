@@ -73,6 +73,12 @@ impl Settings {
         self.ai_profiles.get(&provider).cloned().unwrap_or_else(||crate::ai::AiConfig{provider,endpoint:crate::ai::default_endpoint(provider).into(),model:String::new()})
     }
     pub fn save_ai(&mut self,config:crate::ai::AiConfig){self.ai_profiles.insert(self.ai.provider,self.ai.clone());self.ai_profiles.insert(config.provider,config.clone());self.ai=config;}
+    /// Local equality fingerprint for the capture policy, not an authorization token.
+    pub fn capture_policy(&self)->u64{
+        use std::hash::{Hash,Hasher};
+        let mut h=std::collections::hash_map::DefaultHasher::new();
+        self.excluded_apps.hash(&mut h);h.finish()
+    }
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
         self.history_policy.validate()?;

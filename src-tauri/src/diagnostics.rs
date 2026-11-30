@@ -18,7 +18,7 @@ pub fn diagnostics(app:AppHandle)->Report{
         status:if d.panel_status.starts_with("error:"){"error".into()}else{d.panel_status}
     }).collect();
     Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
-        monitors,clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(),
+        monitors,clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(app.state::<crate::settings::Preferences>().shared().0.capture_policy()),
         selection_enabled:selection.enabled(),selection_status:selection.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),
         metrics:app.state::<crate::desktop::Desktop>().metrics()}

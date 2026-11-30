@@ -6,15 +6,15 @@ use tauri::{AppHandle,Manager,WebviewWindow};
 use crate::{actions::{self,Available},clipboard::{ClipboardState,Snapshot},selection::SelectionState,settings::Preferences};
 
 #[derive(Clone)]
-struct Frozen{panel:String,target:isize,pid:u32,selection_epoch:u64,selection:Option<Snapshot>}
+struct Frozen{panel:String,target:isize,pid:u32,selection_epoch:u64,policy:u64,selection:Option<Snapshot>}
 #[derive(Default)]
 pub struct KeyboardContext(Mutex<Option<Frozen>>);
 impl KeyboardContext{
     pub fn capture(&self,app:&AppHandle,panel:&str){
         let data=crate::foreground::target().and_then(|target|{
             let pid=crate::foreground::window_pid(target)?;
-            let state=app.state::<SelectionState>();let selection_epoch=state.generation();let selection=state.for_target(Some(target));
-            Some(Frozen{panel:panel.to_owned(),target,pid,selection_epoch,selection})
+            let state=app.state::<SelectionState>();let selection_epoch=state.generation();let policy=app.state::<Preferences>().shared().0.capture_policy();let selection=state.for_target(Some(target),policy);
+            Some(Frozen{panel:panel.to_owned(),target,pid,selection_epoch,policy,selection})
         });
         let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
         // Repeated hotkey presses on the same panel must not erase the only
@@ -90,19 +90,20 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let target=live.or_else(||frozen.as_ref().map(|s|s.target));
     let identity=target.and_then(token);
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
-    let (prefs,revision)=app.state::<Preferences>().shared();
+    let (prefs,revision)=app.state::<Preferences>().shared();let policy=prefs.capture_policy();
     let mut profile=prefs.profile(window.label()).clone();
     if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
     let selection_epoch=selected.generation();
     let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
-        match &frozen{Some(s)if s.selection_epoch==selected.generation()=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target)}
+        match &frozen{Some(s)if s.selection_epoch==selected.generation()&&s.policy==policy=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target,policy)}
     }else{None};
     let selection=selection.filter(|_|selected.enabled()&&selected.generation()==selection_epoch);
     let same=live==crate::foreground::target()&&target.and_then(token)==identity&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
     let target_token=if same{identity}else{executable.clear();None};
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
-        else if same{selection.unwrap_or_else(||clipboard.current())}else{clipboard.current()};
+        else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
+    let snapshot=if app.state::<Preferences>().shared().0.capture_policy()!=policy{Snapshot::empty("capture policy changed")}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_actions_at(&app,&prefs,revision,&snapshot.text,&snapshot.files,&executable)}else{Vec::new()};

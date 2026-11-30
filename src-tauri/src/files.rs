@@ -175,11 +175,13 @@ pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<
 }
 fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
-    if !state.enabled()||!state.checked_current(expected_sequence)?.image_available{return Err("No allowed clipboard image detected".into());}
+    let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
+    let changed=||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
+    if !state.enabled()||!state.checked_current(expected_sequence,policy)?.image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=expected_sequence;
     if crate::clipboard::sequence()!=sequence{return Err("Clipboard changed; retry".into());}
-    let bundle=state.image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
-    if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
+    let bundle=state.image_parts(&prefs.excluded_apps,&changed)?;
+    if crate::clipboard::sequence()!=sequence||!state.enabled()||changed(){return Err("Clipboard changed; retry".into());}
     let image=crate::clipboard_formats::decode_first_image(&bundle)?;
     images::encode(&image,"png",100)
 }
@@ -249,13 +251,16 @@ pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_
     let _lease=app.state::<SelectedPaths>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let clipboard=app.state::<crate::clipboard::ClipboardState>();
-    let paths=clipboard.checked_current(expected_sequence)?.files;
+    let policy=app.state::<crate::settings::Preferences>().shared().0.capture_policy();
+    let paths=clipboard.checked_current(expected_sequence,policy)?.files;
     if paths.is_empty(){return Err("No current clipboard files".into());}
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect();
         if paths.is_empty(){return Err("No existing local clipboard items".into());}
-        handle.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence)?;
+        let current_policy=handle.state::<crate::settings::Preferences>().shared().0.capture_policy();
+        if current_policy!=policy{return Err("Capture policy changed; retry".into());}
+        handle.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence,policy)?;
         *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=ExplorerContext{folder:None,paths};Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_paths(&app,monitor)

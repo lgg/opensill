@@ -39,11 +39,12 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,ShortcutState};
 
 #[tauri::command]
-fn read_context(state: tauri::State<'_, clipboard::ClipboardState>, selected: tauri::State<'_, selection::SelectionState>, prefer_selection: bool) -> clipboard::Snapshot {
+fn read_context(state: tauri::State<'_, clipboard::ClipboardState>, selected: tauri::State<'_, selection::SelectionState>, prefs:tauri::State<'_,settings::Preferences>, prefer_selection: bool) -> clipboard::Snapshot {
+    let policy=prefs.shared().0.capture_policy();
     if prefer_selection {
-        if let Some(value) = selected.snapshot() { return value; }
+        if let Some(value) = selected.snapshot(policy) { return value; }
     }
-    state.current()
+    state.current(policy)
 }
 #[tauri::command]
 fn selection_enabled(state: tauri::State<'_, selection::SelectionState>) -> bool { state.enabled() }
