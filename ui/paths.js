@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let items=[],busy=false,folder=null;
+let items=[],busy=false,folder=null,omitted=0;
 async function run(fn){if(busy)return;busy=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function control(name,fn){const b=document.createElement("button");b.textContent=name;b.addEventListener("click",()=>run(fn));return b;}
 function render(){
@@ -9,16 +9,20 @@ function render(){
    const li=document.createElement("li"),label=document.createElement("span");
    label.textContent=(item.directory?"Folder: ":"File: ")+item.path;li.append(label);
    li.append(control("Copy",async()=>{await invoke("copy_text",{text:item.path});$("status").textContent="Path copied";}),control("Reveal",()=>invoke("reveal_path",{text:item.path})),control("Terminal here",()=>invoke("terminal_here",{text:item.path})));
+   if(item.directory)li.append(control("Open folder",()=>invoke("open_folder",{text:item.path})));
+   else if(item.document)li.append(control("Open document",()=>invoke("open_document",{text:item.path})));
    if(item.image)li.append(control("Image tools",()=>invoke("context_images",{paths:[item.path]})));
    $("items").append(li);
  }
  $("copy-all").disabled=!items.length;
- $("images").disabled=!items.some(x=>x.image);
- $("status").textContent=items.length+" local items";
+ const imageCount=items.filter(x=>x.image).length;
+ $("images").disabled=imageCount===0||imageCount>20;
+ $("copy-all").textContent=omitted?"Copy shown paths":"Copy all paths";
+ $("status").textContent=items.length+" local items"+(omitted?" · "+omitted+" unavailable or beyond selection limit":"")+(imageCount>20?" · Batch limit: 20 images; use individual tools or select fewer":"");
 }
 $("copy-all").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:items.map(x=>x.path).join("\n")});$("status").textContent="Paths copied";}));
-$("images").addEventListener("click",()=>run(()=>invoke("context_images",{paths:items.filter(x=>x.image).map(x=>x.path).slice(0,20)})));
+$("images").addEventListener("click",()=>run(()=>{const paths=items.filter(x=>x.image).map(x=>x.path);if(!paths.length||paths.length>20)throw Error("Choose 1–20 images");return invoke("context_images",{paths});}));
 $("folder-open").addEventListener("click",()=>run(()=>invoke("open_folder",{text:folder})));
 $("folder-terminal").addEventListener("click",()=>run(()=>invoke("terminal_here",{text:folder})));
 $("folder-copy").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:folder});$("status").textContent="Folder path copied";}));
-run(async()=>{[items,folder]=await Promise.all([invoke("selected_paths"),invoke("selected_folder")]);$("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();});
+run(async()=>{const result=await invoke("selected_paths");({items,folder,omitted}=result);$("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();});

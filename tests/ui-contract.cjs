@@ -229,7 +229,24 @@ async function desktopSmoke(page){
  ensure(calls.length===before,"hidden desktop continued polling");
  return 12;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke};
+async function pathsSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[];
+ const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
+ items.push({path:"C:\\Folder",directory:true,image:false,document:false});
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths")return {items,folder:"C:\\Folder",omitted:3};}}}};
+ new Function("window","document",page.js)(window,document);await settle();
+ ensure(nodes.get("items").children.length===22,"selection was truncated silently");
+ ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
+ ensure(nodes.get("copy-all").textContent==="Copy shown paths","partial selection mislabeled");
+ ensure(nodes.get("images").disabled,"oversized batch silently allowed");
+ await nodes.get("images").click();ensure(!calls.some(c=>c.cmd==="context_images"),"oversized batch dispatched");
+ await nodes.get("items").children[0].children.find(b=>b.textContent==="Open document").click();await settle();
+ ensure(calls.some(c=>c.cmd==="open_document"&&c.args.text===items[0].path),"document action missing");
+ await nodes.get("items").children.at(-1).children.find(b=>b.textContent==="Open folder").click();await settle();
+ ensure(calls.some(c=>c.cmd==="open_folder"&&c.args.text==="C:\\Folder"),"folder action missing");
+ return 7;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -237,5 +254,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
