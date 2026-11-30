@@ -41,15 +41,16 @@ pub fn action_target(app:&AppHandle,caller:&WebviewWindow)->Option<isize>{
     app.state::<KeyboardContext>().for_panel(caller).map(|s|s.target)
 }
 
+fn identity_token(hwnd:isize,pid:u32)->String{format!("{hwnd:x}:{pid:x}")}
 fn token(hwnd:isize)->Option<String>{
-    let pid=crate::foreground::window_pid(hwnd)?;
-    Some(format!("{hwnd:x}:{pid:x}"))
+    Some(identity_token(hwnd,crate::foreground::window_pid(hwnd)?))
 }
-pub fn checked_target(app:&AppHandle,caller:&WebviewWindow,expected:Option<&str>)->Result<isize,String>{
+pub fn checked_target(app:&AppHandle,caller:&WebviewWindow,expected:Option<&str>)->Result<(isize,u32),String>{
     let hwnd=action_target(app,caller).ok_or("No active target window for this panel")?;
-    let actual=token(hwnd).ok_or("Target window closed")?;
+    let pid=crate::foreground::window_pid(hwnd).ok_or("Target window closed")?;
+    let actual=identity_token(hwnd,pid);
     if expected!=Some(actual.as_str()){return Err("Target changed. Refresh the panel and try again.".into());}
-    Ok(hwnd)
+    Ok((hwnd,pid))
 }
 #[derive(Serialize)]
 pub struct ContextData{
@@ -133,6 +134,11 @@ pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn identity_token_includes_the_validated_process(){
+        assert_eq!(identity_token(16,32),"10:20");
+        assert_ne!(identity_token(16,32),identity_token(16,33));
+        assert_ne!(identity_token(16,32),identity_token(17,32));
+    }
     #[test]fn stamp_changes_with_target_and_settings(){
         let s=Snapshot::empty("waiting");
         let a=stamp(&s,"notepad.exe",Some("1:2"),1,true);

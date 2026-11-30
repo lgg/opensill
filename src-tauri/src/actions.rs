@@ -69,10 +69,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
     let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
     if !r.matches_files(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files){return Err("Context no longer matches".into());}
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
-        let target=crate::panel_context::checked_target(&app,&window,target_token.as_deref())?;
+        let (target,pid)=crate::panel_context::checked_target(&app,&window,target_token.as_deref())?;
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-        let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
-        if target_token.as_deref()!=Some(format!("{target:x}:{pid:x}").as_str()){return Err("Target window identity changed".into());}
         Some((target,pid))
     }else{None};
     // Reserve the shared result channel before external side effects start.

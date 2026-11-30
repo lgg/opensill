@@ -219,11 +219,11 @@ pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(exp
 pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
     let _lease=app.state::<Files>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let hwnd=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
+    let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select images first".into());}
-    let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
+        if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         let context=explorer_context(hwnd,true)?;
         if context.total>context.paths.len(){return Err("Some Explorer items are unavailable or the selection exceeds 100 paths; choose local images only".into());}
         let paths:Vec<_>=context.paths.into_iter().filter(|p|is_image(p)).collect();
@@ -323,11 +323,11 @@ fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),
 pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
     let _lease=app.state::<SelectedPaths>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let hwnd=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
+    let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select files or folders".into());}
-    let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
+        if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         let context=explorer_context(hwnd,true)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if context.paths.is_empty()&&context.folder.is_none(){return Err("No local Explorer folder or selection".into());}

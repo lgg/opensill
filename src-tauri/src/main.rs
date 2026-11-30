@@ -113,6 +113,7 @@ async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
         // Never use the shell to launch unknown types, executables, scripts or shortcuts.
         if !files::document_supported(&path){return Err("Use Reveal in Explorer for this file type".into());}
         if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}",path.display()))?{return Ok(());}
+        if !local_path::existing(&path)||!path.is_file(){return Err("Document changed or is no longer local".into());}
         open::that_detached(path).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
@@ -185,15 +186,15 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
     if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
-    let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,&window,Some(token))?),None=>None}.filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
+    let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,&window,Some(token))?),None=>None}.filter(|(hwnd,_)|foreground::window_executable(*hwnd).eq_ignore_ascii_case("explorer.exe"));
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
         let _guard = DialogGuard(&state.0);
         let configured=app.state::<settings::Preferences>().get().terminal_directory;
         let cwd=if configured.is_empty(){
-            if let Some(hwnd)=explorer{
-                let pid=foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
+            if let Some((hwnd,pid))=explorer{
+                if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 let folder=files::explorer_folder(hwnd)?;
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
@@ -202,7 +203,10 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
         if !local_path::existing(&cwd) || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
-        if yes { terminal(text,cwd)?; }
+        if yes {
+            if !local_path::existing(&cwd)||!cwd.is_dir(){return Err("Terminal directory changed; retry".into());}
+            terminal(text,cwd)?;
+        }
         Ok(yes)
     }).await.map_err(|e| e.to_string())?
 }
@@ -467,8 +471,7 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
 #[tauri::command]
 async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
-    let target=panel_context::checked_target(&app,&window,Some(&target_token))?;
-    let pid=foreground::window_pid(target).ok_or("Target window closed")?;
+    let (target,pid)=panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<DialogBusy>();
