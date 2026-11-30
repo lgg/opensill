@@ -186,7 +186,41 @@ async function settingsSmoke(page){
  ensure(!nodes.get("editor-fields").disabled,"editor stayed disabled after conflict");
  return 8;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke};
+async function desktopSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+   if(cmd==="speaker_volume"){
+     if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
+     read++;if(read===1)return {volume:20,muted:false};
+     if(read===2)return new Promise(r=>resolveOld=r);
+     return {volume:70,muted:false};
+   }
+   if(cmd==="countdown_status"){
+     timerReads++;if(timerReads===2)return new Promise(r=>resolveOldTimer=r);
+     return {remaining:null,expired:false};
+   }
+   if(cmd==="system_metrics")return {cpu:0,memory_used:0,memory_total:1};
+   if(cmd==="quick_apps")return [];
+ }}},confirm:()=>true};
+ new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
+ ensure(nodes.get("volume").value==="20","initial speaker missing");
+ const pending=intervals[2]();await settle();
+ nodes.get("volume").value="70";
+ const change=nodes.get("volume").events.change();await settle();
+ ensure(nodes.get("volume").disabled,"volume stays interactive while changing");
+ resolveOld({volume:20,muted:false});await pending;await settle();
+ ensure(nodes.get("volume").value==="70","stale speaker read overwrote user input");
+ resolveChange({volume:70,muted:false});await change;await settle();
+ ensure(nodes.get("volume").value==="70"&&!nodes.get("volume").disabled,"speaker change not published");
+ const oldTimer=intervals[0]();await settle();await nodes.get("stop").click();await settle();
+ resolveOldTimer({remaining:42,expired:false});await oldTimer;await settle();
+ ensure(nodes.get("timer").textContent==="Stopped","stale countdown resurrected stopped timer");
+ document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
+ ensure(calls.length===before,"hidden desktop continued polling");
+ return 6;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -194,5 +228,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));})().catch(e=>{console.error(e);process.exitCode=1;});
 }

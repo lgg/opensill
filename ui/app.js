@@ -26,7 +26,7 @@ async function run(work) {
   try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
 }
 let group="widgets";
-function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];signature="";statusKey="";}
+function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
   b.textContent = name;b.dataset.actionKey=group+":"+identity;
@@ -166,16 +166,16 @@ async function poll(){
 $("refresh").addEventListener("click", () => run(async()=>{clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
   await invoke("set_clipboard_enabled",{enabled:!capture});
-  snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = "";statusKey=""; render();
+  clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
   await invoke("set_selection_enabled",{enabled:!selection});
-  snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = "";statusKey=""; render();
+  clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
   await invoke("set_panel_source",{preferSelection:!preferSelection});signature="";
   preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
-  snapshot={text:"",kind:"empty"};builtinActions=[];customActions=[];render();
+  clearContext();render();
 }));
 $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
