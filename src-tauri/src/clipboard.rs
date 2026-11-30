@@ -343,9 +343,12 @@ impl ClipboardState{
     pub(crate) fn image_parts(&self,excluded:&[String],policy_changed:impl Fn()->bool)->Result<Bundle,String>{
     if !self.enabled(){return Err("Clipboard capture is paused".into());}
     let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
+    if seq.is_none(){return Err("Clipboard sequence unavailable; retry".into());}
+    let captured_owner=owner();
+    let stale=||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||owner()!=captured_owner||policy_changed();
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
-    let (snapshot,bundle)=reader.read(false,excluded,true,||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||policy_changed()).map_err(|e|e.status().to_owned())?;
-    if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||policy_changed(){return Err("Clipboard capture changed; retry".into());}
+    let (snapshot,bundle)=reader.read(false,excluded,true,&stale).map_err(|e|e.status().to_owned())?;
+    if stale(){return Err("Clipboard capture changed; retry".into());}
     if snapshot.sequence!=seq||!snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)
     }

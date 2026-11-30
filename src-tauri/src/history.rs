@@ -131,15 +131,33 @@ impl History{
             // The currently copied item is not a future copy. Capture this
             // baseline before opt-in becomes visible to the reader thread.
             if enabled{self.enable_sequence.store(u64::from(crate::clipboard::sequence().unwrap_or(0)),Ordering::Release);}
-            self.enabled.store(enabled,Ordering::Release);
-            self.generation.fetch_add(1,Ordering::AcqRel);self.changed();
+            // Publish the new generation before enabling; a ticket from a
+            // previous recording epoch must never become valid again.
+            if !enabled{self.enabled.store(false,Ordering::Release);}
+            self.generation.fetch_add(1,Ordering::AcqRel);
+            if enabled{self.enabled.store(true,Ordering::Release);}
+            self.changed();
         }
         Ok(())
     }
     pub fn recording_ticket(&self,sequence:Option<u32>)->Option<u64>{
         let generation=self.generation();
         let sequence=sequence?;
-        if !self.enabled()||sequence==0||self.enable_sequence.load(Ordering::Acquire)==u64::from(sequence)||self.generation()!=generation{return None;}
+        if !self.enabled()||sequence==0{return None;}
+        let baseline=self.enable_sequence.load(Ordering::Acquire);
+        if baseline==0{
+            // Windows can return zero when the sequence is inaccessible.
+            // Conservatively establish a baseline on the first known value,
+            // without recording it. Serialize with opt-in/opt-out so a late
+            // observation cannot overwrite the next recording epoch.
+            if let Ok(_gate)=self.commit_gate.try_lock(){
+                if self.enabled()&&self.generation()==generation&&self.enable_sequence.load(Ordering::Acquire)==0{
+                    self.enable_sequence.store(u64::from(sequence),Ordering::Release);
+                }
+            }
+            return None;
+        }
+        if baseline==u64::from(sequence)||self.generation()!=generation||!self.enabled(){return None;}
         Some(generation)
     }
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
@@ -414,5 +432,10 @@ mod recording_baseline_tests{
         assert_eq!(h.recording_ticket(None),None);
         assert_eq!(h.recording_ticket(Some(43)),Some(h.generation()));
         h.set_enabled(false).unwrap();assert_eq!(h.recording_ticket(Some(43)),None);
+        h.set_enabled(true).unwrap();h.enable_sequence.store(0,Ordering::Release);
+        assert_eq!(h.recording_ticket(None),None);
+        assert_eq!(h.recording_ticket(Some(44)),None);
+        assert_eq!(h.recording_ticket(Some(44)),None);
+        assert_eq!(h.recording_ticket(Some(45)),Some(h.generation()));
     }
 }
