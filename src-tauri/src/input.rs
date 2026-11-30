@@ -1,0 +1,48 @@
+//! Fixed or explicitly approved key chords. Batch injection reports failure rather
+//! than silently claiming that an elevated application accepted an input event.
+fn sequence(keys:&[u16])->Result<Vec<(u16,bool)>,String>{
+    if keys.is_empty()||keys.len()>5||keys.iter().any(|k|*k==0||*k>255){return Err("Invalid keyboard chord".into());}
+    let mut events=Vec::with_capacity(keys.len()*2);
+    for &k in keys{if events.iter().any(|&(v,_)|v==k){return Err("Duplicate keyboard key".into());}events.push((k,false));}
+    events.extend(keys.iter().rev().map(|&k|(k,true)));Ok(events)
+}
+#[cfg(windows)]
+pub fn send(keys:&[u16])->Result<(),String>{
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    let events=sequence(keys)?;
+    let modifiers=[VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN];
+    // Do not release a physical key held by the user or modify a shortcut with
+    // an already-held modifier. Let the user release the key and explicitly retry.
+    for key in modifiers.iter().chain(keys){
+        if unsafe{GetAsyncKeyState(i32::from(*key))}<0{return Err("Release held keyboard keys and retry".into());}
+    }
+    let input=|(key,up):(u16,bool)|{
+        let mut flags=if up{KEYEVENTF_KEYUP}else{0};
+        if matches!(key, VK_LWIN|VK_RWIN|VK_MEDIA_PLAY_PAUSE|VK_MEDIA_NEXT_TRACK|VK_MEDIA_PREV_TRACK|VK_VOLUME_MUTE|VK_VOLUME_UP|VK_VOLUME_DOWN){flags|=KEYEVENTF_EXTENDEDKEY;}
+        INPUT{r#type:INPUT_KEYBOARD,Anonymous:INPUT_0{ki:KEYBDINPUT{wVk:key,wScan:0,dwFlags:flags,time:0,dwExtraInfo:0}}}
+    };
+    let items:Vec<_>=events.iter().copied().map(input).collect();
+    let size=std::mem::size_of::<INPUT>() as i32;
+    let sent=unsafe{SendInput(items.len() as u32,items.as_ptr(),size)} as usize;
+    if sent!=items.len(){
+        // Release only keys that our partial batch pressed but did not release.
+        let mut down=Vec::new();
+        for &(key,up) in events.iter().take(sent){
+            if up{down.retain(|v|*v!=key);}else{down.push(key);}
+        }
+        let release:Vec<_>=down.into_iter().rev().map(|key|input((key,true))).collect();
+        if !release.is_empty(){unsafe{SendInput(release.len() as u32,release.as_ptr(),size);}}
+        return Err("Windows did not accept the complete shortcut (possibly an elevated target)".into());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn send(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn releases_in_reverse_order(){
+        assert_eq!(sequence(&[17,18,77]).unwrap(),vec![(17,false),(18,false),(77,false),(77,true),(18,true),(17,true)]);
+        assert!(sequence(&[17,17]).is_err());assert!(sequence(&[]).is_err());
+    }
+}

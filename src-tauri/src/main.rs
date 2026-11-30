@@ -22,6 +22,7 @@ mod actions;
 mod plugin_rpc;
 mod plugin_job;
 mod foreground;
+mod input;
 mod panel_context;
 mod winrt;
 mod winrt_worker;
@@ -268,21 +269,7 @@ async fn history_clear(state: tauri::State<'_, history::History>) -> Result<(),S
     tauri::async_runtime::spawn_blocking(move || h.clear()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn system_history() -> Result<(),String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_LWIN, VK_V};
-        unsafe {
-            keybd_event(VK_LWIN as u8, 0, 0, 0);
-            keybd_event(VK_V as u8, 0, 0, 0);
-            keybd_event(VK_V as u8, 0, KEYEVENTF_KEYUP, 0);
-            keybd_event(VK_LWIN as u8, 0, KEYEVENTF_KEYUP, 0);
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    { Err("Windows adapter only".into()) }
-}
+fn system_history()->Result<(),String>{input::send(&[0x5b,0x56])}
 
 #[tauri::command]
 async fn microphone(toggle: bool,state:tauri::State<'_,media_state::MediaState>) -> Result<bool,String> {
@@ -315,24 +302,13 @@ async fn media_key(action: String,state:tauri::State<'_,media_state::MediaState>
         media_key_fallback(action)
     }).await.map_err(|e|e.to_string())?
 }
-fn media_key_fallback(action: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_VOLUME_DOWN};
-        let key = match action.as_str() {
-            "play_pause" => VK_MEDIA_PLAY_PAUSE, "next" => VK_MEDIA_NEXT_TRACK, "previous" => VK_MEDIA_PREV_TRACK,
-            "mute" => VK_VOLUME_MUTE, "volume_up" => VK_VOLUME_UP, "volume_down" => VK_VOLUME_DOWN,
-            _ => return Err("Unknown media action".into())
-        };
-        // Only fixed media/volume keys; no arbitrary keyboard injection.
-        unsafe {
-            keybd_event(key as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
-            keybd_event(key as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    { let _ = action; Err("Windows adapter only".into()) }
+fn media_key_fallback(action:String)->Result<(),String>{
+    let key=match action.as_str(){
+        "play_pause"=>0xb3,"next"=>0xb0,"previous"=>0xb1,
+        "mute"=>0xad,"volume_up"=>0xaf,"volume_down"=>0xae,
+        _=>return Err("Unknown media action".into())
+    };
+    input::send(&[key])
 }
 
 #[tauri::command]

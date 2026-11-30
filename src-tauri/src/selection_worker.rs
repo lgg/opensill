@@ -20,15 +20,30 @@ pub fn serve()->io::Result<()>{
         if name.is_empty()||r.excluded.iter().any(|e|e.eq_ignore_ascii_case(&name)){return Ok(None);}
         if automation.is_none(){automation=UIAutomation::new().ok();}
         let text=automation.as_ref().and_then(|a|{
+            let root=a.get_raw_view_walker().ok()?;
+            let belongs=|element:&uiautomation::UIElement|->Option<bool>{
+                // Prove the element is in the foreground window's UIA ancestry.
+                // A renderer PID can legitimately differ from the browser window PID.
+                let mut node=element.clone();
+                for _ in 0..64{
+                    let pid=node.get_process_id().ok()? as u32;
+                    if pid==r.parent_pid||pid==std::process::id()||node.is_password().ok()?{return Some(false);}
+                    let executable=crate::foreground::process_executable(pid);
+                    if executable.is_empty()||r.excluded.iter().any(|e|e.eq_ignore_ascii_case(&executable)){return Some(false);}
+                    let handle=node.get_native_window_handle().ok()?;
+                    if isize::from(handle)==r.target{return Some(pid==r.pid);}
+                    node=root.get_parent(&node).ok()?;
+                }
+                Some(false)
+            };
             let element=a.get_focused_element().ok()?;
-            // Fail closed on cross-process or unknown UIA elements; clipboard remains available.
-            if element.get_process_id().ok()? as u32!=r.pid||element.is_password().ok()?{return None;}
+            if !belongs(&element)?{return None;}
             let pattern=element.get_pattern::<UITextPattern>().ok()?;
             let ranges=pattern.get_selection().ok()?;
             if ranges.len()!=1{return None;}
             let range=ranges.first()?;
             let enclosing=range.get_enclosing_element().ok()?;
-            if enclosing.get_process_id().ok()? as u32!=r.pid||enclosing.is_password().ok()?{return None;}
+            if !belongs(&enclosing)?{return None;}
             let text=range.get_text(8193).ok()?;
             if text.trim().is_empty()||text.chars().count()>8192{return None;}
             Some(text)

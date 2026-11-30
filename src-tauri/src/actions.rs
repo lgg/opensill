@@ -121,15 +121,7 @@ fn show_result(app:&AppHandle,text:String)->Result<(),String>{
     tauri::async_runtime::spawn(async move{let _=crate::show_result_window(handle).await;});
     Ok(())
 }
-#[cfg(windows)]
-pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event,KEYEVENTF_KEYUP,KEYEVENTF_EXTENDEDKEY};
-    for &key in keys{unsafe{keybd_event(key as u8,0,if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
-    for &key in keys.iter().rev(){unsafe{keybd_event(key as u8,0,KEYEVENTF_KEYUP|if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
-    Ok(())
-}
-#[cfg(not(windows))]
-pub(crate) fn send_chord(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
+pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{crate::input::send(keys)}
 
 #[tauri::command]
 pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate()}

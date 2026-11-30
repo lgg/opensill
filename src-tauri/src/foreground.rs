@@ -10,6 +10,13 @@ pub fn window_executable(handle:isize)->String{
         let window=handle as HWND;if window.is_null(){return String::new();}
         let mut pid=0;GetWindowThreadProcessId(window,&mut pid);
         if pid==0||pid==std::process::id(){return String::new();}
+        process_executable(pid)
+    }
+}
+#[cfg(windows)]
+pub fn process_executable(pid:u32)->String{
+    use windows_sys::Win32::{System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION},Foundation::CloseHandle};
+    unsafe{
         let process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);if process.is_null(){return String::new();}
         let mut buf=vec![0u16;32768];let mut len=buf.len() as u32;
         let ok=QueryFullProcessImageNameW(process,0,buf.as_mut_ptr(),&mut len);CloseHandle(process);
