@@ -6,7 +6,7 @@ const RESPONSE_LIMIT:usize=64*1024;
 #[derive(Serialize,Deserialize)]
 pub struct Request{pub target:isize,pub pid:u32,pub parent_pid:u32,pub excluded:Vec<String>}
 impl Request{
-    fn valid(&self)->bool{self.target!=0&&self.pid!=0&&self.parent_pid!=0&&self.pid!=self.parent_pid&&self.excluded.len()<=100&&self.excluded.iter().all(|x|!x.trim().is_empty()&&x.trim()==x&&x.len()<=260&&!x.contains(['\\','/'])&&!x.chars().any(char::is_control))}
+    fn valid(&self)->bool{self.target!=0&&self.pid!=0&&self.parent_pid!=0&&self.pid!=self.parent_pid&&self.excluded.len()<=100&&self.excluded.iter().all(|x|!x.trim().is_empty()&&x.trim()==x.as_str()&&x.len()<=260&&!x.contains(['\\','/'])&&!x.chars().any(char::is_control))}
 }
 #[cfg(windows)]
 pub fn serve()->io::Result<()>{

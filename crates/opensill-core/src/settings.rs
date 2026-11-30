@@ -94,7 +94,7 @@ impl Settings {
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
         self.history_policy.validate()?;
-        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.trim().is_empty()||s.trim()!=s||s.len()>260||s.contains(['\\','/'])||s.chars().any(char::is_control)){return Err("Use executable basenames for capture exclusions".into());}
+        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.trim().is_empty()||s.trim()!=s.as_str()||s.len()>260||s.contains(['\\','/'])||s.chars().any(char::is_control)){return Err("Use executable basenames for capture exclusions".into());}
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80||self.shortcut.chars().any(char::is_control){return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
         if self.ai.model.len()>256{return Err("AI model name too long".into());}
