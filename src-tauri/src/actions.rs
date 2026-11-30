@@ -46,7 +46,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)-
                 }
                 Action::Copy{template}=>{
                     let result=actions::substitute(&template,&text)?;
-                    arboard::Clipboard::new().and_then(|mut c|c.set_text(result)).map_err(|e|e.to_string())
+                    crate::clipboard_write::text(result)
                 }
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};

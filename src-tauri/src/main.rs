@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
 mod clipboard_formats;
+mod clipboard_write;
 mod clipboard_listener;
 mod displays;
 mod appbar;
@@ -118,7 +119,7 @@ fn transform_text(text: String, action: String) -> Result<String, String> {
 #[tauri::command]
 async fn copy_text(text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
+        clipboard_write::text(text)
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -235,7 +236,7 @@ async fn history_copy(window:tauri::WebviewWindow,state: tauri::State<'_, histor
     #[cfg(not(windows))]
     let owner={let _=window;0isize};
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || clipboard_formats::restore(h.get(id)?,owner)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || clipboard_write::bundle(h.get(id)?,owner)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_remove(state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
@@ -390,7 +391,7 @@ async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
 }
 #[tauri::command]
 async fn native_history_restore(id:String)->Result<(),String>{
-    tauri::async_runtime::spawn_blocking(move||system_clipboard::restore(&id)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||clipboard_write::native_history(&id)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{

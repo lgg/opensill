@@ -80,3 +80,28 @@ mod tests{
         h.set_enabled(false).unwrap();h.record_bundle(&Bundle::text("secret")).unwrap();assert_eq!(h.entries().unwrap().len(),99);let generation=h.generation();h.clear().unwrap();h.set_enabled(true).unwrap();h.record_generation(&Bundle::text("stale"),generation).unwrap();assert!(h.entries().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+mod retention_tests{
+    use super::*;
+    #[test]fn migrate_legacy_and_expire(){
+        let d=tempfile::tempdir().unwrap();
+        let db=Connection::open(d.path().join("clipboard.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,text TEXT NOT NULL UNIQUE,copied_at INTEGER NOT NULL);").unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["fresh",now()]).unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["expired",now()-TTL-1]).unwrap();
+        drop(db);
+        let h=History::default();h.init(d.path().into()).unwrap();
+        let rows=h.entries().unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0].preview,"fresh");
+        assert_eq!(h.get(rows[0].id).unwrap().plain_text().as_deref(),Some("fresh"));
+        assert_eq!(h.entries().unwrap().len(),1);
+    }
+    #[test]fn rich_format_roundtrip(){
+        use crate::clipboard_formats::{Format,Part};
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        let mut bundle=Bundle::text("bold");
+        bundle.parts.push(Part{format:Format::Html,bytes:b"<b>bold</b>".to_vec()});
+        h.record_bundle(&bundle).unwrap();
+        let row=h.entries().unwrap().remove(0);assert_eq!(row.kind,"rich text");assert_eq!(h.get(row.id).unwrap(),bundle);
+    }
+}

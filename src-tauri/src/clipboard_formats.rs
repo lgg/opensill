@@ -39,16 +39,17 @@ pub fn parse_drop(data:&[u8])->Vec<PathBuf>{
     if data.len()<22{return Vec::new();}
     let offset=u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
     let wide=u32::from_le_bytes(data[16..20].try_into().unwrap())!=0;
-    if !wide||offset<20||offset>=data.len()||offset%2!=0{return Vec::new();}
+    if !wide||offset<20||offset>=data.len()||offset%2!=0||data.len()-offset<4{return Vec::new();}
     let units:Vec<u16>=data[offset..].chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
     let mut result=Vec::new();
-    for s in units.split(|&u|u==0){
-        if s.is_empty(){return result;}
+    let Some(end)=units.windows(2).position(|w|w==[0,0])else{return Vec::new();};
+    for s in units[..end].split(|&u|u==0){
+        if s.is_empty(){return Vec::new();}
         if result.len()>=100||s.len()>32767{return Vec::new();}
         let Ok(s)=String::from_utf16(s)else{return Vec::new();};
         result.push(PathBuf::from(s));
     }
-    Vec::new() // missing terminating empty string
+    result
 }
 #[cfg(windows)]
 pub fn format_id(format:&Format)->u32{
@@ -94,4 +95,19 @@ mod tests{
     use super::*;
     #[test]fn unicode_roundtrip(){let b=Bundle::text("Привет");assert_eq!(b.plain_text().as_deref(),Some("Привет"));assert!(b.validate().is_ok());}
     #[test]fn drop_files(){let mut bytes=vec![0;20];bytes[0]=20;bytes[16]=1;bytes.extend("C:\\a.png\0C:\\b.txt\0\0".encode_utf16().flat_map(u16::to_le_bytes));assert_eq!(parse_drop(&bytes).len(),2);bytes[0]=255;assert!(parse_drop(&bytes).is_empty());}
+}
+
+#[cfg(test)]
+mod malformed_tests{
+    use super::*;
+    fn drop_bytes(s:&str)->Vec<u8>{let mut b=vec![0;20];b[0]=20;b[16]=1;b.extend(s.encode_utf16().flat_map(u16::to_le_bytes));b}
+    #[test]fn file_list_requires_double_terminator(){
+        assert!(parse_drop(&drop_bytes("C:\\a.txt\0")).is_empty());
+        assert_eq!(parse_drop(&drop_bytes("C:\\a.txt\0\0")).len(),1);
+    }
+    #[test]fn payload_validation(){
+        let mut b=Bundle::text("value");b.parts.push(b.parts[0].clone());assert!(b.validate().is_err());
+        let bad=Bundle{parts:vec![Part{format:Format::Text,bytes:vec![1,0]}]};assert!(bad.validate().is_err());
+        let big=Bundle{parts:vec![Part{format:Format::Png,bytes:vec![1;MAX_PAYLOAD+1]}]};assert!(big.validate().is_err());
+    }
 }

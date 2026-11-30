@@ -153,7 +153,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
         let _lock=Lock;
         if ids.contains(&0)||unsafe{IsClipboardFormatAvailable(ids[0])}!=0{return Ok((Snapshot::empty("private clipboard"),bundle));}
         for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
-            let data=read(*id,64)?.unwrap_or_default();if data.len()<4||data[..4]==[0,0,0,0]{return Ok((Snapshot::empty("private clipboard"),bundle));}
+            let data=read(*id,64)?.unwrap_or_default();if !privacy_marker_allows(&data){return Ok((Snapshot::empty("private clipboard"),bundle));}
         }}
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
@@ -204,4 +204,16 @@ mod tests {
 
 pub(crate) fn image_allowed_now(excluded:&[String])->bool{
     read_bundle(false,excluded).is_ok_and(|(s,_)|s.image_available)
+}
+
+fn privacy_marker_allows(data:&[u8])->bool{
+    data.get(..4).is_some_and(|v|v==[1,0,0,0])
+}
+#[cfg(test)]
+mod privacy_tests{
+    use super::*;
+    #[test]fn fail_closed_marker(){
+        assert!(privacy_marker_allows(&[1,0,0,0]));
+        for data in [&[][..],&[0,0,0,0],&[2,0,0,0],&[1,0,0]]{assert!(!privacy_marker_allows(data));}
+    }
 }
