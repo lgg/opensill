@@ -15,7 +15,20 @@ pub fn editor_token(s:&Settings)->String{
     let bytes=serde_json::to_vec(&fields).expect("serializable panel preferences");
     format!("{:x}",Sha256::digest(bytes))
 }
+/// Separate optimistic concurrency token for custom actions and plugin manifests.
+pub fn extensions_token(s:&Settings)->String{
+    use sha2::{Sha256,Digest};
+    let bytes=serde_json::to_vec(&(&s.actions,&s.plugins)).expect("serializable extensions");
+    format!("{:x}",Sha256::digest(bytes))
+}
 impl Preferences{
+    pub fn update_extensions(&self,expected:&str,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>)->Result<String,String>{
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        let mut value=self.get();
+        if extensions_token(&value)!=expected{return Err("Extensions changed elsewhere. Reload before saving.".into());}
+        value.actions=actions;value.plugins=plugins;
+        let token=extensions_token(&value);self.persist(value)?;Ok(token)
+    }
     pub fn init(&self,dir:PathBuf)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
@@ -104,4 +117,21 @@ mod editor_tests{
 mod recovery_tests {
  use super::*;
  #[test] fn invalid_settings_are_never_overwritten(){let d=tempfile::tempdir().unwrap();let file=d.path().join("settings.json");std::fs::write(&file,b"{invalid").unwrap();let p=Preferences::default();assert!(p.init(d.path().into()).is_err());assert!(p.save(Settings::default()).is_err());assert_eq!(std::fs::read(&file).unwrap(),b"{invalid");}
+}
+
+#[cfg(test)]
+mod extension_editor_tests{
+    use super::*;
+    #[test]fn rejects_stale_extension_edits_without_overwriting_other_settings(){
+        use opensill_core::actions::{Rule,Trigger,Action};
+        let d=tempfile::tempdir().unwrap();let prefs=Preferences::default();prefs.init(d.path().into()).unwrap();
+        let original=extensions_token(&prefs.get());
+        prefs.update(|s|s.translation_language="de".into()).unwrap();
+        let rule=Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:Trigger::Always,action:Action::Copy{template:"value".into()}};
+        let next=prefs.update_extensions(&original,vec![rule.clone()],vec![]).unwrap();
+        assert_ne!(original,next);
+        assert!(prefs.update_extensions(&original,vec![],vec![]).is_err());
+        assert_eq!(prefs.get().actions,vec![rule]);assert_eq!(prefs.get().translation_language,"de");
+        assert!(prefs.update_extensions(&next,vec![],vec![]).is_ok());
+    }
 }

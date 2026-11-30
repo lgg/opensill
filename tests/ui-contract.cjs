@@ -109,7 +109,7 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_settings")return {actions:[rule],plugins:[]};if(cmd==="import_manifest")return manifest;}}},confirm:()=>true};
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor")return {actions:[rule],plugins:[],token:"initial"};if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return manifest;}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -118,10 +118,12 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  const save=calls.filter(c=>c.cmd==="save_extensions").at(-1);
  ensure(save&&save.args.plugins[0].enabled===false,"new plugin imported enabled");
+ ensure(save.args.expectedToken==="initial","extensions token missing");
  const enable=nodes.get("plugins").children[0].children.find(b=>b.textContent==="Enable");await enable.click();await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").at(-1).args.plugins[0].enabled===true,"plugin activation not saved");
+ ensure(calls.filter(c=>c.cmd==="save_extensions").at(-1).args.expectedToken==="updated","extensions token not renewed");
  ensure(!calls.some(c=>c.cmd==="run_action"),"plugin executed during installation");
- return 5;
+ return 7;
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];

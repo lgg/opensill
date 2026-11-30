@@ -6,9 +6,15 @@ use crate::settings::Preferences;
 #[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
 fn rules(app:&AppHandle)->Vec<(String,Rule)>{rules_from(&app.state::<Preferences>().shared().0)}
+// Bind the displayed action to the complete rule, not just its editable ID.
+fn versioned_key(prefix:&str,rule:&Rule)->String{
+    use sha2::{Sha256,Digest};
+    let bytes=serde_json::to_vec(rule).expect("serializable action");
+    format!("{prefix}:{:x}",Sha256::digest(bytes))
+}
 fn rules_from(settings:&opensill_core::settings::Settings)->Vec<(String,Rule)>{
-    let mut out:Vec<_>=settings.actions.iter().cloned().filter(|r|r.enabled).map(|r|(format!("custom:{}",r.id),r)).collect();
-    for p in settings.plugins.iter().filter(|p|p.enabled){for r in p.actions.iter().cloned().filter(|r|r.enabled){out.push((format!("plugin:{}:{}",p.id,r.id),r));}}
+    let mut out:Vec<_>=settings.actions.iter().cloned().filter(|r|r.enabled).map(|r|(versioned_key(&format!("custom:{}",r.id),&r),r)).collect();
+    for p in settings.plugins.iter().filter(|p|p.enabled){for r in p.actions.iter().cloned().filter(|r|r.enabled){out.push((versioned_key(&format!("plugin:{}:{}",p.id,r.id),&r),r));}}
     out
 }
 #[tauri::command]
@@ -114,7 +120,9 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     send_chord(&keys)
                 }
                 Action::Rpc{executable:program,args,method}=>{
-                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions."))?{return Ok(());}
+                    let preview=format!("Run external plugin?\n{program}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.");
+                    if preview.chars().count()>1800{return Err("Plugin command preview too long".into());}
+                    if !confirm(&app,&preview)?{return Ok(());}
                     let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable,&files)?;
                     show_result(&app,monitor,result)
                 }
@@ -180,5 +188,18 @@ mod cache_tests{
         assert_ne!(context_key("a",&["b".into()],"x"),context_key("a",&["c".into()],"x"));
         assert_ne!(context_key("ab",&[],"c"),context_key("a",&[],"bc"));
         assert_ne!(context_key("a",&[],"x"),context_key("a",&[],"y"));
+    }
+}
+
+#[cfg(test)]
+mod versioned_action_tests{
+    use super::*;
+    #[test]fn edited_action_cannot_use_old_key(){
+        let mut r=Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"before".into()}};
+        let key=versioned_key("custom:one",&r);
+        assert_eq!(key,versioned_key("custom:one",&r));
+        r.action=Action::Copy{template:"after".into()};
+        assert_ne!(key,versioned_key("custom:one",&r));
+        assert_ne!(versioned_key("plugin:one:one",&r),versioned_key("custom:one",&r));
     }
 }

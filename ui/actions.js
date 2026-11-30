@@ -1,8 +1,8 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="";
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
-async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=false;}}
+async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded;$("reload-extensions").disabled=false;}}
 function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy)return fn();});return b;}
 function row(label,enabled,toggle,remove,extra){
  const li=document.createElement("li"),span=document.createElement("span");
@@ -46,5 +46,7 @@ $("accept-import").addEventListener("click",()=>run(async()=>{
  if(old)plugins[plugins.indexOf(old)]=p;else plugins.push(p);
  clearImport();render();$("status").textContent="Imported disabled. Review, enable and save when ready.";
 }));
-$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins))});$("status").textContent="Saved";}));
-run(async()=>{const s=await invoke("get_settings");rules=s.actions;plugins=s.plugins;loaded=true;render();});
+$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;token=await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins)),expectedToken:token});$("status").textContent="Saved";}));
+async function load(){const s=await invoke("get_extensions_editor");rules=s.actions;plugins=s.plugins;token=s.token;loaded=true;clearImport();reset();render();}
+$("reload-extensions").addEventListener("click",()=>{if(!busy&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
+run(load);
