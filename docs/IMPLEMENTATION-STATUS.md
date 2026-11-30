@@ -97,3 +97,7 @@ All 10 UI pages matched 95 registered Rust handlers (108 literal command referen
 Source baseline `fff6e28`, corrected head `18f238d`. Fixed an actual Windows-only stale tray API reference, foreground monitor selection, AppBar failure handling, GUI PowerShell launch, incremental PDF generation, local output/OCR bounds, utility placement, hotkey retry, history opt-out under DB errors/long reads, and result/QR failure handling. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
 
 122 reported JS mock checks passed across all ten UI pages (95 registered handlers, 108 literal command references, 366 DOM references). Native Rust regression tests are written but not executed. No CI/runner invoked, no native build asserted. Acceptance remains pending.
+
+## Capture and IPC audit checkpoint — 2026-11-30
+
+Baseline `1cf73ee`, source head `4747827`. Capture starts paused when persisted settings cannot be read, unknown non-null clipboard owners cannot bypass exclusions, retained targets are scoped to invoking panel, failed IPC removes stale stateful controls, countdown notifications are generation-checked. Settings failure is surfaced to the user. Source contract verifies 95 annotated command definitions and 107 literal argument lists; all 129 UI mock checks and five checker self-tests passed. Native Rust regression tests are written but not executed. No CI or real runner invoked; compilation, Cargo.lock, dependency audit and native acceptance remain outstanding. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).

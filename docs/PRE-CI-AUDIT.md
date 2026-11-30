@@ -99,3 +99,20 @@ Baseline `fff6e28`; fixed source head `18f238d`. No CI or runner used.
 | Result / QR | Prevent copying an empty, loading or failed result; report QR display success only after image load and surface decode errors. |
 
 Evidence: dependency-free mock scenarios and static UI contract executed in available JS runtime: 10 pages, 95 registered Rust handlers, 108 literal command references, 366 literal DOM references; 122 reported mock checks passed (panel 33, panel races 6, actions 10, desktop 12, settings 8, paths 8, history 19, images 8, AI 7, QR 5, result 6). Rust regression cases for streamed PDF, output names and utility geometry added, not run. Win32 monitor selection/AppBar and Tauri shortcut semantics checked against Microsoft Learn/docs.rs. No remaining occurrences of the removed cancel_pending call were found in desktop modules. This is not a full Rust type check. Native compile, dependency resolution, Cargo.lock, vulnerability scanning, real Windows/WebView2 behavior and resource measurements are still pending. No acceptance criterion closed.
+
+## Capture policy, panel isolation and IPC contract audit — 2026-11-30
+
+Baseline `1cf73ee`; reviewed/fixed source head `4747827`. No CI or runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Capture privacy | Failed settings initialization previously left capture enabled with default exclusions rather than the user's unavailable policy. Start both clipboard and selection capture paused in this case; expose settings availability in diagnostics/editor and block saves until repair/restart. Explicit user resume remains possible. |
+| Clipboard owner | A non-null owner with an unavailable executable identity bypassed application exclusions. Fail closed when exclusions exist. Null owner remains supported because there is no native identity to test; Windows privacy markers still apply. |
+| History data | Reject Unicode clipboard payloads with embedded NUL terminators/hidden suffixes. |
+| Native action targeting | Scope retained keyboard target to invoking panel rather than any focused panel; update terminal, call, Explorer and custom action call sites. |
+| Panel state | Keep stateful controls disabled until first valid IPC snapshot, remove stale media/metrics after failure, recover controls when polling resumes. |
+| Settings | Report unavailable persistence and prevent edits/saves in general settings window. Reject whitespace/control characters in exclusions and control characters in shortcut/path settings. Enforce the exclusion syntax in both native worker request validators. |
+| Countdown | Assign a generation to each start/stop; discard obsolete queued expiry notifications before native display. Already displayed native alerts remain dismissible. |
+| Verification | Add supplementary source contract matching annotated Rust definitions to handler registration and camelCase IPC argument keys, including required arguments and duplicate keys. Dynamic calls remain covered by mock scenarios; the source checker is deliberately limited to ordinary signatures and literal objects, not a compiler. |
+
+Evidence: 129 reported UI mock checks passed (panel 33, races 10, actions 10, desktop 12, settings 11, paths 8, AI 7, images 8, history 19, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 95 registered Rust commands, 95 annotated definitions in the seven command-containing source modules, 108 literal command references, 107 statically checked argument lists (one conditional argument expression), 373 DOM references. No new definite compilation blocker identified by this pass; native compilation is still unverified. Added Rust regression tests for clipboard validation, exclusions, timer generation. Checked changed internal target API call sites. Actual Rust tests, dependency resolution, lockfile, vulnerability audit and Windows/WebView2 behavior remain pending. No acceptance criterion closed.
