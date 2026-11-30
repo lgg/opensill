@@ -1,7 +1,33 @@
 //! Local image processing, independent of the desktop shell.
 use image::{DynamicImage, ImageFormat, GenericImageView, ImageReader, ImageDecoder, Limits};
-use std::{io::{Cursor,Write},path::Path};
+use std::{io::{self,Cursor,Write,Seek,SeekFrom},path::Path};
 const MAX_PIXELS:u64=40_000_000;
+const MAX_ENCODED:usize=256*1024*1024;
+const MAX_PDF:usize=128*1024*1024;
+
+// Enforce the budget before extending the buffer, including encoders that seek.
+struct BoundedOutput{cursor:Cursor<Vec<u8>>,limit:usize}
+impl BoundedOutput{
+    fn new(limit:usize)->Self{Self{cursor:Cursor::new(Vec::new()),limit}}
+    fn into_inner(self)->Vec<u8>{self.cursor.into_inner()}
+    fn len(&self)->usize{self.cursor.get_ref().len()}
+}
+fn output_limit()->io::Error{io::Error::other("Encoded output exceeds size limit")}
+impl Write for BoundedOutput{
+    fn write(&mut self,buf:&[u8])->io::Result<usize>{
+        if self.cursor.position().checked_add(buf.len() as u64).is_none_or(|end|end>self.limit as u64){return Err(output_limit());}
+        self.cursor.write(buf)
+    }
+    fn flush(&mut self)->io::Result<()>{self.cursor.flush()}
+}
+impl Seek for BoundedOutput{
+    fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{
+        let old=self.cursor.position();
+        let next=self.cursor.seek(pos)?;
+        if next>self.limit as u64{self.cursor.set_position(old);return Err(output_limit());}
+        Ok(next)
+    }
+}
 pub fn load(path:&Path)->Result<DynamicImage,String>{
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     if file.metadata().map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
@@ -36,7 +62,9 @@ fn opaque_rgb(img:&DynamicImage)->image::RgbImage{
 }
 pub fn encode(img:&DynamicImage,format:&str,quality:u8)->Result<Vec<u8>,String>{
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
-    let mut bytes=Cursor::new(Vec::new());
+    let (w,h)=img.dimensions();
+    if w==0||h==0||u64::from(w)*u64::from(h)>MAX_PIXELS{return Err("Invalid image dimensions".into());}
+    let mut bytes=BoundedOutput::new(MAX_ENCODED);
     match format{
         "jpg"=>image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes,quality).encode_image(&opaque_rgb(img)).map_err(|e|e.to_string())?,
         "png"=>img.write_to(&mut bytes,ImageFormat::Png).map_err(|e|e.to_string())?,
@@ -55,17 +83,22 @@ pub fn pdf(images:&[DynamicImage],quality:u8)->Result<Vec<u8>,String>{
 pub fn pdf_iter<T:std::borrow::Borrow<DynamicImage>>(count:usize,images:impl IntoIterator<Item=Result<T,String>>,quality:u8)->Result<Vec<u8>,String>{
     if !(1..=20).contains(&count){return Err("Choose 1–20 images".into());}
     if !(1..=100).contains(&quality){return Err("Invalid PDF quality".into());}
-    let mut out=b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut out=BoundedOutput::new(MAX_PDF);
+    out.write_all(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n").map_err(|e|e.to_string())?;
     let mut offsets=vec![0usize];
-    fn object(out:&mut Vec<u8>,offsets:&mut Vec<usize>,id:usize,body:&[u8])->Result<(),String>{
+    fn object(out:&mut BoundedOutput,offsets:&mut Vec<usize>,id:usize,parts:&[&[u8]])->Result<(),String>{
         if id!=offsets.len(){return Err("PDF object order".into());}
+        // Reserve conservatively for the object delimiters before writing any body.
+        let size=parts.iter().try_fold(64usize,|n,p|n.checked_add(p.len())).ok_or("PDF size overflow")?;
+        if size>MAX_PDF.saturating_sub(out.len()){return Err("PDF exceeds output limit".into());}
         offsets.push(out.len());
         write!(out,"{id} 0 obj\n").map_err(|e|e.to_string())?;
-        out.extend_from_slice(body);out.extend_from_slice(b"\nendobj\n");Ok(())
+        for part in parts{out.write_all(part).map_err(|e|e.to_string())?;}
+        out.write_all(b"\nendobj\n").map_err(|e|e.to_string())
     }
-    object(&mut out,&mut offsets,1,b"<< /Type /Catalog /Pages 2 0 R >>")?;
+    object(&mut out,&mut offsets,1,&[b"<< /Type /Catalog /Pages 2 0 R >>"])?;
     let kids=(0..count).map(|i|format!("{} 0 R",3+i*3)).collect::<Vec<_>>().join(" ");
-    object(&mut out,&mut offsets,2,format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").as_bytes())?;
+    object(&mut out,&mut offsets,2,&[format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").as_bytes()])?;
     let mut pages=images.into_iter();let mut pixels=0u64;
     for i in 0..count{
         let owned=pages.next().ok_or("Missing PDF page")??;
@@ -76,22 +109,20 @@ pub fn pdf_iter<T:std::borrow::Borrow<DynamicImage>>(count:usize,images:impl Int
         let scale=(595.0/f64::from(w)).min(842.0/f64::from(h)).min(1.0);
         let(pw,ph)=(f64::from(w)*scale,f64::from(h)*scale);
         let page=format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.3} {ph:.3}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",id+1,id+2);
-        object(&mut out,&mut offsets,id,page.as_bytes())?;
+        object(&mut out,&mut offsets,id,&[page.as_bytes()])?;
         let jpeg=encode(img,"jpg",quality)?;
-        let mut stream=format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",jpeg.len()).into_bytes();
-        stream.extend(jpeg);stream.extend_from_slice(b"\nendstream");
-        object(&mut out,&mut offsets,id+1,&stream)?;
+        let header=format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",jpeg.len());
+        object(&mut out,&mut offsets,id+1,&[header.as_bytes(),&jpeg,b"\nendstream"])?;
         let content=format!("q {pw:.3} 0 0 {ph:.3} 0 0 cm /Im0 Do Q\n");
         let stream=format!("<< /Length {} >>\nstream\n{content}endstream",content.len());
-        object(&mut out,&mut offsets,id+2,stream.as_bytes())?;
-        if out.len()>128*1024*1024{return Err("PDF exceeds output limit".into());}
+        object(&mut out,&mut offsets,id+2,&[stream.as_bytes()])?;
     }
     if pages.next().is_some(){return Err("Unexpected extra PDF page".into());}
     let xref=out.len();
     write!(out,"xref\n0 {}\n0000000000 65535 f \n",offsets.len()).map_err(|e|e.to_string())?;
     for offset in &offsets[1..]{writeln!(out,"{offset:010} 00000 n ").map_err(|e|e.to_string())?;}
     write!(out,"trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",offsets.len()).map_err(|e|e.to_string())?;
-    Ok(out)
+    Ok(out.into_inner())
 }
 #[cfg(test)]
 mod tests{
@@ -126,5 +157,36 @@ mod streamed_pdf_tests{
         assert_eq!(pdf_iter(2,[page(),Err("decode failed".into())],80).unwrap_err(),"decode failed");
         let out=pdf_iter(2,[page(),page()],80).unwrap();
         assert!(String::from_utf8_lossy(&out).contains("/Count 2"));
+    }
+}
+
+#[cfg(test)]
+mod output_budget_tests{
+    use super::*;
+    #[test]fn bounded_writer_rejects_growth_before_allocation(){
+        let mut out=BoundedOutput::new(8);
+        out.write_all(b"1234").unwrap();
+        assert!(out.write_all(b"56789").is_err());
+        assert_eq!(out.len(),4);assert_eq!(out.seek(SeekFrom::Current(0)).unwrap(),4);
+        assert!(out.seek(SeekFrom::Start(9)).is_err());
+        assert_eq!(out.seek(SeekFrom::Current(0)).unwrap(),4);
+        out.seek(SeekFrom::Start(7)).unwrap();out.write_all(b"x").unwrap();
+        assert!(out.write_all(b"y").is_err());assert_eq!(out.into_inner(),b"1234\0\0\0x");
+    }
+    #[test]fn rejects_empty_image_before_encoding(){
+        assert!(encode(&DynamicImage::new_rgb8(0,1),"png",100).is_err());
+    }
+    #[test]fn pdf_offsets_point_to_actual_objects(){
+        let b=pdf(&[DynamicImage::new_rgb8(2,2),DynamicImage::new_rgb8(3,3)],80).unwrap();
+        let marker=b"startxref\n";
+        let pos=b.windows(marker.len()).rposition(|w|w==marker).unwrap()+marker.len();
+        let end=b[pos..].iter().position(|&x|x==b'\n').unwrap()+pos;
+        let xref:usize=std::str::from_utf8(&b[pos..end]).unwrap().parse().unwrap();
+        let table=std::str::from_utf8(&b[xref..]).unwrap();
+        assert!(table.starts_with("xref\n0 9\n"));
+        for (i,line) in table.lines().skip(3).take(8).enumerate(){
+            let offset:usize=line[..10].parse().unwrap();
+            assert!(b[offset..].starts_with(format!("{} 0 obj\n",i+1).as_bytes()));
+        }
     }
 }
