@@ -164,7 +164,8 @@ pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<
 fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
     if !state.enabled()||!state.checked_current(expected_sequence)?.image_available{return Err("No allowed clipboard image detected".into());}
-    let sequence=crate::clipboard::sequence();
+    let sequence=expected_sequence;
+    if crate::clipboard::sequence()!=sequence{return Err("Clipboard changed; retry".into());}
     let bundle=state.image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
     let image=crate::clipboard_formats::decode_first_image(&bundle)?;

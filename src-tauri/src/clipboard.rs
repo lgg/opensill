@@ -200,7 +200,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
     fn read(id:u32,limit:usize)->Result<Option<Vec<u8>>,()>{
-        if id==0||unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
+        if id==0||limit==0||unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
         let h=unsafe{GetClipboardData(id)};if h.is_null(){return Err(());}
         let n=unsafe{GlobalSize(h)};if n==0||n>limit{return Ok(None);}
         let p=unsafe{GlobalLock(h)};if p.is_null(){return Err(());}

@@ -23,6 +23,8 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
         None=>WebviewWindowBuilder::new(app,label,WebviewUrl::App(page.into()))
             .title(title).inner_size(width,height).visible(false).build().map_err(|e|e.to_string())?,
     };
+    if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
+    if w.is_maximized().unwrap_or(false){w.unmaximize().map_err(|e|e.to_string())?;}
     if let Some(m)=monitor{
         let area=m.work_area();let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
         if work.width>0&&work.height>0{
@@ -43,7 +45,6 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
     }
     if reload&&!is_new{w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     w.show().map_err(|e|e.to_string())?;
-    if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
     w.set_focus().map_err(|e|e.to_string())
 }
 

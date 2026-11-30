@@ -53,7 +53,7 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let Ok(session)=manager.GetCurrentSession()else{return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)}};
     let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
-    if expected_app.is_some_and(|app|app!=actual){return Err("Media session changed; retry".into());}
+    if expected_app.is_some_and(|app|app!=actual.as_str()){return Err("Media session changed; retry".into());}
     let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;
     let supported=match action{"play_pause"=>controls.IsPlayPauseToggleEnabled(),"next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),_=>return Err("Unknown media action".into())}.map_err(|e|e.to_string())?;
     if !supported{return Ok(Some(false));}
