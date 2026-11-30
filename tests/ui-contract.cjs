@@ -323,7 +323,7 @@ async function settingsSmoke(page){
 }
 async function desktopSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer;
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
@@ -332,12 +332,13 @@ async function desktopSmoke(page){
      return {volume:70,muted:false};
    }
    if(cmd==="countdown_status"){
+     if(failTimer)throw Error("timer error");
      timerReads++;if(timerReads===2)return new Promise(r=>resolveOldTimer=r);
      return {remaining:null,expired:false};
    }
-   if(cmd==="system_metrics")return {cpu:0,memory_used:0,memory_total:1};
+   if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
    if(cmd==="quick_apps")return [];
- }}},confirm:()=>true};
+ }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
  nodes.get("calendar").value="2024-02-29";await nodes.get("calendar").events.change();
@@ -359,9 +360,16 @@ async function desktopSmoke(page){
  const oldTimer=intervals[0]();await settle();await nodes.get("stop").click();await settle();
  resolveOldTimer({remaining:42,expired:false});await oldTimer;await settle();
  ensure(nodes.get("timer").textContent==="Stopped","stale countdown resurrected stopped timer");
+ failMetrics=true;await intervals[1]();ensure(nodes.get("metrics").textContent==="System metrics unavailable","failed metrics read retained stale values");
+ failTimer=true;await intervals[0]();ensure(nodes.get("timer").textContent==="Unavailable","failed countdown read retained stale value");
+ failTimer=false;failMetrics=false;await intervals[0]();await intervals[1]();
+ ensure(nodes.get("timer").textContent==="Stopped"&&nodes.get("metrics").textContent.includes("CPU"),"polling did not recover");
+ nodes.get("volume").events.pointerdown();const prior=read;await intervals[2]();ensure(read===prior,"speaker polled during drag");
+ windowEvents.pointerup();await intervals[2]();ensure(read>prior,"release outside slider blocked polling");
+ nodes.get("volume").events.pointerdown();const priorBlur=read;windowEvents.blur();await intervals[2]();ensure(read>priorBlur,"window blur left dragging state active");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 12;
+ return 18;
 }
 async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

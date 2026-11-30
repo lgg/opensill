@@ -114,6 +114,8 @@ mod tests{
 
 pub fn http_url(value:&str)->Result<url::Url,String>{
     if value.len()>4096||value.chars().any(char::is_control){return Err("Invalid HTTP URL".into());}
+    let (_,rest)=value.split_once("://").ok_or("HTTP action needs an explicit HTTP(S) authority")?;
+    if rest.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty())||value.contains('\\'){return Err("Invalid HTTP authority".into());}
     let u=url::Url::parse(value).map_err(|e|e.to_string())?;
     let loopback=matches!(u.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
     if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||u.host_str().is_none()||!u.username().is_empty()||u.password().is_some()||u.fragment().is_some(){return Err("HTTP actions require HTTPS or loopback HTTP, without credentials or fragment".into());}
@@ -138,7 +140,9 @@ pub fn parse_chord(chord:&str)->Result<Vec<u16>,String>{
 mod extra_tests{
     use super::*;
     #[test]fn key_parser(){assert_eq!(parse_chord("Ctrl+Alt+M").unwrap(),vec![0x11,0x12,0x4d]);assert!(parse_chord("Ctrl+Ctrl+M").is_err());assert!(parse_chord("M").is_err());}
-    #[test]fn http_tls(){assert!(http_url("https://example.org").is_ok());assert!(http_url("http://192.168.1.1").is_err());assert!(http_url("http://localhost:9000").is_ok());}
+    #[test]fn http_tls(){assert!(http_url("https://example.org").is_ok());assert!(http_url("http://192.168.1.1").is_err());assert!(http_url("http://localhost:9000").is_ok());
+        for v in ["https:example.org","https:///example.org","https://example.org\\path"]{assert!(http_url(v).is_err(),"{v}");}
+    }
 }
 
 #[cfg(test)]
