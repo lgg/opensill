@@ -17,12 +17,12 @@ pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Avail
 }
 #[derive(Default)]
 pub struct ActionCatalog(std::sync::Mutex<(Option<u64>,Vec<(String,Rule)>,Vec<Option<opensill_core::actions::CompiledPattern>>)>);
-pub(crate) fn matching_actions(app:&AppHandle,text:&str,_files:&[String],executable:&str)->Vec<Available>{
+pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
     let (settings,revision)=app.state::<Preferences>().shared();
-    matching_actions_at(app,&settings,revision,text,executable)
+    matching_actions_at(app,&settings,revision,text,files,executable)
 }
-pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,executable:&str)->Vec<Available>{
+pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
     let c=Context{text,kind:classify(text),executable};
     let catalog=app.state::<ActionCatalog>();
@@ -32,13 +32,16 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
         let compiled=current.iter().map(|(_,r)|match &r.trigger{actions::Trigger::TextRegex{pattern}=>actions::compile_pattern(pattern).ok(),_=>None}).collect();
         *cache=(Some(revision),current,compiled);
     }
-    cache.1.iter().zip(&cache.2).filter(|((_,r),regex)|r.matches_compiled(&c,regex.as_ref())).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
+    cache.1.iter().zip(&cache.2).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),files)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,target_token:Option<String>)->Result<(),String>{
+pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,target_token:Option<String>,files:Option<Vec<String>>)->Result<(),String>{
+    let files=files.unwrap_or_default();
+    if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
     r.validate()?;
-    if !r.matches(&Context{text:&text,kind:classify(&text),executable:&executable}){return Err("Context no longer matches".into());}
+    let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
+    if !r.matches_files(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files){return Err("Context no longer matches".into());}
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
         let target=crate::panel_context::checked_target(&app,target_token.as_deref())?;
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
@@ -50,22 +53,22 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
         action=>tauri::async_runtime::spawn_blocking(move||{
             match action{
                 Action::Url{template}=>{
-                    let url=actions::render_url(&template,&text)?;
+                    let url=actions::render_url_files(&template,&text,&files)?;
                     if !confirm(&app,&format!("Open this URL?\n{url}")){return Ok(());}
                     crate::open_browser(url,&app.state::<Preferences>().get().browser)
                 }
                 Action::Copy{template}=>{
-                    let result=actions::substitute(&template,&text)?;
+                    let result=actions::expand(&template,&text,&files,128*1024)?;
                     crate::clipboard_write::text(result)
                 }
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};
                     let mut url=actions::http_url(&url)?;
-                    if method==HttpMethod::Get{url.query_pairs_mut().append_pair("selection",&text);}
-                    if !confirm(&app,&format!("Send selected text ({} bytes) to {}?",text.len(),url.origin().ascii_serialization())){return Ok(());}
+                    if method==HttpMethod::Get{url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}}
+                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}?",text.len(),files.len(),url.origin().ascii_serialization())){return Ok(());}
                     if text.len()>64*1024{return Err("HTTP action input too large".into());}
                     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
-                    let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text}))};
+                    let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text,"files":files}))};
                     let res=request.send().map_err(|_|"HTTP action failed")?;
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
                     let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
@@ -83,14 +86,14 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
                     send_chord(&keys)
                 }
                 Action::Rpc{executable:program,args,method}=>{
-                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection and app name and runs with your OS permissions.")){return Ok(());}
-                    let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable)?;
+                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.")){return Ok(());}
+                    let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable,&files)?;
                     show_result(&app,result)
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
                     if !path.is_absolute()||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Select an absolute .exe path".into());}
-                    let args=args.iter().map(|a|actions::substitute(a,&text)).collect::<Result<Vec<_>,_>>()?;
+                    let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
                     let preview=format!("Executable:\n{executable}\n\nArguments:\n{:?}",args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
                     if !confirm(&app,&preview){return Ok(());}

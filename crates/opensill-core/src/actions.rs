@@ -33,9 +33,9 @@ impl Rule{
             _=>{}
         }
         match &self.action{
-            Action::Url{template}=>{if template.len()>4096{return Err("URL template too long".into());}crate::safe_http_url(&template.replace("{selection}","example"))?;},
+            Action::Url{template}=>{if template.len()>4096{return Err("URL template too long".into());}crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;},
             Action::Program{executable,args}=>{if executable.is_empty()||executable.len()>1024||executable.contains("{selection}")||args.len()>32||args.iter().any(|a|a.len()>4096){return Err("Invalid program or argument list".into());}},
-            Action::PowerShell{template}=>{if template.contains("{selection}")||template.trim().is_empty()||template.len()>500{return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
+            Action::PowerShell{template}=>{if ["{selection}","{files}","{file}"].iter().any(|t|template.contains(*t))||template.trim().is_empty()||template.len()>500{return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
             Action::Http{url,..}=>{if url.len()>4096{return Err("HTTP URL too long".into());}http_url(url)?;},
             Action::Shortcut{chord}=>{parse_chord(chord)?;},
             Action::Rpc{executable,args,method}=>{if executable.is_empty()||executable.len()>1024||args.len()>16||args.iter().any(|a|a.len()>1024)||!valid_id(method){return Err("Invalid RPC action".into());}},
@@ -46,13 +46,14 @@ impl Rule{
         let compiled=match &self.trigger{Trigger::TextRegex{pattern}=>compile_pattern(pattern).ok(),_=>None};
         self.matches_compiled(c,compiled.as_ref())
     }
-    pub fn matches_compiled(&self,c:&Context<'_>,compiled:Option<&Regex>)->bool{
+    pub fn matches_compiled(&self,c:&Context<'_>,compiled:Option<&Regex>)->bool{self.matches_files(c,compiled,&[])}
+    pub fn matches_files(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String])->bool{
         if !self.enabled{return false;}
         match &self.trigger{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
             Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
             Trigger::Application{executable}=>!c.executable.is_empty()&&executable.eq_ignore_ascii_case(c.executable),
-            Trigger::FileExtension{extension}=>c.kind==ContextKind::Path&&crate::unquote_path(c.text).rsplit_once('.').is_some_and(|(_,ext)|ext.eq_ignore_ascii_case(extension))
+            Trigger::FileExtension{extension}=>if files.is_empty(){c.kind==ContextKind::Path&&crate::builtins::has_extension(c.text,&[extension.as_str()])}else{files.iter().any(|path|crate::builtins::has_extension(path,&[extension.as_str()]))}
         }
     }
 }
@@ -64,13 +65,33 @@ impl Manifest{
 }
 pub fn render_url(template:&str,text:&str)->Result<String,String>{
     if text.len()>8000{return Err("Text too long for URL".into());}
-    let encoded:String=url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    crate::safe_http_url(&template.replace("{selection}",&encoded))
+    render_url_files(template,text,&[])
+}
+pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,String>{
+    let encode=|s:&str|url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    if text.len()>8000||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
+    let encoded=encode(text);let files:Vec<_>=files.iter().map(|s|encode(s)).collect();
+    crate::safe_http_url(&expand(template,&encoded,&files,32768)?.replace('\n',"%0A"))
 }
 pub fn substitute(template:&str,text:&str)->Result<String,String>{
     if text.len()>64*1024{return Err("Selection too long".into());}
-    let value=template.replace("{selection}",text);
-    if value.len()>128*1024||value.contains('\0'){return Err("Invalid expanded value".into());}Ok(value)
+    expand(template,text,&[],128*1024)
+}
+/// Bound expansion before allocation; replacements are not recursively expanded.
+pub fn expand(template:&str,text:&str,files:&[String],limit:usize)->Result<String,String>{
+    if template.len()>4096||text.len()>64*1024||files.len()>100||template.contains('\0')||text.contains('\0')||files.iter().any(|s|s.contains('\0')){return Err("Invalid template input".into());}
+    let joined_len=files.iter().try_fold(files.len().saturating_sub(1),|n,s|n.checked_add(s.len())).ok_or("File list too long")?;
+    if joined_len>64*1024{return Err("File list too long".into());}
+    let joined=files.join("\n");
+    let mut result=String::new();let mut rest=template;
+    while !rest.is_empty(){
+        let next=["{selection}","{files}","{file}"].iter().filter_map(|token|rest.find(*token).map(|pos|(pos,*token))).min_by_key(|(pos,_)|*pos);
+        let Some((pos,token))=next else{if result.len().saturating_add(rest.len())>limit{return Err("Expanded value too long".into());}result.push_str(rest);break;};
+        let replacement=match token{"{selection}"=>text,"{files}"=>joined.as_str(),"{file}"=>{if files.len()!=1{return Err("This action requires exactly one file".into());}files[0].as_str()},_=>unreachable!()};
+        if result.len().saturating_add(pos).saturating_add(replacement.len())>limit{return Err("Expanded value too long".into());}
+        result.push_str(&rest[..pos]);result.push_str(replacement);rest=&rest[pos+token.len()..];
+    }
+    Ok(result)
 }
 #[cfg(test)]
 mod tests{
@@ -119,5 +140,21 @@ mod lifecycle_tests{
     #[test]fn quoted_file_extensions(){
         let r=Rule{id:"x".into(),name:"X".into(),enabled:true,trigger:Trigger::FileExtension{extension:"png".into()},action:Action::Copy{template:"{selection}".into()}};
         assert!(r.matches(&Context{text:r#""C:\My File.PNG""#,kind:ContextKind::Path,executable:"explorer.exe"}));
+    }
+}
+
+#[cfg(test)]
+mod file_rule_tests{
+    use super::*;
+    #[test]fn matches_multi_file_and_rejects_directory_suffix(){
+        let r=Rule{id:"r".into(),name:"file".into(),enabled:true,trigger:Trigger::FileExtension{extension:"png".into()},action:Action::Copy{template:"{files}".into()}};
+        let c=Context{text:"",kind:ContextKind::Empty,executable:"explorer.exe"};
+        assert!(r.matches_files(&c,None,&["C:\\a.txt".into(),"C:\\b.PNG".into()]));
+        assert!(!r.matches_files(&c,None,&["C:\\a.png\\folder".into()]));
+    }
+    #[test]fn expansion_is_bounded_and_not_recursive(){
+        assert_eq!(expand("{selection}:{file}","{file}",&["C:\\a.txt".into()],128).unwrap(),"{file}:C:\\a.txt");
+        assert!(expand("{file}","",&[],128).is_err());
+        assert!(expand(&"{selection}".repeat(300),&"x".repeat(8192),&[],128*1024).is_err());
     }
 }

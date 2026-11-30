@@ -57,7 +57,7 @@ function render() {
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media"])widgets[key]?.();
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
-  for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken;button(a.name,()=>invoke("run_action",{key:a.key,text,executable,targetToken:targetTokenAtRender}));}
+  for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}));}
   for(const a of builtinActions){
     const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,path=text.trim().replace(/^"(.*)"$/,"$1");
     const work={
