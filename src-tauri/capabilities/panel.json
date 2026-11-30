@@ -9,7 +9,8 @@
     "utility-files",
     "utility-ai",
     "utility-actions",
-    "utility-desktop"
+    "utility-desktop",
+    "utility-result"
   ],
   "permissions": [
     "core:default"

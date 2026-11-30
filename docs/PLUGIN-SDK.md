@@ -1,6 +1,6 @@
 # Declarative plugin SDK v1
 
-Import a local JSON manifest in Custom actions; inspect it, then explicitly save. No automatic execution or network access. Each button must be clicked; URL, process and script actions require confirmation. Native binary plugin hosting, version negotiation and a registry are still pending.
+Import a local JSON manifest in Custom actions; inspect it, then explicitly save. No automatic execution or network access. Each button must be clicked; URL, process and script actions require confirmation. The one-shot external JSON-RPC executable host is implemented experimentally. Long-running plugins, version negotiation, registry and OS sandboxing are still pending.
 
 Example:
 ~~~json
@@ -20,3 +20,12 @@ Example:
 
 Triggers: always, kind (empty/text/url/path/json), text_regex, application (executable basename), file_extension (without dot).
 Actions: url (encoded selection), copy, program (absolute .exe + separate argument strings), power_shell (fixed command, no dynamic shell injection), ai (instruction opens explicit AI dialog).
+
+## External RPC actions
+Action type: rpc, fields executable (absolute .exe), args (literal array), method (identifier). OpenSill sends one JSON-RPC 2.0 object and closes stdin. Return one JSON object on stdout:
+~~~json
+{"jsonrpc":"2.0","id":1,"result":{"text":"result"}}
+~~~
+The input params contain selection and application. The executable runs only after native consent, with user permissions; it is NOT sandboxed. A 10-second timeout and 256 KB output cap protect the host, not the OS. Do not install unknown executables. Text results are shown and copied only explicitly. See examples/plugins/rpc-example.py.
+
+Additional action types: http (url and method get/post; selection query parameter or JSON body, TLS/loopback only, confirmation), shortcut (chord such as Ctrl+Alt+M, confirmation, target app must still be active).

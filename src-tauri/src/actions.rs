@@ -1,4 +1,4 @@
-use opensill_core::{actions::{self,Action,Context,Rule,Manifest},classify};
+use opensill_core::{actions::{self,Action,Context,Rule,Manifest,HttpMethod},classify};
 use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
@@ -36,6 +36,32 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)-
                     let result=actions::substitute(&template,&text)?;
                     arboard::Clipboard::new().and_then(|mut c|c.set_text(result)).map_err(|e|e.to_string())
                 }
+                Action::Http{url,method}=>{
+                    use std::{io::Read,time::Duration};
+                    let mut url=actions::http_url(&url)?;
+                    if method==HttpMethod::Get{url.query_pairs_mut().append_pair("selection",&text);}
+                    if !confirm(&app,&format!("Send selected text ({} bytes) to {}?",text.len(),url.origin().ascii_serialization())){return Ok(());}
+                    if text.len()>64*1024{return Err("HTTP action input too large".into());}
+                    let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
+                    let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text}))};
+                    let res=request.send().map_err(|_|"HTTP action failed")?;
+                    if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
+                    let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
+                    if data.len()>256*1024{return Err("Response too large".into());}
+                    show_result(&app,String::from_utf8_lossy(&data).into_owned())
+                }
+                Action::Shortcut{chord}=>{
+                    let keys=actions::parse_chord(&chord)?;
+                    if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming.")){return Ok(());}
+                    // Confirmation can change foreground: never send to an unrelated app.
+                    if executable.is_empty()||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
+                    send_chord(&keys)
+                }
+                Action::Rpc{executable:program,args,method}=>{
+                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection and app name and runs with your OS permissions.")){return Ok(());}
+                    let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable)?;
+                    show_result(&app,result)
+                }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
                     if !path.is_absolute()||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Select an absolute .exe path".into());}
@@ -62,3 +88,20 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
 }
+
+fn show_result(app:&AppHandle,text:String)->Result<(),String>{
+    let state=app.state::<crate::ActionResult>();
+    *state.0.lock().map_err(|_|"Result unavailable")?=text;
+    let handle=app.clone();
+    tauri::async_runtime::spawn(async move{let _=crate::show_result_window(handle).await;});
+    Ok(())
+}
+#[cfg(windows)]
+fn send_chord(keys:&[u16])->Result<(),String>{
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event,KEYEVENTF_KEYUP,KEYEVENTF_EXTENDEDKEY};
+    for &key in keys{unsafe{keybd_event(key as u8,0,if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
+    for &key in keys.iter().rev(){unsafe{keybd_event(key as u8,0,KEYEVENTF_KEYUP|if key==0x5b{KEYEVENTF_EXTENDEDKEY}else{0},0);}}
+    Ok(())
+}
+#[cfg(not(windows))]
+fn send_chord(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}

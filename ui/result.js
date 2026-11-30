@@ -1,0 +1,1 @@
+"use strict";const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);invoke("action_result").then(v=>$("result").value=v).catch(e=>$("status").textContent=String(e));$("copy").addEventListener("click",async()=>{try{await invoke("copy_text",{text:$("result").value});$("status").textContent="Copied";}catch(e){$("status").textContent=String(e);}});
