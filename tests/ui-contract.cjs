@@ -144,7 +144,40 @@ async function historySmoke(page){
  ensure(String(nodes.get("max-items").value)==="100","retention limits not loaded");
  return 9;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke};
+async function settingsSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
+ const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
+ const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media"]};
+ profile.autohide=false;profile.reserve_space=false;
+ const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
+ let token="first",fail=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+   if(cmd==="get_settings_editor")return {value:clone(value),token};
+   if(cmd==="display_info")return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];
+   if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
+ }}},confirm:()=>true};
+ new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
+ ensure(nodes.get("profile").children.length===2,"display inventory missing");
+ nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
+ nodes.get("profile").value="";await nodes.get("profile").events.change();
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
+ ensure(save.args.expectedToken==="first","editor token missing");
+ ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
+ nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
+ nodes.get("thickness").value="120";await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ save=calls.filter(c=>c.cmd==="save_settings").at(-1);
+ ensure(save.args.expectedToken==="next","new editor token missing");
+ ensure(save.args.value.profiles["panel-test"].thickness===120,"display edit not persisted");
+ await nodes.get("reset-profile").click();
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(Object.keys(calls.filter(c=>c.cmd==="save_settings").at(-1).args.value.profiles).length===0,"reset created another override");
+ fail=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(nodes.get("status").textContent.includes("changed elsewhere"),"stale settings conflict not surfaced");
+ ensure(!nodes.get("editor-fields").disabled,"editor stayed disabled after conflict");
+ return 8;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -152,5 +185,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
