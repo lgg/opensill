@@ -415,15 +415,16 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
 #[tauri::command]
 async fn end_call(app:tauri::AppHandle,executable:String)->Result<bool,String>{
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
-    let target=foreground::target().ok_or("No active target window")?;
-    if !foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
+    let target=panel_context::action_target(&app).ok_or("No active target window")?;
+    let pid=foreground::window_pid(target).ok_or("Target window closed")?;
+    if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<DialogBusy>();
         if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open".into());}
         let _guard=DialogGuard(&state.0);
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !app.dialog().message(question).title(control.name).buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(false);}
-        if !foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
+        if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
         actions::send_chord(&opensill_core::actions::parse_chord(control.shortcut)?)?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
@@ -455,13 +456,14 @@ fn main() {
         .manage(ai::AiState::default())
         .manage(desktop::Desktop::default())
         .manage(displays::DisplayState::default())
+        .manage(panel_context::KeyboardContext::default())
         .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
         .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
-            if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
+            if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
                 let app=window.app_handle();
                 match window.label(){

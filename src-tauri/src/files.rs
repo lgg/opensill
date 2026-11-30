@@ -197,11 +197,12 @@ async fn show_paths(app:AppHandle)->Result<(),String>{
 }
 #[tauri::command]
 pub async fn explorer_paths(app:AppHandle)->Result<(),String>{
-    let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select files or folders")?;
+    let hwnd=crate::panel_context::action_target(&app).filter(|h|crate::foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe")).ok_or("Focus File Explorer and select files or folders")?;
+    let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
         let paths=explorer_selected(hwnd)?;
-        if crate::foreground::target()!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
+        if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if paths.is_empty(){return Err("No existing local items selected".into());}
         *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=paths;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;

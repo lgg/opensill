@@ -57,3 +57,14 @@ pub fn restore_target(target:isize)->bool{
 }
 #[cfg(not(windows))]
 pub fn restore_target(_:isize)->bool{false}
+
+#[cfg(windows)]
+pub fn window_pid(handle:isize)->Option<u32>{
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow,GetWindowThreadProcessId};
+    let w=handle as windows_sys::Win32::Foundation::HWND;
+    let mut pid=0;
+    unsafe{if IsWindow(w)==0||GetWindowThreadProcessId(w,&mut pid)==0||pid==0{return None;}}
+    Some(pid)
+}
+#[cfg(not(windows))]
+pub fn window_pid(_:isize)->Option<u32>{None}

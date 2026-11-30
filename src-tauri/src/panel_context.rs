@@ -1,7 +1,39 @@
-//! One IPC round trip for a consistent panel context; never returns selection from a different target.
+//! Single panel context IPC. Keyboard focus can retain the exact external target and
+//! selection until the panel loses focus. No retained target is reused by another panel.
 use serde::Serialize;
-use tauri::{AppHandle,Manager};
+use std::sync::Mutex;
+use tauri::{AppHandle,Manager,WebviewWindow};
 use crate::{actions::{self,Available},clipboard::{ClipboardState,Snapshot},selection::SelectionState,settings::Preferences};
+
+#[derive(Clone)]
+struct Frozen{panel:String,target:isize,pid:u32,selection:Option<Snapshot>}
+#[derive(Default)]
+pub struct KeyboardContext(Mutex<Option<Frozen>>);
+impl KeyboardContext{
+    pub fn capture(&self,app:&AppHandle,panel:&str){
+        let data=crate::foreground::target().and_then(|target|{
+            let pid=crate::foreground::window_pid(target)?;
+            let selection=app.state::<SelectionState>().for_target(Some(target));
+            Some(Frozen{panel:panel.to_owned(),target,pid,selection})
+        });
+        *self.0.lock().unwrap_or_else(|e|e.into_inner())=data;
+    }
+    pub fn clear(&self,panel:&str){
+        let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        if s.as_ref().is_some_and(|v|v.panel==panel){*s=None;}
+    }
+    fn for_panel(&self,window:&WebviewWindow)->Option<Frozen>{
+        if !window.is_focused().unwrap_or(false){return None;}
+        self.0.lock().unwrap_or_else(|e|e.into_inner()).as_ref()
+            .filter(|s|s.panel==window.label()&&crate::foreground::window_pid(s.target)==Some(s.pid)).cloned()
+    }
+}
+/// Target-sensitive actions may use a retained HWND only from the actual focused panel.
+pub fn action_target(app:&AppHandle)->Option<isize>{
+    if let Some(target)=crate::foreground::target(){return Some(target);}
+    let state=app.state::<KeyboardContext>();
+    app.webview_windows().into_values().find_map(|w|state.for_panel(&w).map(|s|s.target))
+}
 #[derive(Serialize)]
 pub struct PanelContext{
     pub snapshot:Snapshot,
@@ -13,15 +45,18 @@ pub struct PanelContext{
     pub call_control:Option<String>,
 }
 #[tauri::command]
-pub fn panel_context(app:AppHandle,prefer_selection:bool)->PanelContext{
+pub fn panel_context(app:AppHandle,window:WebviewWindow,prefer_selection:bool)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
     let selected=app.state::<SelectionState>();
-    let target=crate::foreground::target();
+    let live=crate::foreground::target();
+    let frozen=if live.is_none(){app.state::<KeyboardContext>().for_panel(&window)}else{None};
+    let target=live.or_else(||frozen.as_ref().map(|s|s.target));
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
     let prefs=app.state::<Preferences>().get();
-    let selection=if prefer_selection&&target.is_some()&&!prefs.excludes(&executable){selected.for_target(target)}else{None};
-    // A window switch during process lookup invalidates both selection and app-specific actions.
-    let same=target==crate::foreground::target();
+    let selection=if prefer_selection&&selected.enabled()&&target.is_some()&&!prefs.excludes(&executable){
+        match &frozen{Some(s)=>s.selection.clone(),None=>selected.for_target(target)}
+    }else{None};
+    let same=live==crate::foreground::target()&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
     if !same{executable.clear();}
     let snapshot=if same{selection.unwrap_or_else(||clipboard.current())}else{clipboard.current()};
     let actions=actions::matching_actions(&app,&snapshot.text,&snapshot.files,&executable);

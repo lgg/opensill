@@ -27,10 +27,11 @@ async function run(work) {
 let group="widgets";
 function button(name, fn) {
   const b = document.createElement("button");
-  b.textContent = name; b.addEventListener("click", () => run(fn)); $(group).append(b);
+  b.textContent = name;b.dataset.actionKey=group+":"+name; b.addEventListener("click", () => run(fn)); $(group).append(b);
 }
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
+  const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
@@ -51,7 +52,7 @@ function render() {
   button("Speaker mute", () => invoke("media_key",{action:"mute"}));
   }
   group="actions";
-  if (!profile.show_context) return;
+  if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   if(snapshot.files?.length){
     const paths=snapshot.files;
@@ -60,7 +61,7 @@ function render() {
     if(paths.every(p=>/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(p)))button("Process copied images",()=>invoke("context_images",{paths}));
   }
   if(snapshot.image_available){button("Process clipboard image",()=>invoke("clipboard_image_tools"));button("Save clipboard image",async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";});}
-  if (snapshot.kind === "empty") return;
+  if (snapshot.kind === "empty") {restoreFocus(focusKey,strip,offset);return;}
   const text = snapshot.text;
   button("AI actions…",()=>invoke("show_ai",{text}));
   button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
@@ -95,7 +96,9 @@ function render() {
   button("URL decode",()=>change("url_decode",text));
   button("SHA-256",()=>change("sha256",text));
   if (snapshot.kind === "text" && text.length <= 500) button("Run in PowerShell…", async () => { const ran=await invoke("confirm_terminal",{text}); $("status").textContent=ran?"PowerShell launched":"Cancelled"; });
+  restoreFocus(focusKey,strip,offset);
 }
+function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("button[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
 async function change(action,text) {
   const result = await invoke("transform_text",{action,text});
   await invoke("copy_text",{text:result});
@@ -141,8 +144,8 @@ $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
-window.addEventListener("focus",()=>{pointerUntil=Date.now()+30000;});
-window.addEventListener("blur",()=>{pointerUntil=0;});
+window.addEventListener("focus",()=>{pointerUntil=0;poll();});
+window.addEventListener("blur",()=>{pointerUntil=0;signature="";poll();});
 function showMic(muted){$("microphone").textContent=muted?"Mic muted":"Mic on";$("microphone").setAttribute("aria-pressed",String(muted));}
 async function pollMic(){if(micPolling||micBusy)return;micPolling=true;try{const v=await invoke("microphone",{toggle:false});if(!micBusy)showMic(v);}catch(_){if(!micBusy)$("microphone").textContent="Mic unavailable";}finally{micPolling=false;}}
 $("microphone").addEventListener("click",async()=>{if(micBusy||micPolling)return;micBusy=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;}});

@@ -161,8 +161,10 @@ pub fn keyboard_focus(app:&AppHandle){
         let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
         (!contains,label.clone())
     });
-    if let Some((_,panel))=panels.into_iter().next(){
-        let _=panel.set_focusable(true);let _=panel.set_focus();let _=reconcile(app);
+    if let Some((label,panel))=panels.into_iter().next(){
+        app.state::<crate::panel_context::KeyboardContext>().capture(app,&label);
+        let _=panel.set_focusable(true);if panel.set_focus().is_err(){app.state::<crate::panel_context::KeyboardContext>().clear(&label);}
+        let _=reconcile(app);
     }else{
         let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings(handle).await;});
     }

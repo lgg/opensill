@@ -64,11 +64,12 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)-
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
-                    let target=crate::foreground::target().ok_or("No target window")?;
-                    if !crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
+                    let target=crate::panel_context::action_target(&app).ok_or("No target window")?;
+                    let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
+                    if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
                     if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming.")){return Ok(());}
                     // Confirmation can change foreground: never send to an unrelated app.
-                    if !crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
+                    if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
                     send_chord(&keys)
                 }
                 Action::Rpc{executable:program,args,method}=>{
