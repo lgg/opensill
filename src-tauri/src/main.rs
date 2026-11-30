@@ -560,6 +560,7 @@ fn main() {
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
                 let app=window.app_handle();
+                if window.label().starts_with("panel-"){app.state::<panel_context::KeyboardContext>().clear(window.label());}
                 match window.label(){
                     "utility-ai"=>app.state::<ai::AiState>().clear(),
                     "utility-files"=>app.state::<files::Files>().clear(),

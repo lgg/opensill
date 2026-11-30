@@ -11,8 +11,11 @@ impl Files{
         let revision=batch.revision.wrapping_add(1);
         *batch=FileBatch{revision,..Default::default()};
     }
-    fn replace(&self,mut value:FileBatch)->Result<ImageSelection,String>{
+    fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Files unavailable")?.revision)}
+    fn replace(&self,value:FileBatch)->Result<ImageSelection,String>{self.replace_at(value,None)}
+    fn replace_at(&self,mut value:FileBatch,expected:Option<u64>)->Result<ImageSelection,String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if expected.is_some_and(|r|r!=batch.revision){return Err("Image window closed or selection changed; reopen and choose again".into());}
         value.revision=batch.revision.wrapping_add(1);
         let selection=value.selection();*batch=value;Ok(selection)
     }
@@ -38,12 +41,13 @@ fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
 pub async fn choose_images(app:AppHandle)->Result<Option<ImageSelection>,String>{
     let lease=app.state::<Files>().1.acquire()?;
+    let revision=app.state::<Files>().revision()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(None);};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
         if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
-        Ok(Some(app.state::<Files>().replace(FileBatch::local(paths))?))
+        Ok(Some(app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -369,6 +373,14 @@ mod document_policy_tests{
 #[cfg(test)]
 mod revision_tests{
     use super::*;
+    #[test]fn late_picker_cannot_repopulate_closed_window(){
+        let state=Files::default();let revision=state.revision().unwrap();
+        state.clear();
+        assert!(state.replace_at(FileBatch::local(vec!["late.png".into()]),Some(revision)).is_err());
+        assert!(state.0.lock().unwrap().paths.is_empty());
+        let next=state.revision().unwrap();
+        assert!(state.replace_at(FileBatch::local(vec!["new.png".into()]),Some(next)).is_ok());
+    }
     #[test]fn replaced_and_closed_batches_reject_old_ui_tokens(){
         let state=Files::default();
         let first=state.replace(FileBatch::local(vec!["first.png".into()])).unwrap();

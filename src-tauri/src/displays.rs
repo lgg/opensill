@@ -95,6 +95,8 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             // A disconnected or temporarily unusable work area must not leave
             // an existing always-on-top panel or reserved shell space behind.
             if let Some(panel)=app.get_webview_window(&label){
+                app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                let _=panel.set_focusable(false);
                 #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
                 let _=panel.hide();
             }
@@ -133,7 +135,11 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             if panel.outer_position().ok()!=Some(position){panel.set_position(position)?;}
             if panel.inner_size().ok()!=Some(size){panel.set_size(size)?;}
             if visible&&!panel.is_visible().unwrap_or(false){panel.show()?;}
-            if !visible&&panel.is_visible().unwrap_or(false){panel.hide()?;}
+            if !visible{
+                app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                if panel.is_focused().unwrap_or(false){panel.set_focusable(false)?;}
+                if panel.is_visible().unwrap_or(false){panel.hide()?;}
+            }
             Ok(())
         })();
         if applied.is_err(){
@@ -149,7 +155,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     // disabled/disconnected panel with potentially private contextual content.
     let tray_ready=app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire);
     if needs_recovery(tray_ready,inventory.iter().map(|d|d.panel_status.as_str())){
-        if app.get_webview_window("utility-settings").is_none(){
+        // A failed previous placement can leave a hidden settings window.
+        // Its existence alone is not a usable recovery route.
+        if !app.get_webview_window("utility-settings").is_some_and(|w|w.is_visible().unwrap_or(false)){
             if !state.recovery_opening.swap(true,Ordering::AcqRel){
                 let handle=app.clone();
                 tauri::async_runtime::spawn(async move{
