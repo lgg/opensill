@@ -32,13 +32,18 @@ pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
 #[cfg(windows)]
 pub fn ocr(path:&std::path::Path)->Result<String,String>{
     use windows::{core::HSTRING,Storage::{StorageFile,FileAccessMode},Graphics::Imaging::{BitmapDecoder,BitmapPixelFormat,BitmapAlphaMode},Media::Ocr::OcrEngine};
+    // Revalidate inside the isolated worker, not only in the requesting UI process.
+    if !crate::local_path::existing(path)||!path.is_file(){return Err("Image is not an existing local file".into());}
+    if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
     let _com=Com::init()?;
     let engine=OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_|"Install a Windows OCR language pack")?;
     let file=StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_string_lossy().as_ref())).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let stream=file.OpenAsync(FileAccessMode::Read).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let decoder=BitmapDecoder::CreateAsync(&stream).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let max=OcrEngine::MaxImageDimension().map_err(|e|e.to_string())?;
-    if decoder.PixelWidth().map_err(|e|e.to_string())?>max||decoder.PixelHeight().map_err(|e|e.to_string())?>max{return Err(format!("Image exceeds Windows OCR limit ({max}px); resize first"));}
+    let width=decoder.PixelWidth().map_err(|e|e.to_string())?;
+    let height=decoder.PixelHeight().map_err(|e|e.to_string())?;
+    if width==0||height==0||width>max||height>max||u64::from(width)*u64::from(height)>40_000_000{return Err(format!("Image exceeds Windows OCR limits ({max}px per side, 40 million pixels); resize first"));}
     let bitmap=decoder.GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8,BitmapAlphaMode::Ignore).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let result=engine.RecognizeAsync(&bitmap).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     result.Text().map(|v|v.to_string_lossy()).map_err(|e|e.to_string())

@@ -49,8 +49,12 @@ pub fn encode(img:&DynamicImage,format:&str,quality:u8)->Result<Vec<u8>,String>{
 /// Single-page-per-image PDF, with JPEG streams and an explicit cross-reference table.
 /// Uses bounded page sizes and writes no source filenames or metadata.
 pub fn pdf(images:&[DynamicImage],quality:u8)->Result<Vec<u8>,String>{
-    if images.is_empty()||images.len()>20{return Err("Choose 1–20 images".into());}
-    if !(1..=100).contains(&quality)||images.iter().any(|img|img.width()==0||img.height()==0)||images.iter().try_fold(0u64,|sum,img|sum.checked_add(u64::from(img.width())*u64::from(img.height()))).is_none_or(|sum|sum>MAX_PIXELS){return Err("Invalid PDF image dimensions or quality".into());}
+    pdf_iter(images.len(),images.iter().map(Ok::<_,String>),quality)
+}
+/// Consume pages incrementally so a batch need not retain all decoded images.
+pub fn pdf_iter<T:std::borrow::Borrow<DynamicImage>>(count:usize,images:impl IntoIterator<Item=Result<T,String>>,quality:u8)->Result<Vec<u8>,String>{
+    if !(1..=20).contains(&count){return Err("Choose 1–20 images".into());}
+    if !(1..=100).contains(&quality){return Err("Invalid PDF quality".into());}
     let mut out=b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets=vec![0usize];
     fn object(out:&mut Vec<u8>,offsets:&mut Vec<usize>,id:usize,body:&[u8])->Result<(),String>{
@@ -60,10 +64,15 @@ pub fn pdf(images:&[DynamicImage],quality:u8)->Result<Vec<u8>,String>{
         out.extend_from_slice(body);out.extend_from_slice(b"\nendobj\n");Ok(())
     }
     object(&mut out,&mut offsets,1,b"<< /Type /Catalog /Pages 2 0 R >>")?;
-    let kids=(0..images.len()).map(|i|format!("{} 0 R",3+i*3)).collect::<Vec<_>>().join(" ");
-    object(&mut out,&mut offsets,2,format!("<< /Type /Pages /Count {} /Kids [{kids}] >>",images.len()).as_bytes())?;
-    for(i,img)in images.iter().enumerate(){
+    let kids=(0..count).map(|i|format!("{} 0 R",3+i*3)).collect::<Vec<_>>().join(" ");
+    object(&mut out,&mut offsets,2,format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").as_bytes())?;
+    let mut pages=images.into_iter();let mut pixels=0u64;
+    for i in 0..count{
+        let owned=pages.next().ok_or("Missing PDF page")??;
+        let img=owned.borrow();
         let id=3+i*3;let(w,h)=img.dimensions();
+        pixels=pixels.checked_add(u64::from(w)*u64::from(h)).ok_or("PDF dimensions overflow")?;
+        if w==0||h==0||pixels>MAX_PIXELS{return Err("Invalid PDF image dimensions or total pixel limit".into());}
         let scale=(595.0/f64::from(w)).min(842.0/f64::from(h)).min(1.0);
         let(pw,ph)=(f64::from(w)*scale,f64::from(h)*scale);
         let page=format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.3} {ph:.3}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",id+1,id+2);
@@ -77,6 +86,7 @@ pub fn pdf(images:&[DynamicImage],quality:u8)->Result<Vec<u8>,String>{
         object(&mut out,&mut offsets,id+2,stream.as_bytes())?;
         if out.len()>128*1024*1024{return Err("PDF exceeds output limit".into());}
     }
+    if pages.next().is_some(){return Err("Unexpected extra PDF page".into());}
     let xref=out.len();
     write!(out,"xref\n0 {}\n0000000000 65535 f \n",offsets.len()).map_err(|e|e.to_string())?;
     for offset in &offsets[1..]{writeln!(out,"{offset:010} 00000 n ").map_err(|e|e.to_string())?;}
@@ -103,5 +113,18 @@ mod audit_tests{
     #[test]fn invalid_bounds_are_rejected(){
         assert!(validate_resize(0,100).is_err());assert!(validate_resize(16000,16000).is_err());
         assert!(pdf(&[DynamicImage::new_rgb8(0,1)],80).is_err());
+    }
+}
+
+#[cfg(test)]
+mod streamed_pdf_tests{
+    use super::*;
+    #[test]fn validates_page_count_and_propagates_decode_errors(){
+        let page=||Ok(DynamicImage::new_rgb8(10,10));
+        assert!(pdf_iter(2,[page()],80).is_err());
+        assert!(pdf_iter(1,[page(),page()],80).is_err());
+        assert_eq!(pdf_iter(2,[page(),Err("decode failed".into())],80).unwrap_err(),"decode failed");
+        let out=pdf_iter(2,[page(),page()],80).unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("/Count 2"));
     }
 }

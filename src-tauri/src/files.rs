@@ -67,9 +67,11 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
         if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
         let mut output=ImageOutput::default();
         if format=="pdf"{
-            let mut imgs=Vec::new();let mut pixels=0u64;
-            for p in paths {if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
-            let bytes=images::pdf(&imgs,quality)?;
+            let pages=paths.iter().map(|p|{
+                if !local(p)||!p.is_file(){return Err(format!("Image no longer available locally: {}",p.display()));}
+                images::load(p).and_then(|img|images::resize(img,width,height)).map_err(|e|format!("{}: {e}",p.display()))
+            });
+            let bytes=images::pdf_iter(paths.len(),pages,quality)?;
             output.saved.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
         }else{
             for p in paths {
@@ -88,11 +90,14 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
 }
 fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>{
     let stem:String=stem.chars().take(100).collect();
+    if stem.is_empty()||stem.contains(['\\','/'])||!matches!(ext,"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Invalid output filename".into());}
+    if !crate::local_path::new_file(&folder.join(format!("{stem}.{ext}"))){return Err("Invalid local output destination".into());}
     let mut tmp=tempfile::NamedTempFile::new_in(folder).map_err(|e|e.to_string())?;
     tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
     for i in 0..1000{
         let filename=if i==0{format!("{stem}.{ext}")}else{format!("{stem}-{i}.{ext}")};
         let path=folder.join(filename);
+        if !crate::local_path::new_file(&path){return Err("Output destination no longer available locally".into());}
         match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{tmp=e.file;},Err(e)=>return Err(e.error.to_string())}
     }
     Err("No free output filename".into())
@@ -108,6 +113,13 @@ fn show_files_at(app:&AppHandle,monitor:Option<tauri::window::Monitor>,reload:bo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn rejects_ambiguous_output_name(){
+        let dir=tempfile::tempdir().unwrap();
+        assert!(write_new(dir.path(),"../escaped","png",b"data").is_err());
+        assert!(write_new(dir.path(),"NUL","png",b"data").is_err());
+        assert!(write_new(dir.path(),"test","exe",b"data").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
+    }
     #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
 }
 
