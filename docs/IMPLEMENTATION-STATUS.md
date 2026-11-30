@@ -109,3 +109,7 @@ Baseline `2593a78`, source head `27f2340`. Protect existing history from default
 ## Native input and history retention checkpoint — 2026-11-30
 
 Baseline `527bd45`, source head `f1617b8`. Serialize native key injection, recheck exact target at send time, invalidate image state after failed reload, apply history retention transactionally and retry failed policy cleanup before reads. All 140 reported UI mock checks and five checker self-tests passed. 96 registered Rust handlers / matching annotated definitions and 108 literal IPC argument lists verified. Rust regression tests added but not executed. No CI/runner invoked; actual build, resolved dependency audit and native acceptance remain outstanding. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Worker framing, target identity and audio error checkpoint — 2026-11-30
+
+Baseline `c4d291c`, source head `3230b9b`. Reject truncated worker frames/late replies, carry the verified HWND/PID through asynchronous actions, invalidate uncertain media state after native errors, and recheck local paths after confirmation. 145 reported mock UI checks and five checker self-tests passed; all 96 registered IPC definitions and 108 literal argument lists checked. Rust regression tests added but not executed. CI/runner not used; actual compilation, dependency resolution and native acceptance remain outstanding. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
