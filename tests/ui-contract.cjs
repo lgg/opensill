@@ -85,7 +85,11 @@ async function panelSmoke(page){
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
  const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
  ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="next"&&c.args.expectedApp==="Player.App"),"media session identity not forwarded");
- return 22;
+ responses.panel_context={...context,context_stamp:"writing",context:{...context.context,snapshot:{...snapshot,text:" test ",kind:"text"},builtins:[{id:"ai",label:"Rewrite",value:"Rewrite clearly and concisely."},{id:"transform",label:"Trim whitespace",value:"trim"}],actions:[],quick_apps:[]}};
+ await api.poll();await click("Rewrite");
+ ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.instruction==="Rewrite clearly and concisely."&&c.args.text===" test "),"AI preset not forwarded");
+ responses.transform_text="test";await click("Trim whitespace");ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="test"),"local text transform did not copy result");
+ return 24;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

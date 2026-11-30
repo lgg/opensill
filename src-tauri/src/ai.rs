@@ -10,12 +10,12 @@ impl AiState{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner()
 #[derive(Serialize)]
 pub struct Seed{pub text:String,pub instruction:String}
 #[tauri::command]
-pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String,instruction:Option<String>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
-    show_ai_with_instruction(app,monitor,text,String::new()).await
+    show_ai_with_instruction(app,monitor,text,instruction.unwrap_or_default()).await
 }
 pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String)->Result<(),String>{
-    if text.trim().is_empty()||text.len()>64*1024{return Err("Choose text up to 64 KB".into());}
+    if text.trim().is_empty()||text.len()>64*1024||instruction.len()>4096{return Err("Choose text up to 64 KB and instruction up to 4 KB".into());}
     let _lease=app.state::<AiState>().1.acquire()?;
     *app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?=(text,instruction);
     crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true)

@@ -68,7 +68,7 @@ function render() {
     const work={
       copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
       translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
-      ai:()=>invoke("show_ai",{text}),
+      ai:()=>invoke("show_ai",{text,instruction:a.value||null}),
       open_link:()=>invoke("open_link",{text}),qr:()=>invoke("show_qr",{text}),
       shorten:async()=>{const result=await invoke("shorten_url",{text});await invoke("copy_text",{text:result});$("status").textContent="Short URL copied";},
       git_hub:()=>invoke("open_link",{text:a.value}),

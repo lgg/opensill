@@ -24,13 +24,24 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
     };
     if c.kind!=ContextKind::Empty{
         add(Id::Copy,Group::Text,"Copy","");
+        if c.kind==ContextKind::Text{
+            for (name,id) in [("Trim whitespace","trim"),("Single line","single_line"),("Uppercase","uppercase"),("Lowercase","lowercase"),("Normalize line endings","normalize_lines")]{add(Id::Transform,Group::Text,name,id);}
+        }
         if c.text.len()<=8000 {
             for (i,lang) in c.languages.iter().enumerate(){
                 if c.languages[..i].iter().any(|v|v.eq_ignore_ascii_case(lang)){continue;}
                 add(Id::Translate,Group::Text,&format!("Translate → {} (Google)",lang.to_uppercase()),lang);
             }
         }
-        if c.text.len()<=64*1024{add(Id::Ai,Group::Ai,"AI actions…","");}
+        if c.text.len()<=64*1024{
+            add(Id::Ai,Group::Ai,"AI actions…","");
+            if c.kind==ContextKind::Text{
+                add(Id::Ai,Group::Ai,"Correct spelling…","Correct grammar and spelling. Return corrected text only.");
+                add(Id::Ai,Group::Ai,"Rewrite…","Rewrite clearly and concisely.");
+            }else if c.kind==ContextKind::Json{
+                add(Id::Ai,Group::Ai,"Explain code…","Explain the code, including any possible errors.");
+            }
+        }
     }
     if c.kind==ContextKind::Url&&crate::safe_http_url(c.text).is_ok(){
         add(Id::OpenLink,Group::Links,"Open URL","");

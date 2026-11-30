@@ -48,7 +48,13 @@ pub fn safe_http_url(s: &str) -> Result<String, String> {
 }
 
 pub fn transform(text: &str, action: &str) -> Result<String, String> {
+    if text.len()>256*1024{return Err("Transformation input exceeds 256 KiB".into());}
     match action {
+        "trim"=>Ok(text.trim().to_owned()),
+        "uppercase"=>Ok(text.to_uppercase()),
+        "lowercase"=>Ok(text.to_lowercase()),
+        "single_line"=>Ok(text.split_whitespace().collect::<Vec<_>>().join(" ")),
+        "normalize_lines"=>Ok(text.replace("\r\n","\n").replace('\r',"\n")),
         "json" => serde_json::from_str::<serde_json::Value>(text)
             .and_then(|v| serde_json::to_string_pretty(&v)).map_err(|e| e.to_string()),
         "json_validate"=>serde_json::from_str::<serde_json::Value>(text).map(|_|"Valid JSON".into()).map_err(|e|format!("Invalid JSON: {e}")),
@@ -158,5 +164,17 @@ mod validation_tests{
         assert_eq!(transform("{\"a\": 1}","json_validate").unwrap(),"Valid JSON");
         assert!(transform("{oops}","json_validate").unwrap_err().starts_with("Invalid JSON"));
         assert_eq!(transform("{\"a\": 1}","json_minify").unwrap(),"{\"a\":1}");
+    }
+}
+
+#[cfg(test)]
+mod local_text_tests{
+    use super::*;
+    #[test]fn local_text_tools_preserve_unicode(){
+        assert_eq!(transform("  Привет \n  мир  ","single_line").unwrap(),"Привет мир");
+        assert_eq!(transform("Ёж","uppercase").unwrap(),"ЁЖ");
+        assert_eq!(transform(" A\r\nB\rC ","normalize_lines").unwrap()," A\nB\nC ");
+        assert_eq!(transform("  x  ","trim").unwrap(),"x");
+        assert!(transform(&"a".repeat(256*1024+1),"trim").is_err());
     }
 }
