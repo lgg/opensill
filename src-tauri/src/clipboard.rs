@@ -118,9 +118,11 @@ impl ClipboardState {
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
                     if force || policy_changed || seq != last || clipboard_owner!=last_owner || recovery || notified {
-                        let changed=seq!=last||clipboard_owner!=last_owner||notified;
+                        let changed=seq!=last||clipboard_owner!=last_owner;
+                        // A queued notification or delayed-render notification
+                        // is a refresh hint, not proof of a new user copy.
                         if force||policy_changed {record_change=false;}
-                        else if changed {record_change=observed_once&&history.enabled();generation=history.generation();}
+                        else if changed {record_change=observed_once&&seq.is_some()&&history.enabled();generation=history.generation();}
                         if force||policy_changed||changed{recovery_attempts=0;}
                         notified=false;
                         retry_at=None;
@@ -145,16 +147,16 @@ impl ClipboardState {
                                 // Discard a capture if the clipboard changed during read.
                                 let captured=value.sequence;
                                 if captured==sequence()&&!stale() {
-                                    let should_record=record_change&&state.enabled()&&history.enabled()&&history.generation()==generation
+                                    let should_record=record_change&&captured.is_some()&&state.enabled()&&history.enabled()&&history.generation()==generation
                                         &&!matches!(value.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format");
                                     record_change=false;
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     let different=previous_capture!=Some((captured,initial_owner));
-                                    previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     // Publish lightweight context before asking optional rich formats
                                     // to render. A broken image/HTML owner cannot delay the initial text.
                                     if !state.publish_capture(value,capture_generation,initial_owner,policy){state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true;continue;}
+                                    previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
                                         let candidate=match rich{

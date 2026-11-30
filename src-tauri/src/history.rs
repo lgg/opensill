@@ -194,8 +194,20 @@ impl History{
         })
     }
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
-    pub fn remove(&self,id:i64)->Result<(),String>{self.with_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
-    pub fn clear(&self)->Result<(),String>{self.with_db(|db|{self.generation.fetch_add(1,Ordering::AcqRel);db.execute("DELETE FROM history_v2",[]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
+    // Explicit deletion must not be blocked by a failed automatic retention
+    // transaction on an already-open database. Reads still enforce retention.
+    fn with_delete_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
+        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
+        if let Some(db)=store.connection.as_mut(){return op(db);}
+        let (db,changed)=store.open(self.policy())?;
+        if changed{self.changed();}
+        op(db)
+    }
+    pub fn remove(&self,id:i64)->Result<(),String>{self.with_delete_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
+    pub fn clear(&self)->Result<(),String>{self.with_delete_db(|db|{
+        self.generation.fetch_add(1,Ordering::AcqRel);
+        db.execute("DELETE FROM history_v2",[]).map_err(|e|e.to_string())?;self.changed();Ok(())
+    })}
 }
 #[cfg(test)]
 mod tests{
@@ -345,5 +357,28 @@ mod failed_retention_tests{
         }
         assert_eq!(h.entries().unwrap().len(),10);
         assert_eq!(h.inner.lock().unwrap().applied_policy,Some(policy));
+    }
+}
+
+#[cfg(test)]
+mod explicit_delete_tests{
+    use super::*;
+    #[test]fn explicit_deletion_can_recover_from_failed_retention(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();
+        h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        for i in 0..15{h.record_bundle(&Bundle::text(&format!("value {i}"))).unwrap();}
+        let rows=h.entries().unwrap();
+        {
+            let store=h.inner.lock().unwrap();
+            store.connection.as_ref().unwrap().execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON history_v2 WHEN OLD.preview='value 0' BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        }
+        let policy=HistoryPolicy{max_items:10,..Default::default()};
+        assert!(h.apply_policy(policy).is_err());assert!(h.entries().is_err());
+        h.remove(rows[0].id).unwrap();
+        {
+            let store=h.inner.lock().unwrap();
+            let count:i64=store.connection.as_ref().unwrap().query_row("SELECT COUNT(*) FROM history_v2",[],|row|row.get(0)).unwrap();
+            assert_eq!(count,14);
+        }
     }
 }

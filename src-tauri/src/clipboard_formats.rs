@@ -148,42 +148,30 @@ impl Bundle{
     }
 }
 fn decode_thumbnail(part:&Part)->Result<Vec<u8>,String>{
-    use image::{ImageDecoder,DynamicImage,Limits,ImageReader,ImageFormat,codecs::bmp::BmpDecoder};
-    use std::io::Cursor;
     if part.bytes.len()>MAX_PAYLOAD{return Err("Image preview exceeds input limit".into());}
-    let mut limits=Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(128*1024*1024);
-    let img=match part.format{
-        Format::Png=>{
-            let mut reader=ImageReader::with_format(Cursor::new(&part.bytes),ImageFormat::Png);
-            reader.limits(limits);reader.decode().map_err(|e|e.to_string())?
-        }
-        Format::Dib|Format::DibV5=>{
-            let mut decoder=BmpDecoder::new_without_file_header(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?;
-            decoder.set_limits(limits).map_err(|e|e.to_string())?;
-            if decoder.total_bytes()>128*1024*1024{return Err("Image preview exceeds decoded size limit".into());}
-            DynamicImage::from_decoder(decoder).map_err(|e|e.to_string())?
-        }
-        _=>return Err("Not an image format".into()),
-    };
+    let img=decode_bounded(part,MAX_PAYLOAD,128*1024*1024)?;
     let thumb=img.thumbnail(360,220);
     opensill_core::images::encode(&thumb,"png",100)
 }
 
 /// Explicit image actions use native bytes, never an unbounded decoded clipboard image.
 pub fn decode_image(part:&Part)->Result<image::DynamicImage,String>{
+    decode_bounded(part,MAX_IMAGE_INPUT,160*1024*1024)
+}
+fn decode_bounded(part:&Part,input_limit:usize,decoded_limit:u64)->Result<image::DynamicImage,String>{
     use image::{ImageDecoder,DynamicImage,Limits,codecs::{bmp::BmpDecoder,png::PngDecoder}};
     use std::io::Cursor;
-    if part.bytes.is_empty()||part.bytes.len()>MAX_IMAGE_INPUT{return Err("Image input exceeds limit".into());}
-    let mut limits=Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(160*1024*1024);
-    fn checked(mut decoder:impl ImageDecoder,limits:Limits)->Result<DynamicImage,String>{
+    if part.bytes.is_empty()||part.bytes.len()>input_limit{return Err("Image input exceeds limit".into());}
+    let mut limits=Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(decoded_limit);
+    fn checked(mut decoder:impl ImageDecoder,limits:Limits,decoded_limit:u64)->Result<DynamicImage,String>{
         decoder.set_limits(limits).map_err(|e|e.to_string())?;
         let (w,h)=decoder.dimensions();
-        if u64::from(w)*u64::from(h)>40_000_000||decoder.total_bytes()>160*1024*1024{return Err("Decoded image exceeds limit".into());}
+        if w==0||h==0||u64::from(w)*u64::from(h)>40_000_000||decoder.total_bytes()>decoded_limit{return Err("Decoded image exceeds limit".into());}
         DynamicImage::from_decoder(decoder).map_err(|e|e.to_string())
     }
     match part.format{
-        Format::Png=>checked(PngDecoder::with_limits(Cursor::new(&part.bytes),limits.clone()).map_err(|e|e.to_string())?,limits),
-        Format::Dib|Format::DibV5=>checked(BmpDecoder::new_without_file_header(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?,limits),
+        Format::Png=>checked(PngDecoder::with_limits(Cursor::new(&part.bytes),limits.clone()).map_err(|e|e.to_string())?,limits,decoded_limit),
+        Format::Dib|Format::DibV5=>checked(BmpDecoder::new_without_file_header(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?,limits,decoded_limit),
         _=>Err("Unsupported image format".into()),
     }
 }
@@ -204,6 +192,13 @@ mod detail_tests{
 #[cfg(test)]
 mod explicit_image_tests{
     use super::*;
+    #[test]fn common_decoder_enforces_both_input_and_decoded_limits(){
+        let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();
+        let p=Part{format:Format::Png,bytes};
+        assert!(decode_bounded(&p,p.bytes.len()-1,4096).is_err());
+        assert!(decode_bounded(&p,p.bytes.len(),1024).is_err());
+        assert!(decode_bounded(&p,p.bytes.len(),4096).is_ok());
+    }
     #[test]fn explicit_png_decode(){let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();let img=decode_image(&Part{format:Format::Png,bytes}).unwrap();assert_eq!((img.width(),img.height()),(32,16));}
     #[test]fn rejects_invalid_image(){assert!(decode_image(&Part{format:Format::Dib,bytes:vec![0;4]}).is_err());assert!(decode_image(&Part{format:Format::Text,bytes:vec![1]}).is_err());}
 }
