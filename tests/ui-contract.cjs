@@ -20,6 +20,78 @@ function contract(main,pages,builtins){
  }
  return {pages:Object.keys(pages).length,commands,ids,handlers:handlers.size};
 }
+// Supplementary source contract; limited to ordinary annotated Rust signatures
+// and literal IPC objects. This is not a Rust type checker.
+function rustParams(signature){
+ let depth=0,start=0;const fields=[];
+ for(let i=0;i<signature.length;i++){
+  const c=signature[i];if(c==="<")depth++;else if(c===">")depth--;else if(c===","&&depth===0){fields.push(signature.slice(start,i));start=i+1;}
+ }
+ if(signature.slice(start).trim())fields.push(signature.slice(start));
+ return fields.map(field=>{
+  const m=field.trim().match(/^(\w+)\s*:\s*(.+)$/s);ensure(m,"Unsupported Rust parameter: "+field);
+  return {name:m[1].replace(/_([a-z])/g,(_,letter)=>letter.toUpperCase()),injected:/^(?:tauri::)?(?:AppHandle|WebviewWindow|State)(?:<|$)/.test(m[2]),optional:m[2].startsWith("Option<")};
+ }).filter(p=>!p.injected);
+}
+function literalObjectKeys(js,offset){
+ const fields=[];let quote="",escape=false,depth=0,start=offset+1;
+ for(let i=offset+1;i<js.length;i++){
+  const c=js[i];
+  if(quote){if(escape)escape=false;else if(c==="\\")escape=true;else if(c===quote)quote="";continue;}
+  if(c==='"'||c==="'"||c.charCodeAt(0)===96){quote=c;continue;}
+  if(c==="("||c==="["||c==="{"){depth++;continue;}
+  if((c==="}"&&depth===0)||(c===","&&depth===0)){
+   const field=js.slice(start,i).trim();
+   if(field){const m=field.match(/^(\w+)(?:\s*:|\s*$)/);ensure(m,"Unsupported IPC argument: "+field);fields.push(m[1]);}
+   if(c==="}")return fields;start=i+1;continue;
+  }
+  if(c===")"||c==="]"||c==="}")depth--;
+ }
+ throw Error("Unterminated IPC argument object");
+}
+function backendContract(sources,pages){
+ const handler=sources.main.match(/generate_handler!\[(.*?)\]/s);ensure(handler,"Rust invoke handler missing");
+ const definitions=new Map();
+ for(const [module,source] of Object.entries(sources)){
+  for(const m of source.matchAll(/#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\(([^)]*)\)/g)){
+   const key=module==="main"?m[1]:module+"::"+m[1];ensure(!definitions.has(key),"Duplicate Rust command "+key);definitions.set(key,rustParams(m[2]));
+  }
+ }
+ const registered=new Map();
+ for(const raw of handler[1].split(",")){
+  const key=raw.trim();if(!key)continue;
+  ensure(definitions.has(key),"Registered command has no annotated definition: "+key);
+  const name=key.split("::").pop();ensure(!registered.has(name),"Duplicate registered name "+name);registered.set(name,definitions.get(key));
+ }
+ for(const key of definitions.keys())ensure(registered.has(key.split("::").pop()),"Annotated command is not registered: "+key);
+ let checked=0,dynamic=0;
+ for(const [page,{js}] of Object.entries(pages)){
+  for(const call of js.matchAll(/\binvoke\("([a-z_]+)"\s*/g)){
+   const name=call[1],params=registered.get(name),offset=call.index+call[0].length;
+   ensure(params,page+": missing command "+name);
+   let keys;
+   if(js[offset]===")")keys=[];
+   else if(js[offset]===","){
+    let arg=offset+1;while(/\s/.test(js[arg]||""))arg++;
+    if(js[arg]==="{")keys=literalObjectKeys(js,arg);else{dynamic++;continue;}
+   }else{dynamic++;continue;}
+   for(const key of keys)ensure(params.some(p=>p.name===key),page+": unknown "+name+" argument "+key);
+   for(const param of params.filter(p=>!p.optional))ensure(keys.includes(param.name),page+": missing "+name+" argument "+param.name);
+   ensure(new Set(keys).size===keys.length,page+": duplicate argument for "+name);checked++;
+  }
+ }
+ return {definitions:definitions.size,registered:registered.size,literalCalls:checked,nonLiteralArguments:dynamic};
+}
+function backendContractSelfTest(){
+ const sources={main:["#[tauri::command]","fn demo(value:String,expected_token:Option<String>,state:tauri::State<'_, X>){}","generate_handler![demo]"].join("\n")};
+ const page=js=>({demo:{js,html:""}});
+ ensure(backendContract(sources,page('invoke("demo",{value:"a,b",expectedToken:null})')).literalCalls===1,"valid IPC rejected");
+ for(const js of ['invoke("demo",{})','invoke("demo",{value:"a",expected_token:null})','invoke("demo",{value:"a",value:"b"})']){
+  let failed=false;try{backendContract(sources,page(js));}catch(_){failed=true;}ensure(failed,"invalid IPC accepted: "+js);
+ }
+ let failed=false;try{backendContract({main:"generate_handler![missing]"},{});}catch(_){failed=true;}ensure(failed,"missing annotated definition accepted");
+ return 5;
+}
 function mockDom(html){
  const nodes=new Map();
  let document;
@@ -401,7 +473,7 @@ async function qrSmoke(page){
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
  return 5;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
+module.exports={contract,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -409,5 +481,6 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
+ const sources=Object.fromEntries(fs.readdirSync(path.join(root,"src-tauri/src")).filter(p=>p.endsWith(".rs")).map(p=>[p.slice(0,-3),read("src-tauri/src/"+p)]));
+ (async()=>{console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
