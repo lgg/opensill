@@ -50,12 +50,22 @@ pub fn send(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
 pub fn send_checked(_: &[u16],_:impl FnOnce()->bool)->Result<(),String>{Err("Windows adapter only".into())}
 /// HWND and PID are both checked; a different window of the same application
 /// must not receive the approved action.
+fn target_matches(target:isize,pid:u32,foreground:Option<isize>,actual_pid:Option<u32>)->bool{
+    target!=0&&pid!=0&&foreground==Some(target)&&actual_pid==Some(pid)
+}
 pub fn send_to_target(keys:&[u16],target:isize,pid:u32)->Result<(),String>{
-    send_checked(keys,||crate::foreground::target()==Some(target)&&crate::foreground::window_pid(target)==Some(pid))
+    send_checked(keys,||target_matches(target,pid,crate::foreground::target(),crate::foreground::window_pid(target)))
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn exact_window_and_process_are_required(){
+        assert!(target_matches(10,20,Some(10),Some(20)));
+        assert!(!target_matches(10,20,Some(11),Some(20)));
+        assert!(!target_matches(10,20,Some(10),Some(21)));
+        assert!(!target_matches(10,20,None,Some(20)));
+        assert!(!target_matches(0,0,Some(0),Some(0)));
+    }
     #[test]fn releases_in_reverse_order(){
         assert_eq!(sequence(&[17,18,77]).unwrap(),vec![(17,false),(18,false),(77,false),(77,true),(18,true),(17,true)]);
         assert!(sequence(&[17,17]).is_err());assert!(sequence(&[]).is_err());

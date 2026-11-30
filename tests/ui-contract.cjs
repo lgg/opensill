@@ -379,8 +379,9 @@ async function pathsSmoke(page){
 }
 async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
+ let failReload=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
- if(cmd==="image_files")return {files:[{path:"a.png"},{path:"b.png"}],token:"1"};
+ if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return {files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
  if(cmd==="recognize_images")return {text:"recognized text",recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
  if(cmd==="choose_images")return {files:[{path:"new.png"}],token:"2"};
  }}}};
@@ -400,7 +401,14 @@ async function filesSmoke(page){
  ensure(ocrCalls[0].args.expectedToken==="1"&&ocrCalls[1].args.expectedToken==="2","OCR did not bind to reviewed selection");
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(calls.some(c=>c.cmd==="process_images"&&c.args.expectedToken==="2"),"image conversion did not bind to reviewed selection");
- return 8;
+ failReload=true;await nodes.get("reload-images").click();await settle();
+ ensure(nodes.get("files").children.length===0&&nodes.get("ocr-result").value==="","failed reload retained stale input/output");
+ ensure(nodes.get("ocr").disabled&&nodes.get("process").disabled&&nodes.get("copy-ocr").disabled,"failed reload left stale actions enabled");
+ const count=calls.filter(c=>c.cmd==="copy_text").length;await nodes.get("copy-ocr").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===count,"failed reload allowed stale OCR copy");
+ failReload=false;await nodes.get("reload-images").click();await settle();
+ ensure(!nodes.get("ocr").disabled&&!nodes.get("process").disabled,"recovery did not re-enable image operations");
+ return 12;
 }
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
