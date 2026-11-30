@@ -57,7 +57,7 @@ impl ClipboardState {
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    pub fn refresh(&self) { self.refresh.store(true, Ordering::Release); }
+    pub fn refresh(&self) { self.generation.fetch_add(1,Ordering::AcqRel);self.refresh.store(true, Ordering::Release); }
     pub(crate) fn current(&self)->Snapshot {
         let s=self.snapshot();
         if !self.enabled(){return Snapshot::empty("paused");}
@@ -242,8 +242,10 @@ mod tests {
 impl ClipboardState{
     pub(crate) fn image_parts(&self,excluded:&[String])->Result<Bundle,String>{
     if !self.enabled(){return Err("Clipboard capture is paused".into());}
+    let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
     let (snapshot,bundle)=reader.read(false,excluded,true).map_err(|e|e.status().to_owned())?;
+    if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq{return Err("Clipboard capture changed; retry".into());}
     if !snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)
     }

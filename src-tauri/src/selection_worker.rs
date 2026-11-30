@@ -31,7 +31,8 @@ pub fn serve()->io::Result<()>{
                     let executable=crate::foreground::process_executable(pid);
                     if executable.is_empty()||r.excluded.iter().any(|e|e.eq_ignore_ascii_case(&executable)){return Some(false);}
                     let handle=node.get_native_window_handle().ok()?;
-                    if isize::from(handle)==r.target{return Some(pid==r.pid);}
+                    let hwnd:isize=handle.into();
+                    if hwnd==r.target{return Some(pid==r.pid);}
                     node=root.get_parent(&node).ok()?;
                 }
                 Some(false)

@@ -97,16 +97,21 @@ fn explorer_context(hwnd:isize)->Result<ExplorerContext,String>{
     let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '{{"folder":null,"paths":[]}}'; exit }}; $paths=@($w.Document.SelectedItems() | Select-Object -First 20 | ForEach-Object {{ $_.Path }} | Where-Object {{ $_ }}); $folder=$w.Document.Folder.Self.Path; ConvertTo-Json -InputObject @{{folder=$folder;paths=$paths}} -Compress"#);
     let payload=opensill_core::powershell_payload(&script)?;
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
+    let job=crate::plugin_job::Job::new()?;
     let mut child=Command::new(PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
         .args(["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload]).creation_flags(0x08000000).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
-    let mut stdout=child.stdout.take().ok_or("Explorer query unavailable")?;
+    if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
+    let Some(mut stdout)=child.stdout.take()else{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query unavailable".into());};
     let reader=std::thread::spawn(move||{let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map(|_|bytes)});
     let start=Instant::now();
     let status=loop{
-        if let Some(status)=child.try_wait().map_err(|e|e.to_string())?{break status;}
-        if start.elapsed()>Duration::from_secs(5){let _=child.kill();let _=child.wait();return Err("Explorer query timed out".into());}
+        match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
+        if start.elapsed()>Duration::from_secs(5){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query timed out".into());}
         std::thread::sleep(Duration::from_millis(30));
     };
+    drop(job);
+    while !reader.is_finished()&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(20));}
+    if !reader.is_finished(){return Err("Explorer output timed out".into());}
     let bytes=reader.join().map_err(|_|"Explorer output reader failed")?.map_err(|e|e.to_string())?;
     if !status.success()||bytes.len()>256*1024{return Err("Explorer query failed".into());}
     let mut result:ExplorerContext=serde_json::from_slice(&bytes).map_err(|_|"Cannot read Explorer context")?;
@@ -187,11 +192,12 @@ impl SelectedPaths{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_i
 #[derive(Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool}
 #[tauri::command]
-pub fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Vec<PathItem>{
-    state.0.lock().unwrap_or_else(|e|e.into_inner()).paths.iter().map(|p|PathItem{
+pub async fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Result<Vec<PathItem>,String>{
+    let paths=state.0.lock().unwrap_or_else(|e|e.into_inner()).paths.clone();
+    tauri::async_runtime::spawn_blocking(move||paths.iter().map(|p|PathItem{
         path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         directory:p.is_dir(),image:is_image(p)
-    }).collect()
+    }).collect()).await.map_err(|e|e.to_string())
 }
 #[tauri::command]
 pub fn selected_folder(state:tauri::State<'_,SelectedPaths>)->Option<String>{state.0.lock().unwrap_or_else(|e|e.into_inner()).folder.as_ref().map(|p|p.to_string_lossy().into_owned())}

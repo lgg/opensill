@@ -5,7 +5,7 @@ pub fn executable()->String{
 }
 #[cfg(windows)]
 pub fn window_executable(handle:isize)->String{
-    use windows_sys::Win32::{UI::WindowsAndMessaging::GetWindowThreadProcessId,System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION},Foundation::{CloseHandle,HWND}};
+    use windows_sys::Win32::{UI::WindowsAndMessaging::GetWindowThreadProcessId,Foundation::HWND};
     unsafe{
         let window=handle as HWND;if window.is_null(){return String::new();}
         let mut pid=0;GetWindowThreadProcessId(window,&mut pid);

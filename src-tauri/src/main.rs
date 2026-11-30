@@ -49,7 +49,7 @@ fn selection_enabled(state: tauri::State<'_, selection::SelectionState>) -> bool
 fn set_selection_enabled(state: tauri::State<'_, selection::SelectionState>, enabled: bool) { state.set_enabled(enabled); }
 
 #[tauri::command]
-fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>) { state.refresh(); }
+fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>) { state.refresh();selected.invalidate(); }
 #[tauri::command]
 fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool { state.enabled() }
 #[tauri::command]
@@ -167,7 +167,7 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Optio
     if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
-    let explorer=target_token.as_deref().and_then(|token|panel_context::checked_target(&app,Some(token)).ok()).filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
+    let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,Some(token))?),None=>None}.filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
