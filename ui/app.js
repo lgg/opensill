@@ -137,11 +137,11 @@ function applyProfile(p){
   return true;
 }
 async function poll(){
-  if(polling||busy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
+  if(polling||busy||micBusy||timerBusy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
   polling=true;const epoch=interactionEpoch;
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
-    if(epoch!==interactionEpoch||busy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
+    if(epoch!==interactionEpoch||busy||micBusy||timerBusy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
     let redraw=!ready;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source"])$(id).disabled=false;
     if(!timerBusy)$("timer").disabled=false;
@@ -199,9 +199,9 @@ function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
-$("microphone").addEventListener("click",async()=>{if(!ready||micBusy)return;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
+$("microphone").addEventListener("click",async()=>{if(!ready||micBusy)return;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{interactionEpoch++;micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
 function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
-$("timer").addEventListener("click",async()=>{if(!ready||timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;$("timer").disabled=!ready;}});
+$("timer").addEventListener("click",async()=>{if(!ready||timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{interactionEpoch++;timerBusy=false;$("timer").disabled=!ready;}});
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
 window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
 // Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.

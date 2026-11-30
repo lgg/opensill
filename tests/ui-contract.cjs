@@ -405,10 +405,11 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
- let pending=null,hold=false,fail=false;
+ let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
- if(cmd==="microphone")return true;if(cmd==="timer_toggle")return 0;
+ if(cmd==="microphone"){if(holdMic)return new Promise(r=>resolveMic=r);return true;}
+ if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
  if(cmd==="speaker_volume")return {volume:40,muted:true};
  }}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -419,6 +420,17 @@ async function panelRaceSmoke(page){
  const oldTimer=api.poll();await settle();await nodes.get("timer").click();pending(context);await oldTimer;
  ensure(nodes.get("timer").textContent.includes("Stop"),"late poll reverted timer");
  hold=false;await api.poll();
+ holdMic=true;const mic=nodes.get("microphone").click();await settle();
+ const beforeMic=calls.filter(c=>c.cmd==="panel_context").length;
+ await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeMic,"poll started during microphone mutation");
+ resolveMic(true);await mic;holdMic=false;
+ ensure(nodes.get("microphone").textContent==="Mic muted","mic completion not reflected");
+ holdTimer=true;const timer=nodes.get("timer").click();await settle();
+ const beforeTimer=calls.filter(c=>c.cmd==="panel_context").length;
+ await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeTimer,"poll started during call timer mutation");
+ resolveTimer(0);await timer;holdTimer=false;
+ ensure(nodes.get("timer").textContent.includes("Stop"),"timer completion not reflected");
+ await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
@@ -431,7 +443,7 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"failed poll retained media actions");
  fail=false;await api.poll();
  ensure(!nodes.get("capture").disabled&&!nodes.get("microphone").disabled,"recovered poll did not restore controls");
- return 10;
+ return 14;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true;

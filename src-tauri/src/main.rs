@@ -241,6 +241,7 @@ struct HistoryPolicySave(utility::Busy);
 #[tauri::command]
 async fn save_history_policy(app:tauri::AppHandle,policy:opensill_core::settings::HistoryPolicy)->Result<(),String>{
     policy.validate()?;
+    if !app.state::<history::History>().available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
     let lease=app.state::<HistoryPolicySave>().0.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
