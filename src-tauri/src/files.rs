@@ -143,7 +143,7 @@ fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
     if !state.enabled()||!state.current().image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=crate::clipboard::sequence();
-    let bundle=crate::clipboard::image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
+    let bundle=state.image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
     let part=bundle.parts.first().ok_or("No clipboard image")?;
     let image=crate::clipboard_formats::decode_image(part)?;

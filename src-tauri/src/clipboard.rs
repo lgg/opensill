@@ -1,25 +1,25 @@
 //! Single reader, bounded native text capture. No history or writes here.
 use opensill_core::{classify, ContextKind};
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
 
-#[derive(Clone, Serialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
     pub text: String,
     pub kind: ContextKind,
-    pub status: &'static str,
-    pub source: &'static str,
+    pub status: String,
+    pub source: String,
     pub files: Vec<String>,
     pub image_available: bool,
     #[serde(skip)] pub sequence:Option<u32>,
 }
 impl Snapshot {
     fn empty(status: &'static str) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard", files:Vec::new(),image_available:false,sequence:None }
+        Self { text: String::new(), kind: ContextKind::Empty, status:status.into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: "ready", source: "clipboard", files:Vec::new(),image_available:false,sequence:None }
+        Self { kind: classify(&text), text, status: "ready".into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
 }
 #[derive(Clone)]
@@ -28,6 +28,7 @@ pub struct ClipboardState {
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     reading_since:Arc<Mutex<Option<std::time::Instant>>>,
+    reader:Arc<Mutex<crate::clipboard_worker::Reader>>,
 }
 impl Default for ClipboardState {
     fn default() -> Self {
@@ -36,6 +37,7 @@ impl Default for ClipboardState {
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
             reading_since:Arc::new(Mutex::new(None)),
+            reader:Arc::new(Mutex::new(crate::clipboard_worker::Reader::default())),
         }
     }
 }
@@ -95,7 +97,9 @@ impl ClipboardState {
                     }
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().get();
-                        match read_bundle(history.enabled() && record_change,&prefs.excluded_apps,false) {
+                        let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
+                            history.enabled() && record_change,&prefs.excluded_apps,false);
+                        match result {
                             Ok((mut value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
@@ -110,9 +114,13 @@ impl ClipboardState {
                                     state.publish(value);
                                 } else { state.refresh(); }
                             }
-                            Err(()) => {
+                            Err(error) => {
                                 retry += 1;
-                                if retry >= 3 { *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;let mut value=Snapshot::empty("busy");value.sequence=seq;state.publish(value); }
+                                if error==crate::clipboard_worker::ReadError::Timeout{
+                                    // Do not repeatedly start a new process for an unresponsive owner of this sequence.
+                                    retry=3;
+                                }
+                                if retry >= 3 { *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;let mut value=Snapshot::empty(error.status());value.sequence=seq;state.publish(value); }
                             }
                         }
                     }
@@ -134,7 +142,7 @@ pub(crate) fn sequence() -> Option<u32> {
 pub(crate) fn sequence() -> Option<u32> { None }
 
 #[cfg(windows)]
-fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
+pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
@@ -183,14 +191,14 @@ fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,B
     if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard",files:Vec::new(),image_available:false,sequence:None}}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied".into(),source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
         else{Snapshot::empty("image or rich text copied")};
     snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
     Ok((snapshot,bundle))
 }
 #[cfg(not(windows))]
-fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
+pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,10 +216,14 @@ mod tests {
     }
 }
 
-pub(crate) fn image_parts(excluded:&[String])->Result<Bundle,String>{
-    let (snapshot,bundle)=read_bundle(false,excluded,true).map_err(|_|"Clipboard unavailable; retry".to_string())?;
+impl ClipboardState{
+    pub(crate) fn image_parts(&self,excluded:&[String])->Result<Bundle,String>{
+    if !self.enabled(){return Err("Clipboard capture is paused".into());}
+    let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
+    let (snapshot,bundle)=reader.read(false,excluded,true).map_err(|e|e.status().to_owned())?;
     if !snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)
+    }
 }
 
 fn privacy_marker_allows(data:&[u8])->bool{

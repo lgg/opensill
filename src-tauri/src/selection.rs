@@ -58,7 +58,7 @@ impl SelectionState {
                         if range.get_enclosing_element().ok()?.is_password().ok()? { return None; }
                         let text = range.get_text(8193).ok()?;
                         if text.trim().is_empty() || text.chars().count() > 8192 { return None; }
-                        Some(Snapshot { kind: classify(&text), text, status: "ready", source: "selection",files:Vec::new(),image_available:false,sequence:None })
+                        Some(Snapshot { kind: classify(&text), text, status: "ready".into(), source: "selection".into(),files:Vec::new(),image_available:false,sequence:None })
                     });
                     if target==crate::foreground::target(){state.publish_for(target,captured);}else{state.publish(None);}
                 }
@@ -75,7 +75,7 @@ mod tests {
     use opensill_core::ContextKind;
     #[test] fn pause_drops_selection() {
         let s = SelectionState::default();
-        s.publish(Some(Snapshot{text:"abc".into(),kind:ContextKind::Text,status:"ready",source:"selection",files:Vec::new(),image_available:false,sequence:None}));
+        s.publish(Some(Snapshot{text:"abc".into(),kind:ContextKind::Text,status:"ready".into(),source:"selection".into(),files:Vec::new(),image_available:false,sequence:None}));
         assert!(s.snapshot().is_some());
         s.set_enabled(false);
         assert!(s.snapshot().is_none());

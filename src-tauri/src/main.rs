@@ -1,6 +1,7 @@
 #![recursion_limit = "512"]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
+mod clipboard_worker;
 mod clipboard_formats;
 mod clipboard_write;
 mod clipboard_listener;
@@ -463,6 +464,10 @@ fn countdown_status(state:tauri::State<'_,timer::Countdown>)->timer::CountdownSt
 fn quit(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
 
 fn main() {
+    // Internal clipboard helper starts before Tauri/WebView2, tray, history or settings.
+    if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-clipboard-worker"){
+        std::process::exit(if clipboard_worker::serve().is_ok(){0}else{1});
+    }
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())

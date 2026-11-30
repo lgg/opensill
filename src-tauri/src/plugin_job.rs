@@ -1,6 +1,9 @@
 //! Windows Job Object is process lifetime containment, not a security sandbox.
 #[cfg(windows)]
 pub struct Job(windows_sys::Win32::Foundation::HANDLE);
+// An owned kernel handle can be transferred to another thread. No borrowed pointers.
+#[cfg(windows)]
+unsafe impl Send for Job {}
 #[cfg(windows)]
 impl Job{
     pub fn new()->Result<Self,String>{
