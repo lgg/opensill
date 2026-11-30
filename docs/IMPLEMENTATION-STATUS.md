@@ -85,3 +85,9 @@ Source baseline `723d73c`, implementation head `c70554d`.
 - Images: OCR returns recognized text even when other images fail, reports empty images and per-image errors, enforces an aggregate text cap and bounded batch duration. Empty OCR never overwrites clipboard.
 
 Validation: the dependency-free contract was executed in a JavaScript runtime against all ten UI pages: **95 registered handlers, 109 literal command references, 328 literal DOM references; 83 reported mock checks** (panel 33, actions 7, desktop 12, settings 8, paths 8, history 9, images 6). Rust regression tests were added for revised actions/settings, history connection and expiry, widget migration, safe paths, display recovery and OCR batching; they are not executed. Native compilation, dependency resolution, actual Windows behavior and resource measurements are not established. No GitHub Actions or runner were invoked. Issue #1 remains open; no acceptance checkbox was changed.
+
+## Follow-up audit checkpoint — 2026-11-30
+
+Source baseline `5f67a24`, reviewed/fixed head `f7a1f57`. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md) for the defect register. The follow-up corrects late UI responses and repeated toggles, URL origin checks, AI provider recovery/response parsing, stale selection, capture-policy/history commit races, media lock scope, AppBar notification, plugin import preview ownership, image batch revisions, settings path handling and hotkey registration races.
+
+All 10 UI pages matched 95 registered Rust handlers (108 literal command references and 344 DOM references). 105 reported mock checks passed, up from 83. Rust regressions remain unexecuted. Windows compilation, dependency resolution, Cargo.lock, actual API behavior and performance are still unverified; CI and the real runner remain untouched. Issue #1 acceptance is not established by this checkpoint.

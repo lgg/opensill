@@ -54,3 +54,28 @@ Source review cannot establish runtime compatibility, eliminate all races or pro
 | OCR | One failed image discarded every successful result | Partial results, empty count, per-file failures, total output/time budget |
 
 Latest implementation head: `c70554d`. All 10 UI pages parsed and matched to 95 Rust handlers (109 literal command references, 328 DOM references). 83 mock checks passed. Rust/native tests remain unexecuted; no CI or runner used. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for precise limitations and acceptance steps.
+
+## Follow-up pre-CI audit — 2026-11-30
+
+Baseline `5f67a24`; reviewed/fixed source head `f7a1f57`. No workflow or runner was invoked.
+
+| Area | Defect corrected |
+|---|---|
+| Panel polling | Invalidate outstanding polls after microphone/timer changes; reconcile speaker mutations; consecutive capture/selection toggles use current state. |
+| URL actions | Reject ambiguous empty authority and verify the actual rendered origin, including WHATWG slash normalization. |
+| AI | Normalize endpoint suffix/trailing slash; reject control characters; accept only typed Anthropic text blocks. Recover initial provider failures without dropping selection; guard requests against unloaded/mismatched provider, clear stale key/result. |
+| Preferences | Treat inaccessible settings path as an error instead of assuming missing file. Serialize startup shortcut registration with settings writes, compare parsed shortcut identity and ignore events for an obsolete registration. Report persisted settings accurately if display update scheduling fails. |
+| Selection | Clear stale live selection after observed focus change/loss; keep deliberately frozen keyboard context separate. |
+| Clipboard history | Serialize capture policy changes and pause/resume with transaction commit; recheck capture enabled at write. Separate UI refresh from user controls; discard old reads, allow opt-out while refreshing. |
+| Media | Avoid holding published snapshot mutex across a native IPC request. |
+| AppBar | Pass activation state in APPBARDATA.lParam for ABM_ACTIVATE. |
+| Plugins | Clear unrelated pending manifest import when another manifest is inspected; bound action matching input. |
+| Image tools | Require the reviewed batch revision for OCR/conversion; invalidate on replace/clear, provide reload path. |
+
+### Evidence
+
+All ten pages passed the JavaScript contract and mock scenarios in the available JS runtime: 95 registered Rust handlers, 108 literal command references, 344 DOM references. 105 reported mock checks passed (panel 33, panel races 6, actions 10, desktop 12, settings 8, paths 8, history 13, images 8, AI 7). The previous checkpoint reported 83. New Rust regression cases exist but have not been executed. Reviewed relevant Windows/Tauri API signatures against documentation; this is not compilation or native execution.
+
+### Remaining verification
+
+No Cargo/rustc, dependency resolution, Cargo.lock, native Windows execution, or WebView2 integration run was available. Direct checkout from the execution environment failed. Dependency vulnerability scanning and native runtime correctness are unverified. Next phase, only on owner authorization: local Windows script, resolve dependencies and lockfile, compile and run Rust tests, then verify actual native clipboard/display/audio/AI/plugin scenarios and resource use. This audit does not certify absence of defects or close acceptance criteria.
