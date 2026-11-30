@@ -29,6 +29,7 @@ function mockDom(html){
    replaceChildren(...children){this.children=children;}
    addEventListener(name,fn){this.events[name]=fn;}
    setAttribute(){}
+   removeAttribute(name){delete this[name];}
    reset(){}
    focus(){document.activeElement=this;}
    async click(){if(!this.disabled&&this.events.click)await this.events.click();}
@@ -41,7 +42,7 @@ function mockDom(html){
 async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
 async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
- const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false};
+ const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
  const responses={panel_context:context,transform_text:"digest"};
@@ -73,7 +74,13 @@ async function panelSmoke(page){
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.targetToken==="1:2"),"custom rule lost target identity");
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"),"pinned app did not dispatch by id");
- return 14;
+ ensure(nodes.get("preview").hidden,"private preview visible by default");
+ responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
+ await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
+ await click("Copied files");ensure(calls.some(c=>c.cmd==="clipboard_paths"&&c.args.expectedSequence===456),"file action lost clipboard sequence");
+ await click("Image tools");ensure(calls.some(c=>c.cmd==="clipboard_image_tools"&&c.args.expectedSequence===456),"image action lost clipboard sequence");
+ await click("Save image");ensure(calls.some(c=>c.cmd==="save_clipboard_image"&&c.args.expectedSequence===456),"save action lost clipboard sequence");
+ return 19;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
@@ -93,7 +100,28 @@ async function actionSmoke(page){
  ensure(!calls.some(c=>c.cmd==="run_action"),"plugin executed during installation");
  return 5;
 }
-module.exports={contract,panelSmoke,actionSmoke};
+async function historySmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+   if(cmd==="history_revision")return revision;
+   if(cmd==="history_entries")return rows;
+   if(cmd==="history_enabled")return enabled;
+   if(cmd==="history_detail")return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};
+ }}},confirm:()=>true};
+ new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
+ ensure(nodes.get("entries").children.length===1,"initial history missing");
+ const reads=calls.filter(c=>c.cmd==="history_entries").length;
+ await intervals[0]();await settle();ensure(calls.filter(c=>c.cmd==="history_entries").length===reads,"unchanged revision reread database");
+ const inspect=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect");
+ await inspect.click();await settle();ensure(!nodes.get("detail").hidden,"detail unavailable");
+ revision="2";rows=[];await intervals[0]();await settle();
+ ensure(nodes.get("detail").hidden,"deleted item still visible");ensure(nodes.get("entries").children.length===0,"deleted item not removed");
+ document.hidden=true;revision="3";await intervals[0]();await settle();
+ ensure(calls.filter(c=>c.cmd==="history_entries").length===reads+1,"hidden window reread database");
+ return 6;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -101,5 +129,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
