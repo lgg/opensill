@@ -287,13 +287,13 @@ fn system_history() -> Result<(),String> {
 async fn microphone(toggle: bool,state:tauri::State<'_,media_state::MediaState>) -> Result<bool,String> {
     if !toggle{return state.get().microphone.ok_or("Microphone unavailable".into());}
     let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||{let v=audio::microphone(true)?;state.set_mic(v);Ok(v)}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move ||state.change_mic()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,toggle:Option<bool>)->Result<audio::Speaker,String>{
     if volume.is_none()&&!toggle.unwrap_or(false){return state.get().speaker.ok_or("Speaker unavailable".into());}
     let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{let v=audio::speaker(volume,toggle.unwrap_or(false))?;state.set_speaker(v);Ok(v)}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,toggle.unwrap_or(false))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.elapsed() }
