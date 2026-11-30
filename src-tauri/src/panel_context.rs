@@ -88,7 +88,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
     let (prefs,revision)=app.state::<Preferences>().shared();
     let mut profile=prefs.profile(window.label()).clone();
-    if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
+    if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
     let selection_epoch=selected.generation();
     let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){

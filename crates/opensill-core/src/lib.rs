@@ -16,8 +16,8 @@ pub fn classify(text: &str) -> ContextKind {
     }
     let s=unquote_path(s);
     let b = s.as_bytes();
-    if (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
-        || s.starts_with("\\\\") || s.starts_with('/') { return ContextKind::Path; }
+    if !s.chars().any(char::is_control)&&((b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || s.starts_with("\\\\") || s.starts_with('/')) { return ContextKind::Path; }
     if matches!(s.as_bytes().first(), Some(b'{') | Some(b'[')) &&
         serde_json::from_str::<serde_json::Value>(s).is_ok() { return ContextKind::Json; }
     ContextKind::Text
@@ -88,6 +88,7 @@ mod tests {
         assert_eq!(classify("C:\\Users\\me"), ContextKind::Path);
         assert_eq!(classify(r#"{"x":1}"#), ContextKind::Json);
         assert_eq!(classify("Get-ChildItem"), ContextKind::Text);
+        assert_eq!(classify("C:\\a.txt\nC:\\b.txt"),ContextKind::Text);
         assert_eq!(classify(r#""C:\Users\My Files""#), ContextKind::Path);
         assert!(safe_http_url("file:///C:/a.exe").is_err());
         assert!(safe_http_url("https://user:pass@example.com").is_err());

@@ -60,8 +60,9 @@ fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,hist
 }
 
 #[tauri::command]
-fn open_link(text: String, prefs:tauri::State<'_,settings::Preferences>) -> Result<(), String> {
-    open_browser(safe_http_url(&text)?, &prefs.get().browser)
+async fn open_link(text:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
+    let browser=prefs.shared().0.browser.clone();
+    tauri::async_runtime::spawn_blocking(move||open_browser(safe_http_url(&text)?,&browser)).await.map_err(|e|e.to_string())?
 }
 fn open_browser(url:String,browser:&str)->Result<(),String>{
     if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
@@ -70,26 +71,30 @@ fn open_browser(url:String,browser:&str)->Result<(),String>{
     std::process::Command::new(path).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn translate(text: String, target: String,prefs:tauri::State<'_,settings::Preferences>) -> Result<(), String> {
-    open_browser(translation_url(&text,&target)?,&prefs.get().browser)
+async fn translate(text:String,target:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
+    let browser=prefs.shared().0.browser.clone();
+    tauri::async_runtime::spawn_blocking(move||open_browser(translation_url(&text,&target)?,&browser)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn open_folder(text: String) -> Result<(), String> {
-    let text=opensill_core::unquote_path(&text);
-    let p = std::path::Path::new(text);
-    if !p.is_absolute() || text.starts_with("\\\\") { return Err("Only local absolute paths are supported in this prototype".into()); }
-    // Open a directory or its containing directory, never execute a selected file.
-    let dir = if p.is_dir() { p } else if p.is_file() { p.parent().ok_or("No parent directory")? } else { return Err("Path not found".into()); };
-    open::that_detached(dir).map_err(|e| e.to_string())
+async fn open_folder(text:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let p=existing_local_path(&text)?;
+        // Open a directory or its parent, never execute a selected file.
+        let dir=if p.is_dir(){p}else if p.is_file(){p.parent().ok_or("No parent directory")?.to_owned()}else{return Err("Path is not a file or directory".into());};
+        open::that_detached(dir).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
     let text=opensill_core::unquote_path(text);
     let path=std::path::PathBuf::from(text);
-    if !path.is_absolute()||text.starts_with("\\\\")||!path.exists(){return Err("Choose an existing local absolute path".into());}
+    if !path.is_absolute()||text.starts_with("\\\\")||text.chars().any(char::is_control)||!path.exists(){return Err("Choose an existing local absolute path".into());}
     Ok(path)
 }
 #[tauri::command]
-fn reveal_path(text:String)->Result<(),String>{
+async fn reveal_path(text:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||reveal_local(&text)).await.map_err(|e|e.to_string())?
+}
+fn reveal_local(text:&str)->Result<(),String>{
     let path=existing_local_path(&text)?;
     if path.is_dir(){return open::that_detached(path).map_err(|e|e.to_string());}
     #[cfg(windows)]{
@@ -111,7 +116,10 @@ async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn terminal_here(text:String)->Result<(),String>{
+async fn terminal_here(text:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||terminal_here_local(&text)).await.map_err(|e|e.to_string())?
+}
+fn terminal_here_local(text:&str)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let cwd=if path.is_dir(){path}else{path.parent().ok_or("No parent directory")?.to_owned()};
     // Start a normal interactive shell, without executing selected content.
@@ -123,8 +131,8 @@ fn terminal_here(text:String)->Result<(),String>{
     #[cfg(not(windows))]{let _=cwd;Err("Windows adapter only".into())}
 }
 #[tauri::command]
-fn transform_text(text: String, action: String) -> Result<String, String> {
-    transform(&text, &action)
+async fn transform_text(text:String,action:String)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||transform(&text,&action)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn copy_text(text: String) -> Result<(), String> {
