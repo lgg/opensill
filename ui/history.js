@@ -1,10 +1,10 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0;
+let entries=[],busy=false,polling=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
 function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
-async function run(work){if(busy)return;busy=true;$("enabled").disabled=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("enabled").disabled=false;}}
+async function run(work){if(busy)return;busy=true;dataEpoch++;$("enabled").disabled=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("enabled").disabled=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
   $("entries").replaceChildren();
@@ -18,26 +18,34 @@ function render(){
     $("entries").append(li);
   }
 }
-async function updateCapture(){const enabled=await invoke("clipboard_enabled");$("capture-state").textContent=enabled?"Clipboard capture active":"Clipboard capture paused — no new records will be collected";}
-async function load(){
-  await updateCapture();const queryAtStart=fullQuery;
+async function updateCapture(epoch=dataEpoch){const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch)return;$("capture-state").textContent=enabled?"Clipboard capture active":"Clipboard capture paused — no new records will be collected";}
+async function load(epoch=dataEpoch){
+  const queryAtStart=fullQuery;await updateCapture(epoch);
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   const rev=await invoke("history_revision");
-  const [enabled,rows]=await Promise.all([invoke("history_enabled"),fullQuery===null?invoke("history_entries"):invoke("history_search",{query:fullQuery})]);
-  if(queryAtStart!==fullQuery){revision=null;return;}
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  const [enabled,rows]=await Promise.all([invoke("history_enabled"),queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart})]);
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   $("enabled").checked=enabled;entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
 }
 async function refreshIfChanged(){
-  if(document.hidden||busy)return;
-  await run(async()=>{if(await invoke("history_revision")!==revision)await load();else await updateCapture();});
+  if(document.hidden||busy||polling)return;
+  polling=true;const epoch=dataEpoch;
+  try{
+    const next=await invoke("history_revision");
+    if(epoch!==dataEpoch||busy||document.hidden)return;
+    if(next!==revision)await load(epoch);else await updateCapture(epoch);
+  }catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
+  finally{polling=false;}
 }
 setInterval(refreshIfChanged,1000);
 $("enabled").addEventListener("change",()=>run(async()=>{try{await invoke("set_history_enabled",{enabled:$("enabled").checked});}finally{await load();}}));
 $("refresh").addEventListener("click",()=>run(load));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");closeDetail();await load();}));
 $("search").addEventListener("input",()=>{
- if(fullQuery!==null){fullQuery=null;revision=null;run(load);}
+ if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
  else render();
 });
 $("full-search").addEventListener("click",()=>run(async()=>{
