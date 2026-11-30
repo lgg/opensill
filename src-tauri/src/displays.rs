@@ -56,15 +56,27 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                 .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
                 .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true).build()?,
         };
+        let visible=settings.mode!=Mode::FollowFocus || in_focus;
         let active=panel.is_focused().unwrap_or(false);
         let hover=cursor.is_some_and(|(x,y)|in_rect(x,y,r));
         let compact=profile.autohide && !active && !hover;
-        let r=if compact {edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),6,profile.edge).unwrap_or(r)}else{r};
+        let mut r=if compact {edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),6,profile.edge).unwrap_or(r)}else{r};
+        #[cfg(windows)]
+        if let Ok(hwnd)=panel.hwnd(){
+            let handle=hwnd.0 as isize;
+            if visible&&profile.reserve_space&&!profile.autohide{
+                let full=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
+                let thickness=if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){r.height}else{r.width};
+                match crate::appbar::reserve(handle,full,profile.edge,thickness){
+                    Ok(rect)=>r=rect,
+                    Err(e)=>{crate::appbar::remove(handle);eprintln!("AppBar reservation failed; using overlay: {e}");}
+                }
+            }else{crate::appbar::remove(handle);}
+        }
         let position = PhysicalPosition::new(r.x,r.y);
         let size = PhysicalSize::new(r.width,r.height);
         if panel.outer_position().ok() != Some(position) { panel.set_position(position)?; }
         if panel.inner_size().ok() != Some(size) { panel.set_size(size)?; }
-        let visible=settings.mode!=Mode::FollowFocus || in_focus;
         if visible && (is_new || !panel.is_visible().unwrap_or(false)) {panel.show()?;}
         if !visible && panel.is_visible().unwrap_or(false) {panel.hide()?;}
     }
@@ -74,7 +86,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     }
     *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
     for (label, panel) in app.webview_windows() {
-        if label.starts_with("panel-") && !desired.contains(&label) { panel.destroy()?; }
+        if label.starts_with("panel-") && !desired.contains(&label) {
+            #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+            panel.destroy()?;
+        }
     }
     Ok(())
 }

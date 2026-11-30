@@ -16,11 +16,12 @@ pub enum Theme { #[default] Dark, Light }
 pub struct Profile {
     pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
     pub autohide:bool,
+    pub reserve_space:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
     pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -53,6 +54,7 @@ impl Settings {
         if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
+            if p.autohide&&p.reserve_space{return Err("Auto-hide and reserved desktop space are mutually exclusive".into());}
             if !(64..=320).contains(&p.thickness) {return Err("Panel thickness must be 64–320 logical pixels".into());}
         }
         crate::translation_url("test",&self.translation_language)?;

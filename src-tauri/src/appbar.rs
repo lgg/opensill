@@ -1,0 +1,98 @@
+//! Optional native shell reservation. All operations run on the window UI thread.
+//! The default overlay mode does not register any AppBar.
+use opensill_core::{Rect,settings::Edge};
+#[cfg(windows)]
+mod native{
+    use super::*;
+    use std::{cell::RefCell,collections::HashMap,sync::atomic::{AtomicU32,Ordering}};
+    use windows_sys::Win32::{Foundation::{HWND,RECT,WPARAM,LPARAM,LRESULT},UI::{Shell::*,WindowsAndMessaging::{RegisterWindowMessageW,WM_NCDESTROY,WM_DISPLAYCHANGE,WM_SETTINGCHANGE,WM_POWERBROADCAST}}};
+    const SUBCLASS_ID:usize=0x4f53;
+    static CALLBACK:AtomicU32=AtomicU32::new(0);
+    static RESTART:AtomicU32=AtomicU32::new(0);
+    #[derive(Clone,Copy)]
+    struct Entry{registered:bool,edge:Edge,full:Rect,thickness:u32,actual:Option<Rect>,dirty:bool}
+    thread_local!{static BARS:RefCell<HashMap<isize,Entry>>=RefCell::new(HashMap::new());}
+    fn message(name:&str)->u32{let w:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();unsafe{RegisterWindowMessageW(w.as_ptr())}}
+    fn data(hwnd:HWND)->APPBARDATA{
+        APPBARDATA{cbSize:std::mem::size_of::<APPBARDATA>() as u32,hWnd:hwnd,uCallbackMessage:CALLBACK.load(Ordering::Acquire),uEdge:0,rc:RECT{left:0,top:0,right:0,bottom:0},lParam:0}
+    }
+    unsafe extern "system" fn callback(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM,_id:usize,_refdata:usize)->LRESULT{
+        let custom=CALLBACK.load(Ordering::Acquire);
+        let restart=RESTART.load(Ordering::Acquire);
+        if msg==WM_NCDESTROY{
+            remove(hwnd as isize);
+        }else if (custom!=0&&msg==custom)||(restart!=0&&msg==restart)||matches!(msg,WM_DISPLAYCHANGE|WM_SETTINGCHANGE|WM_POWERBROADCAST){
+            // Never call the shell recursively from a notification. The next reconciliation handles it.
+            BARS.with(|bars|if let Ok(mut bars)=bars.try_borrow_mut(){if let Some(entry)=bars.get_mut(&(hwnd as isize)){entry.dirty=true;if msg==restart{entry.registered=false;}}});
+        }
+        unsafe{DefSubclassProc(hwnd,msg,w,l)}
+    }
+    pub fn remove(handle:isize){
+        let hwnd=handle as HWND;
+        let old=BARS.with(|bars|bars.try_borrow_mut().ok().and_then(|mut map|map.remove(&handle)));
+        if let Some(old)=old{
+            unsafe{
+                if old.registered{SHAppBarMessage(ABM_REMOVE,&mut data(hwnd));}
+                RemoveWindowSubclass(hwnd,Some(callback),SUBCLASS_ID);
+            }
+        }
+    }
+    pub fn reserve(handle:isize,full:Rect,edge:Edge,thickness:u32)->Result<Rect,String>{
+        let hwnd=handle as HWND;
+        if hwnd.is_null()||full.width==0||full.height==0||thickness==0{return Err("Invalid AppBar geometry".into());}
+        if CALLBACK.load(Ordering::Acquire)==0{CALLBACK.store(message("OpenSill.AppBar.Notify"),Ordering::Release);}
+        if RESTART.load(Ordering::Acquire)==0{RESTART.store(message("TaskbarCreated"),Ordering::Release);}
+        if CALLBACK.load(Ordering::Acquire)==0{return Err("Cannot register AppBar message".into());}
+        let previous=BARS.with(|bars|bars.borrow().get(&handle).copied());
+        if let Some(old)=previous{
+            if old.registered&&!old.dirty&&old.edge==edge&&old.full==full&&old.thickness==thickness{
+                if let Some(r)=old.actual{return Ok(r);}
+            }
+        }else if unsafe{SetWindowSubclass(hwnd,Some(callback),SUBCLASS_ID,0)}==0{return Err("Cannot attach AppBar callback".into());}
+        let mut entry=Entry{registered:previous.is_some_and(|p|p.registered),edge,full,thickness,actual:None,dirty:false};
+        BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
+        let mut abd=data(hwnd);
+        if !entry.registered{
+            if unsafe{SHAppBarMessage(ABM_NEW,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar registration".into());}
+            entry.registered=true;
+        }
+        // Do not derive the proposal from the work area: it already excludes our existing reservation.
+        abd.uEdge=match edge{Edge::Left=>ABE_LEFT,Edge::Top=>ABE_TOP,Edge::Right=>ABE_RIGHT,Edge::Bottom=>ABE_BOTTOM};
+        let right=i32::try_from(i64::from(full.x)+i64::from(full.width)).map_err(|_|"Display bounds overflow")?;
+        let bottom=i32::try_from(i64::from(full.y)+i64::from(full.height)).map_err(|_|"Display bounds overflow")?;
+        abd.rc=RECT{left:full.x,top:full.y,right,bottom};
+        unsafe{SHAppBarMessage(ABM_QUERYPOS,&mut abd);}
+        let n=i32::try_from(thickness).unwrap_or(i32::MAX);
+        match edge{
+            Edge::Left=>abd.rc.right=abd.rc.left.saturating_add(n).min(right),
+            Edge::Right=>abd.rc.left=abd.rc.right.saturating_sub(n).max(full.x),
+            Edge::Top=>abd.rc.bottom=abd.rc.top.saturating_add(n).min(bottom),
+            Edge::Bottom=>abd.rc.top=abd.rc.bottom.saturating_sub(n).max(full.y),
+        }
+        let rect=|r:RECT|->Option<Rect>{
+            let width=u32::try_from(i64::from(r.right)-i64::from(r.left)).ok()?;
+            let height=u32::try_from(i64::from(r.bottom)-i64::from(r.top)).ok()?;
+            (width>0&&height>0).then_some(Rect{x:r.left,y:r.top,width,height})
+        };
+        let Some(proposed)=rect(abd.rc)else{remove(handle);return Err("No AppBar space available".into());};
+        if !previous.is_some_and(|p|p.registered&&p.actual==Some(proposed)&&p.edge==edge){
+            unsafe{SHAppBarMessage(ABM_SETPOS,&mut abd);}
+        }
+        let Some(actual)=rect(abd.rc)else{remove(handle);return Err("Invalid shell AppBar position".into());};
+        entry.actual=Some(actual);
+        BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
+        Ok(actual)
+    }
+    pub fn remove_all(){
+        let handles=BARS.with(|bars|bars.borrow().keys().copied().collect::<Vec<_>>());
+        for hwnd in handles{remove(hwnd);}
+    }
+}
+#[cfg(windows)]
+pub use native::{reserve,remove,remove_all};
+#[cfg(not(windows))]
+pub fn reserve(_:isize,_:Rect,_:Edge,_:u32)->Result<Rect,String>{Err("Shell reservation is Windows-only".into())}
+#[cfg(not(windows))]
+pub fn remove(_:isize){}
+#[cfg(not(windows))]
+pub fn remove_all(){}

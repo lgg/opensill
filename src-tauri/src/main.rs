@@ -4,6 +4,7 @@ mod clipboard;
 mod clipboard_formats;
 mod clipboard_listener;
 mod displays;
+mod appbar;
 mod selection;
 mod history;
 mod audio;
@@ -393,7 +394,7 @@ fn countdown_stop(state:tauri::State<'_,timer::Countdown>){state.stop();}
 #[tauri::command]
 fn countdown_status(state:tauri::State<'_,timer::Countdown>)->timer::CountdownStatus{state.status()}
 #[tauri::command]
-fn quit(app: tauri::AppHandle) { app.exit(0); }
+fn quit(app: tauri::AppHandle) {let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
 
 fn main() {
     tauri::Builder::default()
