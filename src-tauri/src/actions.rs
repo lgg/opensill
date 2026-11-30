@@ -83,7 +83,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
             if let Some((target,pid))=exact_target{
-                if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
+                if crate::foreground::window_pid(target)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(target)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
                     return Err("Target application changed".into());
                 }
             }

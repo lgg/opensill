@@ -413,12 +413,12 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
- let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer;
+ let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
- if(cmd==="microphone"){if(holdMic)return new Promise(r=>resolveMic=r);return true;}
+ if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return true;}
  if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
- if(cmd==="speaker_volume")return {volume:40,muted:true};
+ if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true};}
  }}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
@@ -451,7 +451,16 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"failed poll retained media actions");
  fail=false;await api.poll();
  ensure(!nodes.get("capture").disabled&&!nodes.get("microphone").disabled,"recovered poll did not restore controls");
- return 14;
+ failMic=true;await nodes.get("microphone").click();
+ ensure(nodes.get("microphone").disabled&&nodes.get("microphone").textContent==="Mic unavailable","failed microphone operation left obsolete state");
+ failMic=false;await api.poll();
+ ensure(!nodes.get("microphone").disabled,"successful poll did not recover microphone");
+ failSpeaker=true;await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Toggle system mute"),"failed speaker operation left obsolete mute state");
+ ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"||b.textContent==="Unmute speaker"),"stale speaker action still available");
+ failSpeaker=false;await api.poll();
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"speaker recovery missing");
+ return 19;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true;
