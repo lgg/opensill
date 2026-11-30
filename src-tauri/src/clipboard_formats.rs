@@ -111,3 +111,61 @@ mod malformed_tests{
         let big=Bundle{parts:vec![Part{format:Format::Png,bytes:vec![1;MAX_PAYLOAD+1]}]};assert!(big.validate().is_err());
     }
 }
+
+#[derive(Serialize)]
+pub struct Detail{
+    pub text:String,pub files:Vec<String>,pub formats:Vec<String>,
+    pub thumbnail:Option<String>,pub image_error:Option<String>,
+}
+impl Bundle{
+    /// On-demand detail: never render raw HTML/RTF or decode while holding the native clipboard.
+    pub fn detail(&self)->Detail{
+        use base64::{engine::general_purpose::STANDARD,Engine};
+        let files=self.files().into_iter().map(|p|p.to_string_lossy().into_owned()).collect();
+        let formats=self.parts.iter().map(|p|format!("{:?}",p.format)).collect();
+        let mut thumbnail=None;let mut image_error=None;
+        for format in [Format::Png,Format::DibV5,Format::Dib]{
+            if let Some(part)=self.parts.iter().find(|p|p.format==format){
+                match decode_thumbnail(part){
+                    Ok(bytes)=>{thumbnail=Some(format!("data:image/png;base64,{}",STANDARD.encode(bytes)));image_error=None;break;}
+                    Err(e)=>image_error=Some(e),
+                }
+            }
+        }
+        Detail{text:self.plain_text().unwrap_or_default(),files,formats,thumbnail,image_error}
+    }
+}
+fn decode_thumbnail(part:&Part)->Result<Vec<u8>,String>{
+    use image::{ImageDecoder,DynamicImage,Limits,ImageReader,ImageFormat,codecs::bmp::BmpDecoder};
+    use std::io::Cursor;
+    if part.bytes.len()>MAX_PAYLOAD{return Err("Image preview exceeds input limit".into());}
+    let mut limits=Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(128*1024*1024);
+    let img=match part.format{
+        Format::Png=>{
+            let mut reader=ImageReader::with_format(Cursor::new(&part.bytes),ImageFormat::Png);
+            reader.limits(limits);reader.decode().map_err(|e|e.to_string())?
+        }
+        Format::Dib|Format::DibV5=>{
+            let mut decoder=BmpDecoder::new_without_file_header(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?;
+            decoder.set_limits(limits).map_err(|e|e.to_string())?;
+            if decoder.total_bytes()>128*1024*1024{return Err("Image preview exceeds decoded size limit".into());}
+            DynamicImage::from_decoder(decoder).map_err(|e|e.to_string())?
+        }
+        _=>return Err("Not an image format".into()),
+    };
+    let thumb=img.thumbnail(360,220);
+    opensill_core::images::encode(&thumb,"png",100)
+}
+#[cfg(test)]
+mod detail_tests{
+    use super::*;
+    #[test]fn png_detail(){
+        let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();
+        let bundle=Bundle{parts:vec![Part{format:Format::Png,bytes}]};
+        let detail=bundle.detail();assert!(detail.thumbnail.unwrap().starts_with("data:image/png;base64,"));
+    }
+    #[test]fn broken_image_is_nonfatal(){
+        let bundle=Bundle{parts:vec![Part{format:Format::Dib,bytes:vec![1,2,3]}]};
+        let detail=bundle.detail();assert!(detail.thumbnail.is_none());assert!(detail.image_error.is_some());
+    }
+}

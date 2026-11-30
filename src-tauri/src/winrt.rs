@@ -7,12 +7,12 @@ pub(crate) struct Com;
 #[cfg(windows)]
 impl Com{
     pub(crate) fn init()->Result<Self,String>{
-        use windows::Win32::System::Com::{CoInitializeEx,COINIT_MULTITHREADED};
-        unsafe{CoInitializeEx(None,COINIT_MULTITHREADED).ok().map_err(|e|e.to_string())?;}Ok(Self)
+        use windows::Win32::System::WinRT::{RoInitialize,RO_INIT_MULTITHREADED};
+        unsafe{RoInitialize(RO_INIT_MULTITHREADED).map_err(|e|e.to_string())?;}Ok(Self)
     }
 }
 #[cfg(windows)]
-impl Drop for Com{fn drop(&mut self){unsafe{windows::Win32::System::Com::CoUninitialize()}}}
+impl Drop for Com{fn drop(&mut self){unsafe{windows::Win32::System::WinRT::RoUninitialize()}}}
 #[cfg(windows)]
 pub fn media()->Result<MediaInfo,String>{
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
