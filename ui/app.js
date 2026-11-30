@@ -28,6 +28,7 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
   $("actions").replaceChildren();
+  button("Images / PDF",()=>invoke("show_files"));
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
   button("Windows history (Win+V)", () => invoke("system_history"));

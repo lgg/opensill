@@ -125,3 +125,5 @@ mod more_tests {
 }
 
 pub mod settings;
+
+pub mod images;

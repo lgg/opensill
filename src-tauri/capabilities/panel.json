@@ -5,7 +5,8 @@
     "panel-*",
     "utility-qr",
     "utility-history",
-    "utility-settings"
+    "utility-settings",
+    "utility-files"
   ],
   "permissions": [
     "core:default"

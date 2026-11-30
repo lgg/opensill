@@ -6,6 +6,7 @@ mod history;
 mod audio;
 mod timer;
 mod settings;
+mod files;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -270,9 +271,10 @@ fn main() {
         .manage(history::History::default())
         .manage(timer::CallTimer::default())
         .manage(settings::Preferences::default())
+        .manage(files::Files::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, quit])
         .setup(|app| {
             if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
             displays::reconcile(app.handle())?;

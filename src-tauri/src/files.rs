@@ -1,0 +1,68 @@
+use std::{io::Write,path::{Path,PathBuf},sync::Mutex};
+use opensill_core::images;
+use tauri::{AppHandle,Manager};
+use tauri_plugin_dialog::DialogExt;
+use serde::Serialize;
+#[derive(Default)]
+pub struct Files(Mutex<Vec<PathBuf>>);
+#[derive(Serialize)]
+pub struct FileInfo{pub name:String,pub path:String}
+fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
+fn local(path:&Path)->bool{path.is_absolute()&&!path.to_string_lossy().starts_with("\\\\")}
+#[tauri::command]
+pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(Vec::new());};
+        let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
+        if paths.len()>20||paths.iter().any(|p|!local(p)||!p.is_file()){return Err("Choose up to 20 local image files".into());}
+        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=paths.clone();Ok(info(&paths))
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()))}
+#[tauri::command]
+pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<Vec<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();
+        if paths.is_empty(){return Err("Choose images first".into());}
+        if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
+        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(Vec::new());};
+        let folder=folder.into_path().map_err(|e|e.to_string())?;
+        if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
+        let mut output=Vec::new();
+        if format=="pdf"{
+            let mut imgs=Vec::new();let mut pixels=0u64;
+            for p in &paths {let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
+            let bytes=images::pdf(&imgs,quality)?;
+            output.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
+        }else{
+            for p in &paths {
+                let img=images::resize(images::load(p)?,width,height)?;
+                let bytes=images::encode(&img,&format,quality)?;
+                let stem=p.file_stem().unwrap_or_default().to_string_lossy();
+                output.push(write_new(&folder,&format!("{stem}-opensill"),&format,&bytes)?);
+            }
+        }
+        Ok(output)
+    }).await.map_err(|e|e.to_string())?
+}
+fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>{
+    for i in 0..1000{
+        let filename=if i==0{format!("{stem}.{ext}")}else{format!("{stem}-{i}.{ext}")};
+        let path=folder.join(filename);
+        let mut tmp=tempfile::NamedTempFile::new_in(folder).map_err(|e|e.to_string())?;
+        tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
+        match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e.error.to_string())}
+    }
+    Err("No free output filename".into())
+}
+#[tauri::command]
+pub async fn show_files(app:AppHandle)->Result<(),String>{
+    if let Some(w)=app.get_webview_window("utility-files"){w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
+    tauri::WebviewWindowBuilder::new(&app,"utility-files",tauri::WebviewUrl::App("files.html".into())).title("OpenSill — Images").inner_size(560.,600.).build().map(|_|()).map_err(|e|e.to_string())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
+}
