@@ -156,3 +156,40 @@ mod ai_profile_tests{
         assert!(s.validate().is_ok());
     }
 }
+
+/// Physical containment uses half-open bounds and handles negative virtual-desktop coordinates.
+pub fn contains(rect:Rect,point:(i32,i32))->bool{
+    let (x,y)=(i64::from(point.0),i64::from(point.1));
+    let (left,top)=(i64::from(rect.x),i64::from(rect.y));
+    x>=left&&y>=top&&x<left+i64::from(rect.width)&&y<top+i64::from(rect.height)
+}
+/// Only the thin reveal strip triggers a collapsed panel. An expanded panel
+/// remains open while the pointer is over it, or while it owns keyboard focus.
+pub fn autohide_geometry(full:Rect,strip:Rect,was_expanded:bool,focused:bool,cursor:Option<(i32,i32)>)->(Rect,bool){
+    let hit=cursor.is_some_and(|p|contains(if was_expanded{full}else{strip},p));
+    let expanded=focused||hit;
+    (if expanded{full}else{strip},expanded)
+}
+#[cfg(test)]
+mod autohide_tests{
+    use super::*;
+    #[test]fn does_not_reveal_from_interior_when_collapsed(){
+        let work=Rect{x:-1600,y:-100,width:1600,height:1000};
+        for edge in [Edge::Bottom,Edge::Top,Edge::Left,Edge::Right]{
+            let full=edge_rect(work,1.5,92,edge).unwrap();
+            let strip=edge_rect(work,1.5,6,edge).unwrap();
+            let inside=match edge{
+                Edge::Bottom=>(full.x+1,full.y+1),
+                Edge::Top=>(full.x+1,full.y+strip.height as i32+1),
+                Edge::Left=>(full.x+strip.width as i32+1,full.y+1),
+                Edge::Right=>(full.x+1,full.y+1),
+            };
+            assert!(contains(full,inside));assert!(!contains(strip,inside));
+            assert_eq!(autohide_geometry(full,strip,false,false,Some(inside)),(strip,false));
+            assert_eq!(autohide_geometry(full,strip,true,false,Some(inside)),(full,true));
+            assert_eq!(autohide_geometry(full,strip,false,false,Some((strip.x,strip.y))),(full,true));
+            assert_eq!(autohide_geometry(full,strip,true,false,Some((100,100))),(strip,false));
+            assert_eq!(autohide_geometry(full,strip,false,true,None),(full,true));
+        }
+    }
+}

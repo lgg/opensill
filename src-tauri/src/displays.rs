@@ -7,9 +7,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Clone,Serialize)]
-pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool}
+pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>}
+pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -23,6 +23,34 @@ impl DisplayState {
         let id=hardware_identity(x,y).unwrap_or_else(||name.to_owned());
         ids.insert(key,(Instant::now(),id.clone()));id
     }
+    fn creation_status(&self,id:&str)->String{
+        if self.creating.lock().unwrap_or_else(|e|e.into_inner()).contains(id){return "creating".into();}
+        self.failed.lock().unwrap_or_else(|e|e.into_inner()).get(id).map(|(_,e)|format!("error: {e}")).unwrap_or_else(||"pending".into())
+    }
+    fn schedule(&self,app:&AppHandle,id:&str){
+        if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
+        if self.failed.lock().unwrap_or_else(|e|e.into_inner()).get(id).is_some_and(|(at,_)|at.elapsed()<Duration::from_secs(5)){return;}
+        if !self.creating.lock().unwrap_or_else(|e|e.into_inner()).insert(id.to_owned()){return;}
+        let handle=app.clone();let id=id.to_owned();
+        // Window creation must not block a Windows event callback or synchronous IPC.
+        tauri::async_runtime::spawn(async move{
+            let builder_app=handle.clone();let label=id.clone();
+            let result=tauri::async_runtime::spawn_blocking(move||{
+                if builder_app.get_webview_window(&label).is_some(){return Ok(());}
+                WebviewWindowBuilder::new(&builder_app,&label,WebviewUrl::App("index.html".into()))
+                    .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
+                    .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true)
+                    .build().map(|_|()).map_err(|e|e.to_string())
+            }).await.map_err(|e|e.to_string()).and_then(|v|v);
+            let state=handle.state::<DisplayState>();
+            state.creating.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
+            let mut failed=state.failed.lock().unwrap_or_else(|e|e.into_inner());
+            match result{Ok(())=>{failed.remove(&id);},Err(e)=>{eprintln!("Create panel {id}: {e}");failed.insert(id,(Instant::now(),e));}}
+            drop(failed);
+            let next=handle.clone();
+            let _=handle.run_on_main_thread(move||{let _=reconcile(&next);});
+        });
+    }
     fn focus(&self)->Option<(i32,i32)>{
         let mut last=self.last_focus.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(p)=foreground_center(){*last=Some(p);}
@@ -35,7 +63,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     if monitors.is_empty() { return Ok(()); }
     let settings=app.state::<Preferences>().get();
     let state=app.state::<DisplayState>();
-    let focus=state.focus().filter(|(x,y)|monitors.iter().any(|m|in_rect(*x,*y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height}))).or_else(cursor_point);
+    let on_display=|p:(i32,i32)|monitors.iter().any(|m|in_rect(p.0,p.1,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height}));
+    let focus=state.focus().filter(|p|on_display(*p)).or_else(||cursor_point().filter(|p|on_display(*p)))
+        .or_else(||app.primary_monitor().ok().flatten().map(|m|(m.position().x,m.position().y)))
+        .or_else(||monitors.first().map(|m|(m.position().x,m.position().y)));
     let mut inventory=Vec::new();
     let cursor=cursor_point();
     let mut desired = HashSet::new();
@@ -54,29 +85,32 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let area = monitor.work_area();
         let profile=settings.profile(&label);
         let in_focus=focus.map(|(x,y)|i64::from(x)>=i64::from(monitor.position().x)&&i64::from(y)>=i64::from(monitor.position().y)&&i64::from(x)<i64::from(monitor.position().x)+i64::from(monitor.size().width)&&i64::from(y)<i64::from(monitor.position().y)+i64::from(monitor.size().height)).unwrap_or(true);
-        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),width:monitor.size().width,height:monitor.size().height,scale:monitor.scale_factor(),focused:in_focus});
+        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),width:monitor.size().width,height:monitor.size().height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
         if !profile.enabled {continue;}
-        let Some(r) = edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),profile.thickness,profile.edge) else { continue; };
         desired.insert(label.clone());
-        let existing = app.get_webview_window(&label);
-        let is_new = existing.is_none();
-        let panel = match existing {
-            Some(w) => w,
-            None => WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-                .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
-                .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true).build()?,
+        let Some(info)=inventory.last_mut()else{continue;};
+        let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
+        let Some(full)=edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge)else{info.panel_status="invalid work area".into();continue;};
+        let Some(panel)=app.get_webview_window(&label)else{
+            state.schedule(app,&label);info.panel_status=state.creation_status(&label);continue;
         };
         let visible=settings.mode!=Mode::FollowFocus || in_focus;
         let active=panel.is_focused().unwrap_or(false);
-        let hover=cursor.is_some_and(|(x,y)|in_rect(x,y,r));
-        let compact=profile.autohide && !active && !hover;
-        let mut r=if compact {edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),6,profile.edge).unwrap_or(r)}else{r};
+        let mut r=full;
+        {
+            let mut expanded=state.expanded.lock().unwrap_or_else(|e|e.into_inner());
+            if profile.autohide&&visible{
+                let strip=edge_rect(work,monitor.scale_factor(),6,profile.edge).unwrap_or(full);
+                let (rect,open)=opensill_core::settings::autohide_geometry(full,strip,expanded.contains(&label),active,cursor);
+                r=rect;if open{expanded.insert(label.clone());}else{expanded.remove(&label);}
+            }else{expanded.remove(&label);}
+        }
         #[cfg(windows)]
         if let Ok(hwnd)=panel.hwnd(){
             let handle=hwnd.0 as isize;
             if visible&&profile.reserve_space&&!profile.autohide{
                 let full=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
-                let thickness=if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){r.height}else{r.width};
+                let thickness=edge_rect(full,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){rect.height}else{rect.width}).unwrap_or(1);
                 match crate::appbar::reserve(handle,full,profile.edge,thickness){
                     Ok(rect)=>r=rect,
                     Err(e)=>{crate::appbar::remove(handle);eprintln!("AppBar reservation failed; using overlay: {e}");}
@@ -85,10 +119,14 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         }
         let position = PhysicalPosition::new(r.x,r.y);
         let size = PhysicalSize::new(r.width,r.height);
-        if panel.outer_position().ok() != Some(position) { panel.set_position(position)?; }
-        if panel.inner_size().ok() != Some(size) { panel.set_size(size)?; }
-        if visible && (is_new || !panel.is_visible().unwrap_or(false)) {panel.show()?;}
-        if !visible && panel.is_visible().unwrap_or(false) {panel.hide()?;}
+        let applied=(||->tauri::Result<()>{
+            if panel.outer_position().ok()!=Some(position){panel.set_position(position)?;}
+            if panel.inner_size().ok()!=Some(size){panel.set_size(size)?;}
+            if visible&&!panel.is_visible().unwrap_or(false){panel.show()?;}
+            if !visible&&panel.is_visible().unwrap_or(false){panel.hide()?;}
+            Ok(())
+        })();
+        info.panel_status=match applied{Ok(())=>if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
     }
     // If every connected profile is disabled, retain an existing panel as recovery.
     if desired.is_empty()&&!app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){
@@ -97,11 +135,13 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             let _=panel.show();desired.insert(label);
         }
     }
+    state.expanded.lock().unwrap_or_else(|e|e.into_inner()).retain(|id|desired.contains(id));
+    state.failed.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,_|desired.contains(id));
     *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
     for (label, panel) in app.webview_windows() {
         if label.starts_with("panel-") && !desired.contains(&label) {
             #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
-            panel.destroy()?;
+            if let Err(e)=panel.destroy(){eprintln!("Remove panel {label}: {e}");}
         }
     }
     Ok(())

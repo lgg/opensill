@@ -511,7 +511,7 @@ fn main() {
             std::thread::spawn(move||{if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
             match tray::install(app.handle()){Ok(())=>app.state::<Lifecycle>().tray_ready.store(cfg!(windows),Ordering::Release),Err(e)=>eprintln!("Tray unavailable: {e}")};
             displays::reconcile(app.handle())?;
-            if !app.webview_windows().keys().any(|label|label.starts_with("panel-")){
+            if app.state::<displays::DisplayState>().list().is_empty(){
                 let handle=app.handle().clone();
                 tauri::async_runtime::spawn(async move{let _=show_settings(handle).await;});
             }
