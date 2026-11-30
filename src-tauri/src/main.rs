@@ -58,7 +58,7 @@ fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool
 #[tauri::command]
 async fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool)->Result<(),String> {
     let state=state.inner().clone();let history=history.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{state.set_enabled(enabled);if !enabled{history.cancel_pending();}}).await.map_err(|e|e.to_string())
+    tauri::async_runtime::spawn_blocking(move||history.capture_transition(||{state.set_enabled(enabled);Ok(())})).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -342,17 +342,19 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let old=current.shortcut;
         let new=value.shortcut.clone();
         if new!=old{register_shortcut(&clone,&new)?;}
-        let result=prefs.update_editor(&expected_token,|s|{
-            s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
-            s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
+        let result=clone.state::<history::History>().capture_transition(||{
+            let token=prefs.update_editor(&expected_token,|s|{
+                s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
+                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
+            })?;
+            clone.state::<clipboard::ClipboardState>().refresh();
+            clone.state::<selection::SelectionState>().invalidate();
+            Ok(token)
         });
         if result.is_err()&&new!=old{let _=clone.global_shortcut().unregister(new.as_str());}
         if result.is_ok()&&new!=old{let _=clone.global_shortcut().unregister(old.as_str());}
         result
     }).await.map_err(|e|e.to_string())??;
-    app.state::<history::History>().cancel_pending();
-    app.state::<clipboard::ClipboardState>().refresh();
-    app.state::<selection::SelectionState>().invalidate();
     let handle=app.clone();
     app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())?;
     Ok(token)

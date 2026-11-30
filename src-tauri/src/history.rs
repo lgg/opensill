@@ -114,9 +114,14 @@ impl History{
         if expire(db,policy)?>0{self.changed();}
         op(db)
     }
-    pub fn cancel_pending(&self){
-        let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
+    /// Serialize a capture-policy transition with history commit. A transaction
+    /// already committed precedes the transition; obsolete queued writes cannot
+    /// commit after it. The callback must not acquire the history DB lock.
+    pub fn capture_transition<T>(&self,change:impl FnOnce()->Result<T,String>)->Result<T,String>{
+        let _gate=self.commit_gate.lock().map_err(|_|"History unavailable")?;
+        let value=change()?;
         self.generation.fetch_add(1,Ordering::AcqRel);
+        Ok(value)
     }
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
@@ -260,5 +265,21 @@ mod connection_tests{
         let h=History::default();let _store=h.inner.lock().unwrap();
         h.set_enabled(true).unwrap();assert!(h.enabled());
         h.set_enabled(false).unwrap();assert!(!h.enabled());
+    }
+}
+
+#[cfg(test)]
+mod transition_tests{
+    use super::*;
+    #[test]fn capture_transition_invalidates_queued_records_only_after_success(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();let g=h.generation();
+        assert!(h.capture_transition(||Err::<(),_>("save failed".into())).is_err());
+        assert_eq!(h.generation(),g);
+        h.capture_transition(||Ok(())).unwrap();
+        assert_ne!(h.generation(),g);
+        h.record_generation(&Bundle::text("obsolete"),g).unwrap();
+        h.record_bundle(&Bundle::text("new")).unwrap();
+        assert_eq!(h.entries().unwrap().iter().map(|e|e.preview.as_str()).collect::<Vec<_>>(),vec!["new"]);
     }
 }

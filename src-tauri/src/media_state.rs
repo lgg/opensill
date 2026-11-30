@@ -31,7 +31,11 @@ impl MediaState{
     pub fn control(&self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
         let mut worker=self.media_worker.try_lock().map_err(|_|"Media service is busy; retry")?;
         let result=worker.control(action,expected_app)?;
-        if result==Some(true){self.value.lock().unwrap_or_else(|e|e.into_inner()).media=worker.media().ok();}
+        if result==Some(true){
+            // Never hold the shared snapshot lock across a native IPC request.
+            let media=worker.media().ok();
+            self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
+        }
         Ok(result)
     }
     pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{

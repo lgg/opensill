@@ -89,9 +89,9 @@ impl ClipboardState {
         use tauri::Manager;
         let state = self.clone();
         let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<(Bundle,u64,u64)>(4);
-        let writer=history.clone();let writer_app=app.clone();
+        let writer=history.clone();let writer_app=app.clone();let writer_capture=self.clone();
         std::thread::spawn(move||while let Ok((bundle,generation,policy))=record_rx.recv(){
-            if let Err(e)=writer.record_generation_if(&bundle,generation,||writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==policy){eprintln!("History write failed: {e}");}
+            if let Err(e)=writer.record_generation_if(&bundle,generation,||writer_capture.enabled()&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==policy){eprintln!("History write failed: {e}");}
         });
         let events=crate::clipboard_listener::start();
         std::thread::spawn(move || {
