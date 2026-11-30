@@ -38,3 +38,19 @@ Scope: Windows 10 22H2 x64 MVP, issue #1. Baseline `f92e294d96961bf99ccfdc715cd4
 5. Exercise provider switching, real/mock AI endpoints, external plugin timeout/cleanup, media/microphone and utility windows; measure resource usage.
 
 Source review cannot establish runtime compatibility, eliminate all races or prove all possible defects absent. The path policy is not a filesystem sandbox or atomic authorization against symlink/reparse-point changes; canonicalization can itself touch a redirected target. UI context validation is a pre-dispatch guard rather than an atomic OS transaction. Trusted external programs are not sandboxed. Failed initial settings load deliberately prevents writes until the user fixes the file and restarts. Windows native history and UIA availability remain OS/provider-dependent. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for other roadmap limitations.
+
+## Extended defect register (same source-only pass)
+
+| Area | Finding | Correction |
+|---|---|---|
+| Custom actions | Stale rule editor or rendered button could use a changed action | Scoped optimistic token, versioned action keys and exact argument confirmation |
+| Desktop | Late volume/timer responses could overwrite a later user action | Serialized mutations and generation checks; hidden-window polling disabled |
+| Widgets | Optional metrics/countdown were absent from profile ordering | Extend persisted order with backwards-compatible migration |
+| Calendar | Date selection alone did not provide month navigation | Interactive month grid, Today, direct entry, keyboard navigation and leap-year tests |
+| Clipboard history | Open/migrate/prune on every query; opt-out waited for DB reads | Lazy connection reuse, indexed expiry, independent commit gate, serialized policy save |
+| Explorer | Larger selections silently truncated; empty error state could copy an empty string | Explicit omitted count and processing limits, single selection snapshot, safe empty-state controls |
+| File paths | Device aliases and ambiguous output filenames were accepted | Shared conservative Windows filename policy and non-clobbering destination validation |
+| Display recovery | Disabled profiles or failed creation could leave no access when the tray fails | Settings recovery, disabled context suppression, explicit overlay fallback status |
+| OCR | One failed image discarded every successful result | Partial results, empty count, per-file failures, total output/time budget |
+
+Latest implementation head: `c70554d`. All 10 UI pages parsed and matched to 95 Rust handlers (109 literal command references, 328 DOM references). 83 mock checks passed. Rust/native tests remain unexecuted; no CI or runner used. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for precise limitations and acceptance steps.
