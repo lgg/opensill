@@ -15,10 +15,11 @@ pub enum Theme { #[default] Dark, Light }
 #[serde(default)]
 pub struct Profile {
     pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
+    pub autohide:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,show_media:true,show_clipboard:true,show_context:true } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,show_media:true,show_clipboard:true,show_context:true } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -30,9 +31,11 @@ pub struct Settings {
     pub terminal_directory: String,
     pub actions: Vec<crate::actions::Rule>,
     pub plugins: Vec<crate::actions::Manifest>,
+    pub ai:crate::ai::AiConfig,
+    pub shortcut:String,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new() } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into() } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -40,6 +43,9 @@ impl Settings {
             _ => self.profiles.get(id).unwrap_or(&self.default_profile) }
     }
     pub fn validate(&self)->Result<(),String> {
+        if self.shortcut.trim().is_empty()||self.shortcut.len()>80{return Err("Invalid shortcut".into());}
+        if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
+        if self.ai.model.len()>256{return Err("AI model name too long".into());}
         if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {

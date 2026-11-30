@@ -69,3 +69,11 @@ pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String
         ai::response(config.provider,&value)
     }).await.map_err(|e|e.to_string())?
 }
+
+#[tauri::command]
+pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>)->AiConfig{state.get().ai}
+#[tauri::command]
+pub async fn save_ai_config(app:AppHandle,config:AiConfig)->Result<(),String>{
+    ai::endpoint(&config)?;
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.ai=config)).await.map_err(|e|e.to_string())?
+}

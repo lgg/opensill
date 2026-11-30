@@ -6,7 +6,7 @@ use url::Url;
 #[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Default)]
 #[serde(rename_all="snake_case")]
 pub enum Provider { #[default] Ollama, LlamaCpp, LmStudio, LocalAi, OpenAi, Gemini, Anthropic, OpenRouter, DeepSeek, Groq, Mistral, Compatible }
-#[derive(Debug,Clone,Serialize,Deserialize)]
+#[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(default)]
 pub struct AiConfig {pub provider:Provider,pub endpoint:String,pub model:String}
 impl Default for AiConfig{

@@ -10,6 +10,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     if monitors.is_empty() { return Ok(()); }
     let settings=app.state::<Preferences>().get();
     let focus=foreground_center();
+    let cursor=cursor_point();
     let mut desired = HashSet::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut monitors = monitors;
@@ -37,6 +38,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                 .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
                 .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true).build()?,
         };
+        let active=panel.is_focused().unwrap_or(false);
+        let hover=cursor.is_some_and(|(x,y)|in_rect(x,y,r));
+        let compact=profile.autohide && !active && !hover;
+        let r=if compact {edge_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),6,profile.edge).unwrap_or(r)}else{r};
         let position = PhysicalPosition::new(r.x,r.y);
         let size = PhysicalSize::new(r.width,r.height);
         if panel.outer_position().ok() != Some(position) { panel.set_position(position)?; }
@@ -55,7 +60,7 @@ pub fn start(app: AppHandle) {
     // Fallback periodic reconciliation; at most one pending UI callback.
     let pending = Arc::new(AtomicBool::new(false));
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(250));
         if pending.swap(true, Ordering::AcqRel) { continue; }
         let handle = app.clone();
         let guard = pending.clone();
@@ -84,7 +89,7 @@ fn foreground_center()->Option<(i32,i32)>{None}
 
 #[cfg(windows)]
 fn hardware_identity(x:i32,y:i32)->Option<String>{
-    use windows_sys::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL,GetMonitorInfoW,MONITORINFOEXW,MONITORINFO,EnumDisplayDevicesW,DISPLAY_DEVICEW,EDD_GET_DEVICE_INTERFACE_NAME}};
+    use windows_sys::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL,GetMonitorInfoW,MONITORINFOEXW,MONITORINFO,EnumDisplayDevicesW,DISPLAY_DEVICEW},UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME};
     unsafe{
         let monitor=MonitorFromPoint(POINT{x,y},MONITOR_DEFAULTTONULL);if monitor.is_null(){return None;}
         let mut info:MONITORINFOEXW=std::mem::zeroed();
@@ -98,3 +103,27 @@ fn hardware_identity(x:i32,y:i32)->Option<String>{
 }
 #[cfg(not(windows))]
 fn hardware_identity(_:i32,_:i32)->Option<String>{None}
+
+fn in_rect(x:i32,y:i32,r:Rect)->bool{
+    i64::from(x)>=i64::from(r.x)&&i64::from(y)>=i64::from(r.y)&&i64::from(x)<i64::from(r.x)+i64::from(r.width)&&i64::from(y)<i64::from(r.y)+i64::from(r.height)
+}
+#[cfg(windows)]
+fn cursor_point()->Option<(i32,i32)>{
+    use windows_sys::Win32::{Foundation::POINT,UI::WindowsAndMessaging::GetCursorPos};
+    let mut p=POINT{x:0,y:0};if unsafe{GetCursorPos(&mut p)}==0{None}else{Some((p.x,p.y))}
+}
+#[cfg(not(windows))]
+fn cursor_point()->Option<(i32,i32)>{None}
+pub fn keyboard_focus(app:&AppHandle){
+    let point=cursor_point();
+    let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&w.is_visible().unwrap_or(false)).collect();
+    panels.sort_by_key(|(label,w)|{
+        let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
+        (!contains,label.clone())
+    });
+    if let Some((_,panel))=panels.into_iter().next(){
+        let _=panel.set_focusable(true);let _=panel.set_focus();let _=reconcile(app);
+    }else{
+        let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings(handle).await;});
+    }
+}

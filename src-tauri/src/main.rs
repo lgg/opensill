@@ -18,6 +18,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
 use tauri::Manager;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt,ShortcutState};
 
 #[tauri::command]
 fn read_context(state: tauri::State<'_, clipboard::ClipboardState>, selected: tauri::State<'_, selection::SelectionState>, prefer_selection: bool) -> clipboard::Snapshot {
@@ -249,8 +250,21 @@ fn media_key(action: String) -> Result<(), String> {
 fn get_settings(state:tauri::State<'_,settings::Preferences>)->opensill_core::settings::Settings{state.get()}
 #[tauri::command]
 async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Settings)->Result<(),String>{
+    value.validate()?;
     let clone=app.clone();
-    tauri::async_runtime::spawn_blocking(move ||clone.state::<settings::Preferences>().save(value)).await.map_err(|e|e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move ||{
+        let prefs=clone.state::<settings::Preferences>();
+        let old=prefs.get().shortcut;
+        let new=value.shortcut.clone();
+        if new!=old{register_shortcut(&clone,&new)?;}
+        let result=prefs.update(|s|{
+            s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
+            s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortcut=new.clone();
+        });
+        if result.is_err()&&new!=old{let _=clone.global_shortcut().unregister(new.as_str());}
+        if result.is_ok()&&new!=old{let _=clone.global_shortcut().unregister(old.as_str());}
+        result
+    }).await.map_err(|e|e.to_string())??;
     let handle=app.clone();
     app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())
 }
@@ -278,7 +292,7 @@ async fn show_actions(app:tauri::AppHandle)->Result<(),String>{
 #[tauri::command]
 async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let prefs=app.state::<settings::Preferences>();let mut s=prefs.get();s.actions=actions;s.plugins=plugins;prefs.save(s)
+        let prefs=app.state::<settings::Preferences>();prefs.update(|s|{s.actions=actions;s.plugins=plugins;})
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -294,12 +308,21 @@ async fn show_desktop(app:tauri::AppHandle)->Result<(),String>{
     if let Some(w)=app.get_webview_window("utility-desktop"){return w.set_focus().map_err(|e|e.to_string());}
     tauri::WebviewWindowBuilder::new(&app,"utility-desktop",tauri::WebviewUrl::App("desktop.html".into())).title("OpenSill — Desktop").inner_size(450.,560.).build().map(|_|()).map_err(|e|e.to_string())
 }
+fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
+    app.global_shortcut().on_shortcut(key,|handle,_,event|{
+        if event.state==ShortcutState::Pressed{
+            let app=handle.clone();let target=app.clone();
+            let _=app.run_on_main_thread(move||displays::keyboard_focus(&target));
+        }
+    }).map_err(|e|e.to_string())
+}
 #[tauri::command]
 fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(clipboard::ClipboardState::default())
         .manage(selection::SelectionState::default())
         .manage(history::History::default())
@@ -310,9 +333,15 @@ fn main() {
         .manage(desktop::Desktop::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, quit])
+        .on_window_event(|window,event|{
+            if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
+        })
         .setup(|app| {
             if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
+            let shortcut=app.state::<settings::Preferences>().get().shortcut;
+            let handle=app.handle().clone();
+            std::thread::spawn(move||{if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
             displays::reconcile(app.handle())?;
             displays::start(app.handle().clone());
             let history = app.state::<history::History>();

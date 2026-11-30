@@ -119,6 +119,8 @@ $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
 $("actions").addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
+window.addEventListener("focus",()=>{pointerUntil=Date.now()+30000;});
+window.addEventListener("blur",()=>{pointerUntil=0;});
 function showMic(muted){$("microphone").textContent=muted?"Mic muted":"Mic on";$("microphone").setAttribute("aria-pressed",String(muted));}
 async function pollMic(){if(micPolling||micBusy)return;micPolling=true;try{const v=await invoke("microphone",{toggle:false});if(!micBusy)showMic(v);}catch(_){if(!micBusy)$("microphone").textContent="Mic unavailable";}finally{micPolling=false;}}
 $("microphone").addEventListener("click",async()=>{if(micBusy||micPolling)return;micBusy=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;}});

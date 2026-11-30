@@ -17,9 +17,17 @@ impl Preferences {
         Ok(())
     }
     pub fn get(&self)->Settings{self.0.lock().unwrap_or_else(|e|e.into_inner()).1.clone()}
+    pub fn update(&self,edit:impl FnOnce(&mut Settings))->Result<(),String>{
+        let mut state=self.0.lock().map_err(|_|"Settings unavailable")?;
+        let mut value=state.1.clone();edit(&mut value);value.validate()?;
+        Self::write(&mut state,value)
+    }
     pub fn save(&self,value:Settings)->Result<(),String>{
         value.validate()?;
         let mut state=self.0.lock().map_err(|_|"Settings unavailable")?;
+        Self::write(&mut state,value)
+    }
+    fn write(state:&mut (Option<PathBuf>,Settings),value:Settings)->Result<(),String>{
         let path=state.0.as_ref().ok_or("No settings directory")?;
         let dir=path.parent().ok_or("No settings parent")?;
         let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
