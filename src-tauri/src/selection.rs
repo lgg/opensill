@@ -50,13 +50,21 @@ impl SelectionState{
         let state=self.clone();
         std::thread::spawn(move||{
             let mut reader=Reader::default();
-            let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();let mut last_policy=None;
+            let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();let mut last_policy=None;let mut last_target=None;
             loop{
                 if !state.enabled(){reader.reset();failed=None;std::thread::sleep(Duration::from_millis(450));continue;}
                 let epoch=state.generation();
                 let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
                 if epoch!=last_epoch||last_policy!=Some(policy){failed=None;last_epoch=epoch;last_policy=Some(policy);}
-                let Some(id)=target(crate::foreground::target())else{state.set_status("no external target");std::thread::sleep(Duration::from_millis(450));continue;};
+                let Some(id)=target(crate::foreground::target())else{
+                    // Frozen keyboard-panel context is held separately. Do not retain
+                    // a live selection across an observed loss of foreground.
+                    *state.value.lock().unwrap_or_else(|e|e.into_inner())=None;
+                    last_target=None;failed=None;state.set_status("no external target");std::thread::sleep(Duration::from_millis(450));continue;};
+                if last_target!=Some(id){
+                    *state.value.lock().unwrap_or_else(|e|e.into_inner())=None;
+                    last_target=Some(id);failed=None;
+                }
                 if failed.is_some_and(|(t,at)|t==id&&at.elapsed()<Duration::from_secs(8)){
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }

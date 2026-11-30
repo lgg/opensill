@@ -36,7 +36,7 @@ impl Preferences{
         // Leave persistence disabled until the existing file has been read and validated.
         // A corrupt or incompatible settings file must not be overwritten by defaults.
         *self.path.lock().map_err(|_|"Settings unavailable")?=None;
-        if path.exists(){
+        if path.try_exists().map_err(|e|e.to_string())?{
             use std::io::Read;
             let mut bytes=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             if bytes.len()>256*1024{return Err("Settings file too large".into());}

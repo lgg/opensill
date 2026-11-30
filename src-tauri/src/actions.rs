@@ -44,7 +44,7 @@ pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executab
     matching_actions_at(app,&settings,revision,text,files,executable)
 }
 pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,files:&[String],executable:&str)->Vec<Available>{
-    if text.len()>256*1024{return Vec::new();}
+    if text.len()>256*1024||executable.len()>260||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Vec::new();}
     let c=Context{text,kind:classify(text),executable};
     let catalog=app.state::<ActionCatalog>();
     let mut cache=catalog.0.lock().unwrap_or_else(|e|e.into_inner());

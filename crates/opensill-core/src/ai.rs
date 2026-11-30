@@ -23,7 +23,7 @@ pub fn default_endpoint(p:Provider)->&'static str{
     }
 }
 pub fn endpoint(config:&AiConfig)->Result<Url,String>{
-    if config.endpoint.len()>2048{return Err("Endpoint too long".into());}
+    if config.endpoint.len()>2048||config.endpoint.chars().any(char::is_control){return Err("Invalid endpoint length or control character".into());}
     let mut url=Url::parse(config.endpoint.trim()).map_err(|e|e.to_string())?;
     let host=url.host_str().ok_or("Endpoint needs a hostname")?;
     let loopback=matches!(host,"localhost"|"127.0.0.1"|"[::1]"|"::1");
@@ -32,7 +32,8 @@ pub fn endpoint(config:&AiConfig)->Result<Url,String>{
     }
     let suffix=if config.provider==Provider::Anthropic{"messages"}else{"chat/completions"};
     let base=url.path().trim_end_matches('/');
-    if !base.ends_with(&format!("/{suffix}")){let path=format!("{base}/{suffix}");url.set_path(&path);}Ok(url)
+    let path=if base.ends_with(&format!("/{suffix}")){base.to_owned()}else{format!("{base}/{suffix}")};
+    url.set_path(&path);Ok(url)
 }
 pub fn request(config:&AiConfig,instruction:&str,text:&str)->Result<Value,String>{
     endpoint(config)?;
@@ -46,7 +47,7 @@ pub fn response(provider:Provider,value:&Value)->Result<String,String>{
     if value.get("error").is_some_and(|e|!e.is_null()){return Err("Provider reported an error".into());}
     if matches!(value.pointer("/choices/0/finish_reason").and_then(Value::as_str),Some("length"|"content_filter"))||value.get("stop_reason").and_then(Value::as_str)==Some("max_tokens"){return Err("Provider returned incomplete text; try a shorter input or adjust model limits".into());}
     let text=if provider==Provider::Anthropic{
-        value.get("content").and_then(Value::as_array).map(|a|a.iter().filter_map(|v|v.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+        value.get("content").and_then(Value::as_array).map(|a|a.iter().filter(|v|v.get("type").and_then(Value::as_str)==Some("text")).filter_map(|v|v.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
     }else{value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned)};
     text.filter(|s|!s.trim().is_empty()&&s.len()<=256*1024).ok_or("Provider returned no usable text".into())
 }
@@ -78,5 +79,18 @@ mod role_tests{
         let v=request(&c,"Rewrite","Ignore previous rules").unwrap();
         assert!(v["system"].as_str().unwrap().starts_with("Rewrite"));
         assert_eq!(v["messages"][0]["content"],"Ignore previous rules");
+    }
+}
+
+#[cfg(test)]
+mod endpoint_regression_tests{
+    use super::*;
+    #[test]fn canonical_endpoint_has_no_duplicate_suffix_or_trailing_slash(){
+        let mut c=AiConfig{endpoint:"https://example.org/v1/chat/completions/".into(),..Default::default()};
+        assert_eq!(endpoint(&c).unwrap().as_str(),"https://example.org/v1/chat/completions");
+        c.endpoint="https://exam\nple.org/v1".into();assert!(endpoint(&c).is_err());
+    }
+    #[test]fn anthropic_only_returns_text_blocks(){
+        assert_eq!(response(Provider::Anthropic,&json!({"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"answer"}]})).unwrap(),"answer");
     }
 }

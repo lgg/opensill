@@ -59,28 +59,30 @@ impl Rule{
 }
 impl Manifest{
     pub fn validate(&self)->Result<(),String>{
-        if self.schema!=1||!valid_id(&self.id)||self.name.is_empty()||self.name.len()>100||self.version.is_empty()||self.version.len()>40||self.actions.len()>40{return Err("Unsupported manifest".into());}
+        if self.schema!=1||!valid_id(&self.id)||self.name.trim().is_empty()||self.name.len()>100||self.name.chars().any(char::is_control)||self.version.trim().is_empty()||self.version.len()>40||self.version.chars().any(char::is_control)||self.actions.len()>40{return Err("Unsupported manifest".into());}
         let mut ids=std::collections::HashSet::new();for r in &self.actions{r.validate()?;if !ids.insert(&r.id){return Err("Duplicate action ID".into());}}Ok(())
     }
 }
-fn validate_url_template(template:&str)->Result<(),String>{
+fn validate_url_template(template:&str)->Result<url::Origin,String>{
     if template.len()>4096||template.chars().any(char::is_control){return Err("Invalid URL template".into());}
     let (_,rest)=template.split_once("://").ok_or("URL template needs an explicit HTTP(S) scheme")?;
     let authority=rest.split(['/','?','#']).next().unwrap_or("");
-    if authority.contains(['{','}','\\']){return Err("URL template must have a fixed host and port".into());}
-    crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;
-    Ok(())
+    if authority.is_empty()||authority.contains(['{','}','\\']){return Err("URL template must have a fixed host and port".into());}
+    let probe=crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;
+    Ok(url::Url::parse(&probe).map_err(|e|e.to_string())?.origin())
 }
 pub fn render_url(template:&str,text:&str)->Result<String,String>{
     if text.len()>8000{return Err("Text too long for URL".into());}
     render_url_files(template,text,&[])
 }
 pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,String>{
-    validate_url_template(template)?;
+    let origin=validate_url_template(template)?;
     let encode=|s:&str|percent_encoding::utf8_percent_encode(s,percent_encoding::NON_ALPHANUMERIC).to_string();
     if text.len()>8000||text.contains('\0')||files.len()>100||files.iter().any(|s|s.contains('\0'))||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
     let encoded=encode(text);let files:Vec<_>=files.iter().map(|s|encode(s)).collect();
-    crate::safe_http_url(&expand(template,&encoded,&files,32768)?.replace('\n',"%0A"))
+    let rendered=crate::safe_http_url(&expand(template,&encoded,&files,32768)?.replace('\n',"%0A"))?;
+    if url::Url::parse(&rendered).map_err(|e|e.to_string())?.origin()!=origin{return Err("Rendered URL changed its destination".into());}
+    Ok(rendered)
 }
 pub fn substitute(template:&str,text:&str)->Result<String,String>{
     if text.len()>64*1024{return Err("Selection too long".into());}
@@ -177,5 +179,17 @@ mod url_audit_tests{
         assert!(render_url("https://example.org\\{selection}","test").is_err());
         assert_eq!(render_url("https://example.org/{selection}","a b").unwrap(),"https://example.org/a%20b");
         assert!(render_url("https://example.org/?q={selection}","a\0b").is_err());
+    }
+}
+
+#[cfg(test)]
+mod authority_tests{
+    use super::*;
+    #[test]fn no_dynamic_authority_even_with_whatwg_slash_normalization(){
+        for template in ["https:///{selection}","https:///{file}","https://{selection}/","https://example.org\\@{selection}"]{
+            assert!(validate_url_template(template).is_err(),"{template}");
+        }
+        let rendered=render_url("https://example.org/search?q={selection}","//evil.test/@").unwrap();
+        assert_eq!(url::Url::parse(&rendered).unwrap().host_str(),Some("example.org"));
     }
 }
