@@ -10,13 +10,15 @@ pub struct Snapshot {
     pub kind: ContextKind,
     pub status: &'static str,
     pub source: &'static str,
+    pub files: Vec<String>,
+    pub image_available: bool,
 }
 impl Snapshot {
     fn empty(status: &'static str) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard" }
+        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard", files:Vec::new(),image_available:false }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: "ready", source: "clipboard" }
+        Self { kind: classify(&text), text, status: "ready", source: "clipboard", files:Vec::new(),image_available:false }
     }
 }
 #[derive(Clone)]
@@ -83,6 +85,7 @@ impl ClipboardState {
                                         if let Err(e) = history.record_bundle(&bundle) { eprintln!("History record failed: {e}"); }
                                     }
                                     record_change = false;
+                                    retry=0;
                                     state.publish(value);
                                 } else { state.refresh(); }
                             }
@@ -94,7 +97,7 @@ impl ClipboardState {
                     }
                 } else { was_enabled = false; }
                 // Notifications wake capture immediately; timeout handles retry and lost events.
-                let wait=Duration::from_millis(if retry>0{100}else{350});
+                let wait=Duration::from_millis(if retry>0&&retry<3{100}else{350});
                 if matches!(events.recv_timeout(wait),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)){std::thread::sleep(wait);}
             }
         });
@@ -102,7 +105,7 @@ impl ClipboardState {
 }
 
 #[cfg(windows)]
-fn sequence() -> Option<u32> {
+pub(crate) fn sequence() -> Option<u32> {
     let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
     (n != 0).then_some(n)
 }
@@ -125,6 +128,7 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
     let kinds=if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
     let mut bundle=Bundle::default();
+    let image_available;
     {
         if unsafe{OpenClipboard(std::ptr::null_mut())}==0{return Err(());}
         let _lock=Lock;
@@ -132,6 +136,7 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
         for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
             let data=read(*id,64)?.unwrap_or_default();if data.len()<4||data[..4]==[0,0,0,0]{return Ok((Snapshot::empty("private clipboard"),bundle));}
         }}
+        image_available=[Format::Dib,Format::DibV5,Format::Png].iter().any(|f|{let id=crate::clipboard_formats::format_id(f);id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0});
         let mut remaining=MAX_PAYLOAD;
         for (format,id) in formats{
             // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
@@ -146,13 +151,14 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
             }
         }
     } // no database, decoding or UI while holding clipboard
-    if bundle.parts.is_empty(){return Ok((Snapshot::empty("no supported clipboard format"),bundle));}
+    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((s,bundle));}
     if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
     let files=bundle.files();
-    let snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard"}}
+    let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard",files:Vec::new(),image_available:false}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
         else{Snapshot::empty("image or rich text copied")};
+    snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
     Ok((snapshot,bundle))
 }
 #[cfg(not(windows))]
@@ -172,4 +178,8 @@ mod tests {
         assert_eq!(Snapshot::text("https://example.org".into()).kind, ContextKind::Url);
         assert_eq!(Snapshot::text("text".into()).source, "clipboard");
     }
+}
+
+pub(crate) fn image_allowed_now()->bool{
+    read_bundle(false).is_ok_and(|(s,_)|s.image_available)
 }

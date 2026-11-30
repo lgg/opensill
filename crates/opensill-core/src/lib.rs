@@ -46,6 +46,9 @@ pub fn transform(text: &str, action: &str) -> Result<String, String> {
             .and_then(|v| serde_json::to_string_pretty(&v)).map_err(|e| e.to_string()),
         "base64_encode" => Ok(STANDARD.encode(text)),
         "base64_decode" => String::from_utf8(STANDARD.decode(text.trim()).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
+        "url_encode" => Ok(percent_encoding::utf8_percent_encode(text,percent_encoding::NON_ALPHANUMERIC).to_string()),
+        "url_decode" => percent_encoding::percent_decode_str(text).decode_utf8().map(|v|v.into_owned()).map_err(|e|e.to_string()),
+        "sha256" => {use sha2::{Sha256,Digest};Ok(format!("{:x}",Sha256::digest(text.as_bytes())))},
         _ => Err("Unknown transformation".into())
     }
 }
@@ -85,6 +88,8 @@ mod tests {
         assert_eq!(transform(&b, "base64_decode").unwrap(), "Привет");
         assert!(transform("{bad}", "json").is_err());
         assert!(transform("?", "base64_decode").is_err());
+        assert_eq!(transform(&transform("Привет +?", "url_encode").unwrap(),"url_decode").unwrap(),"Привет +?");
+        assert_eq!(transform("abc","sha256").unwrap(),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
     #[test] fn mixed_dpi_and_negative_coordinates() {
         assert_eq!(panel_rect(Rect{x:-1920,y:-100,width:1920,height:1040},1.5,64), Some(Rect{x:-1920,y:844,width:1920,height:96}));

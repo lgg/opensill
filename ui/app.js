@@ -52,6 +52,12 @@ function render() {
   group="actions";
   if (!profile.show_context) return;
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
+  if(snapshot.files?.length){
+    const paths=snapshot.files;
+    button("Copy file paths",()=>invoke("copy_text",{text:paths.join("\n")}));
+    if(paths.every(p=>/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(p)))button("Process copied images",()=>invoke("context_images",{paths}));
+  }
+  if(snapshot.image_available)button("Save clipboard image",async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";});
   if (snapshot.kind === "empty") return;
   const text = snapshot.text;
   button("AI actions…",()=>invoke("show_ai",{text}));
@@ -72,10 +78,13 @@ function render() {
       }
     } catch (_) {}
   }
-  if (snapshot.kind === "path") button("Open folder", () => invoke("open_folder", {text}));
+  if (snapshot.kind === "path"){button("Open folder", () => invoke("open_folder", {text}));if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(text.trim()))button("Process image",()=>invoke("context_images",{paths:[text.trim()]}));}
   if (snapshot.kind === "json") button("Format JSON", () => change("json",text));
   button("Base64 encode", () => change("base64_encode",text));
   button("Base64 decode", () => change("base64_decode",text));
+  button("URL encode",()=>change("url_encode",text));
+  button("URL decode",()=>change("url_decode",text));
+  button("SHA-256",()=>change("sha256",text));
   if (snapshot.kind === "text" && text.length <= 500) button("Run in PowerShell…", async () => { const ran=await invoke("confirm_terminal",{text}); $("status").textContent=ran?"PowerShell launched":"Cancelled"; });
 }
 async function change(action,text) {

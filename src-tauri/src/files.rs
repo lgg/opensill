@@ -119,3 +119,38 @@ pub async fn explorer_images(app:AppHandle)->Result<(),String>{
     if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     show_files(app).await
 }
+
+fn is_image(p:&Path)->bool{
+    local(p)&&p.is_file()&&p.extension().is_some_and(|e|["png","jpg","jpeg","webp","bmp","gif","tif","tiff"].iter().any(|x|e.eq_ignore_ascii_case(x)))
+}
+#[tauri::command]
+pub async fn context_images(app:AppHandle,paths:Vec<String>)->Result<(),String>{
+    if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
+    let handle=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
+        if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
+        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=paths;Ok::<(),String>(())
+    }).await.map_err(|e|e.to_string())??;
+    if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
+    show_files(app).await
+}
+#[tauri::command]
+pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::clipboard::ClipboardState>();
+        if !state.enabled()||!state.snapshot().image_available{return Err("No allowed clipboard image detected".into());}
+        // Verify the current payload and privacy markers again; never trust an old UI snapshot.
+        let sequence=crate::clipboard::sequence();
+        if !crate::clipboard::image_allowed_now(){return Err("Clipboard image unavailable or private".into());}
+        let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
+        if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
+        if image.width.checked_mul(image.height).is_none_or(|n|n>40_000_000){return Err("Image exceeds size limit".into());}
+        let rgba=image::RgbaImage::from_raw(u32::try_from(image.width).map_err(|_|"Invalid width")?,u32::try_from(image.height).map_err(|_|"Invalid height")?,image.bytes.into_owned()).ok_or("Invalid image")?;
+        let data=images::encode(&image::DynamicImage::ImageRgba8(rgba),"png",100)?;
+        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
+        let folder=folder.into_path().map_err(|e|e.to_string())?;
+        if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
+        Ok(Some(write_new(&folder,"Clipboard-opensill","png",&data)?))
+    }).await.map_err(|e|e.to_string())?
+}
