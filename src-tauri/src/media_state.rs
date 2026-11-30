@@ -30,7 +30,13 @@ impl MediaState{
     }
     pub fn control(&self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
         let mut worker=self.media_worker.try_lock().map_err(|_|"Media service is busy; retry")?;
-        let result=worker.control(action,expected_app)?;
+        let result=match worker.control(action,expected_app){
+            Ok(result)=>result,
+            Err(error)=>{
+                self.value.lock().unwrap_or_else(|e|e.into_inner()).media=None;
+                return Err(error);
+            }
+        };
         if result==Some(true){
             // Never hold the shared snapshot lock across a native IPC request.
             let media=worker.media().ok();
@@ -40,12 +46,18 @@ impl MediaState{
     }
     pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=worker.change_speaker(volume,toggle)?;
+        let value=match worker.change_speaker(volume,toggle){
+            Ok(value)=>value,
+            Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=None;return Err(error);}
+        };
         self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value);Ok(value)
     }
     pub fn change_mic(&self)->Result<bool,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=worker.toggle_mic()?;
+        let value=match worker.toggle_mic(){
+            Ok(value)=>value,
+            Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=None;return Err(error);}
+        };
         self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value);Ok(value)
     }
 }

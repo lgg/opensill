@@ -10,16 +10,23 @@ fn codec(limit:usize)->impl Options{
 pub fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Invalid native worker frame")}
 pub fn write_frame<T:Serialize>(w:&mut impl Write,v:&T,limit:usize)->io::Result<()>{
     let bytes=codec(limit).serialize(v).map_err(|_|invalid())?;
-    if bytes.is_empty()||bytes.len()>limit{return Err(invalid());}
+    if bytes.is_empty()||bytes.len()>limit||bytes.len()>u32::MAX as usize{return Err(invalid());}
     w.write_all(&(bytes.len() as u32).to_le_bytes())?;
     w.write_all(&bytes)?;w.flush()
 }
 pub fn read_frame<T:DeserializeOwned>(r:&mut impl Read,limit:usize)->io::Result<T>{
-    let mut n=[0;4];r.read_exact(&mut n)?;
+    let mut n=[0;4];
+    // EOF between frames is a normal shutdown. EOF inside a frame is a
+    // protocol failure, not a clean shutdown.
+    r.read_exact(&mut n[..1])?;
+    r.read_exact(&mut n[1..]).map_err(truncated_frame)?;
     let len=u32::from_le_bytes(n) as usize;
     if len==0||len>limit{return Err(invalid());}
-    let mut bytes=vec![0;len];r.read_exact(&mut bytes)?;
+    let mut bytes=vec![0;len];r.read_exact(&mut bytes).map_err(truncated_frame)?;
     codec(limit).deserialize(&bytes).map_err(|_|invalid())
+}
+fn truncated_frame(error:io::Error)->io::Error{
+    if error.kind()==io::ErrorKind::UnexpectedEof{invalid()}else{error}
 }
 pub fn serve<Req:DeserializeOwned,Res:Serialize>(
     request_limit:usize,response_limit:usize,mut run:impl FnMut(Req)->io::Result<Res>
@@ -99,7 +106,7 @@ mod native{
                 let left=timeout.saturating_sub(start.elapsed());
                 if left.is_zero(){return Err(TransportError::Timeout);}
                 match rx.recv_timeout(left.min(Duration::from_millis(50))){
-                    Ok(Ok(value))=>return if cancel(){Err(TransportError::Cancelled)}else{Ok(value)},
+                    Ok(Ok(value))=>return if cancel(){Err(TransportError::Cancelled)}else if start.elapsed()>=timeout{Err(TransportError::Timeout)}else{Ok(value)},
                     Err(mpsc::RecvTimeoutError::Timeout)=>continue,
                     _=>return Err(TransportError::Unavailable),
                 }
@@ -150,6 +157,12 @@ mod tests{
         assert_eq!(read_frame::<String>(&mut input,100).unwrap(),"hello");
         assert_eq!(read_frame::<u32>(&mut input,100).unwrap(),42);
         assert!(input.is_empty());
+    }
+    #[test]fn distinguishes_clean_eof_from_partial_frame(){
+        assert_eq!(read_frame::<u32>(&mut &[][..],100).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
+        for bytes in [&[4][..],&[4,0,0][..],&[4,0,0,0,42][..]]{
+            assert_eq!(read_frame::<u32>(&mut &bytes[..],100).unwrap_err().kind(),io::ErrorKind::InvalidData);
+        }
     }
     #[test]fn rejects_truncated_and_oversized(){
         for n in [0u32,101,u32::MAX]{assert!(read_frame::<u32>(&mut n.to_le_bytes().as_slice(),100).is_err());}

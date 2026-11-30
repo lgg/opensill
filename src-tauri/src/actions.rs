@@ -71,7 +71,9 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
         let target=crate::panel_context::checked_target(&app,&window,target_token.as_deref())?;
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-        Some(target)
+        let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
+        if target_token.as_deref()!=Some(format!("{target:x}:{pid:x}").as_str()){return Err("Target window identity changed".into());}
+        Some((target,pid))
     }else{None};
     // Reserve the shared result channel before external side effects start.
     let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
@@ -80,6 +82,11 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
         Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
+            if let Some((target,pid))=exact_target{
+                if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
+                    return Err("Target application changed".into());
+                }
+            }
             match action{
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
@@ -111,8 +118,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
-                    let target=exact_target.ok_or("No target window")?;
-                    let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
+                    let (target,pid)=exact_target.ok_or("No target window")?;
                     if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
                     if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming."))?{return Ok(());}
                     // Confirmation can change foreground: never send to an unrelated app.
