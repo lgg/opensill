@@ -5,24 +5,26 @@ use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
 pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<bool>,pub speaker:Option<crate::audio::Speaker>}
 #[derive(Clone,Default)]
-pub struct MediaState{value:Arc<Mutex<Status>>,audio_gate:Arc<Mutex<()>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
+pub struct MediaState{value:Arc<Mutex<Status>>,audio_worker:Arc<Mutex<crate::winrt_worker::Worker>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
 impl MediaState{
     pub fn get(&self)->Status{self.value.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn start(&self){
         let audio=self.clone();
         std::thread::spawn(move||loop{
             {
-                let _gate=audio.audio_gate.lock().unwrap_or_else(|e|e.into_inner());
-                let muted=crate::audio::microphone(false).ok();
-                let speaker=crate::audio::speaker(None,false).ok();
+                let mut worker=audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner());
+                let (muted,speaker)=worker.audio_status().unwrap_or((None,None));
                 let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=muted;s.speaker=speaker;
             }
             std::thread::sleep(Duration::from_secs(2));
         });
         let media=self.clone();
         std::thread::spawn(move||loop{
-            let value=media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).media().ok();
-            media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
+            {
+                let mut worker=media.media_worker.lock().unwrap_or_else(|e|e.into_inner());
+                let value=worker.media().ok();
+                media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
+            }
             std::thread::sleep(Duration::from_secs(3));
         });
     }
@@ -33,13 +35,13 @@ impl MediaState{
         Ok(result)
     }
     pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{
-        let _gate=self.audio_gate.lock().unwrap_or_else(|e|e.into_inner());
-        let value=crate::audio::speaker(volume,toggle)?;
+        let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
+        let value=worker.change_speaker(volume,toggle)?;
         self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value);Ok(value)
     }
     pub fn change_mic(&self)->Result<bool,String>{
-        let _gate=self.audio_gate.lock().unwrap_or_else(|e|e.into_inner());
-        let value=crate::audio::microphone(true)?;
+        let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
+        let value=worker.toggle_mic()?;
         self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value);Ok(value)
     }
 }

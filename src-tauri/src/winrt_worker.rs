@@ -7,13 +7,14 @@ use crate::{winrt::MediaInfo,system_clipboard::Item};
 const REQUEST_LIMIT:usize=64*1024;
 const RESPONSE_LIMIT:usize=512*1024;
 #[derive(Serialize,Deserialize)]
-enum Request{Media,MediaControl(String,Option<String>),Ocr(String),History,Restore(String)}
+enum Request{Media,MediaControl(String,Option<String>),Ocr(String),History,Restore(String),AudioStatus,MicrophoneToggle,Speaker(Option<u8>,bool)}
 #[derive(Serialize,Deserialize)]
-enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),History(Vec<Item>),Restored}
+enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),History(Vec<Item>),Restored,AudioStatus(Option<bool>,Option<crate::audio::Speaker>),Mic(bool),Speaker(crate::audio::Speaker)}
 type Reply=Result<Response,String>;
 fn valid(r:&Request)->bool{
     match r{
-        Request::Media|Request::History=>true,
+        Request::Media|Request::History|Request::AudioStatus|Request::MicrophoneToggle=>true,
+        Request::Speaker(volume,toggle)=>volume.is_none_or(|v|v<=100)&&(volume.is_some()||*toggle),
         Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|!a.is_empty()&&a.len()<=1024),
         Request::Ocr(s)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0'),
         Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
@@ -30,6 +31,9 @@ pub fn serve()->io::Result<()>{
             }),
             Request::History=>crate::system_clipboard::list().map(Response::History),
             Request::Restore(id)=>crate::system_clipboard::restore(&id).map(|_|Response::Restored),
+            Request::AudioStatus=>Ok(Response::AudioStatus(crate::audio::microphone(false).ok(),crate::audio::speaker(None,false).ok())),
+            Request::MicrophoneToggle=>crate::audio::microphone(true).map(Response::Mic),
+            Request::Speaker(volume,toggle)=>crate::audio::speaker(volume,toggle).map(Response::Speaker),
         };Ok(result)
     })
 }
@@ -50,6 +54,15 @@ impl Worker{
                 }.to_owned())?
         }
         #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
+    }
+    pub fn audio_status(&mut self)->Result<(Option<bool>,Option<crate::audio::Speaker>),String>{
+        match self.ask(Request::AudioStatus,3)?{Response::AudioStatus(mic,speaker)=>Ok((mic,speaker)),_=>Err("Invalid audio response".into())}
+    }
+    pub fn toggle_mic(&mut self)->Result<bool,String>{
+        match self.ask(Request::MicrophoneToggle,3)?{Response::Mic(v)=>Ok(v),_=>Err("Invalid audio response".into())}
+    }
+    pub fn change_speaker(&mut self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{
+        match self.ask(Request::Speaker(volume,toggle),3)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
     pub fn media(&mut self)->Result<MediaInfo,String>{
         match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
@@ -72,6 +85,6 @@ mod tests{
     use super::*;
     #[test]fn rejects_invalid_commands(){
         assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));
-        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::History));
+        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::History));assert!(!valid(&Request::Speaker(Some(101),false)));assert!(!valid(&Request::Speaker(None,false)));assert!(valid(&Request::Speaker(None,true)));
     }
 }

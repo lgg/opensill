@@ -21,7 +21,7 @@ pub fn microphone(toggle: bool) -> Result<bool, String> {
 #[cfg(not(windows))]
 pub fn microphone(_: bool) -> Result<bool,String> { Err("Windows adapter only".into()) }
 
-#[derive(Clone,Copy,Debug,serde::Serialize)]
+#[derive(Clone,Copy,Debug,serde::Serialize,serde::Deserialize)]
 pub struct Speaker{pub volume:u8,pub muted:bool}
 #[cfg(windows)]
 pub fn speaker(volume:Option<u8>,toggle:bool)->Result<Speaker,String>{
