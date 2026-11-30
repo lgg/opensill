@@ -1,6 +1,7 @@
 //! Single reader, bounded native text capture. No history or writes here.
 use opensill_core::{classify, ContextKind};
 use serde::Serialize;
+use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
@@ -72,13 +73,13 @@ impl ClipboardState {
                         retry = 0;
                     }
                     if state.snapshot().status == "reading" {
-                        match read_text() {
-                            Ok(value) => {
+                        match read_bundle(history.enabled() && record_change) {
+                            Ok((value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
-                                    if record_change && value.status == "ready" && state.enabled() {
+                                    if record_change && state.enabled() && !bundle.parts.is_empty() {
                                         // No clipboard lock is held by this point. Failure never stops capture.
-                                        if let Err(e) = history.record(&value.text) { eprintln!("History record failed: {e}"); }
+                                        if let Err(e) = history.record_bundle(&bundle) { eprintln!("History record failed: {e}"); }
                                     }
                                     record_change = false;
                                     state.publish(value);
@@ -106,67 +107,53 @@ fn sequence() -> Option<u32> {
 fn sequence() -> Option<u32> { None }
 
 #[cfg(windows)]
-fn read_text() -> Result<Snapshot, ()> {
-    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
-    use windows_sys::Win32::Foundation::HGLOBAL;
-    const CF_UNICODETEXT: u32 = 13;
-    const LIMIT: usize = 256 * 1024;
-    struct ClipboardGuard;
-    impl Drop for ClipboardGuard { fn drop(&mut self) { unsafe { CloseClipboard(); } } }
-    struct GlobalGuard(HGLOBAL);
-    impl Drop for GlobalGuard { fn drop(&mut self) { unsafe { GlobalUnlock(self.0); } } }
-
-    // Register privacy markers before opening clipboard. Conservatively skip marked items.
-    let markers = ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
-    let excluded = markers.map(|s| {
-        let name: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
-        unsafe { RegisterClipboardFormatW(name.as_ptr()) }
-    });
-    let units = {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 { return Err(()); }
-        let _clipboard = ClipboardGuard;
-        if excluded[0] == 0 || excluded[1] == 0 || excluded[2] == 0 {
-            return Ok(Snapshot::empty("privacy check unavailable"));
-        }
-        if unsafe { IsClipboardFormatAvailable(excluded[0]) } != 0 {
-            return Ok(Snapshot::empty("private clipboard"));
-        }
-        // These two markers carry a DWORD: zero means do not include/upload.
-        for marker in &excluded[1..] {
-            if unsafe { IsClipboardFormatAvailable(*marker) } != 0 {
-                let h = unsafe { GetClipboardData(*marker) };
-                if h.is_null() || unsafe { GlobalSize(h) } < 4 { return Ok(Snapshot::empty("private clipboard")); }
-                let p = unsafe { GlobalLock(h) };
-                if p.is_null() { return Ok(Snapshot::empty("private clipboard")); }
-                let _unlock = GlobalGuard(h);
-                if unsafe { std::ptr::read_unaligned(p.cast::<u32>()) } == 0 {
-                    return Ok(Snapshot::empty("private clipboard"));
+fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
+    use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
+    struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
+    struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
+    fn read(id:u32,limit:usize)->Result<Option<Vec<u8>>,()>{
+        if id==0||unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
+        let h=unsafe{GetClipboardData(id)};if h.is_null(){return Err(());}
+        let n=unsafe{GlobalSize(h)};if n==0||n>limit{return Ok(None);}
+        let p=unsafe{GlobalLock(h)};if p.is_null(){return Err(());}
+        let _g=Global(h);Ok(Some(unsafe{std::slice::from_raw_parts(p.cast::<u8>(),n)}.to_vec()))
+    }
+    let ids=["ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"].map(|s|{let w:Vec<_>=s.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(w.as_ptr())}});
+    let kinds=if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
+    let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
+    let mut bundle=Bundle::default();
+    {
+        if unsafe{OpenClipboard(std::ptr::null_mut())}==0{return Err(());}
+        let _lock=Lock;
+        if ids.contains(&0)||unsafe{IsClipboardFormatAvailable(ids[0])}!=0{return Ok((Snapshot::empty("private clipboard"),bundle));}
+        for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
+            let data=read(*id,64)?.unwrap_or_default();if data.len()<4||data[..4]==[0,0,0,0]{return Ok((Snapshot::empty("private clipboard"),bundle));}
+        }}
+        let mut remaining=MAX_PAYLOAD;
+        for (format,id) in formats{
+            // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
+            if matches!(format,Format::Dib|Format::DibV5)&&bundle.parts.iter().any(|p|matches!(p.format,Format::Png|Format::DibV5)){continue;}
+            let limit=if matches!(format,Format::Text|Format::Files){remaining.min(256*1024)}else{remaining};
+            if let Some(mut bytes)=read(id,limit)?{
+                if format==Format::Text{
+                    if bytes.len()%2!=0{continue;}
+                    if let Some(i)=bytes.chunks_exact(2).position(|c|c==[0,0]){bytes.truncate((i+1)*2);}else{continue;}
                 }
+                remaining-=bytes.len();bundle.parts.push(Part{format,bytes});
             }
         }
-        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
-            return Ok(Snapshot::empty("no text"));
-        }
-        let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
-        if handle.is_null() { return Err(()); }
-        let bytes = unsafe { GlobalSize(handle) };
-        if bytes == 0 || bytes > LIMIT || bytes % 2 != 0 {
-            return Ok(Snapshot::empty("text too large or invalid"));
-        }
-        let pointer = unsafe { GlobalLock(handle) };
-        if pointer.is_null() { return Err(()); }
-        let _unlock = GlobalGuard(handle);
-        let slice = unsafe { std::slice::from_raw_parts(pointer.cast::<u16>(), bytes / 2) };
-        let end = slice.iter().position(|&v| v == 0).unwrap_or(slice.len());
-        slice[..end].to_vec()
-    }; // Both GlobalUnlock and CloseClipboard happen before decoding and classification.
-    Ok(Snapshot::text(String::from_utf16_lossy(&units)))
+    } // no database, decoding or UI while holding clipboard
+    if bundle.parts.is_empty(){return Ok((Snapshot::empty("no supported clipboard format"),bundle));}
+    if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
+    let files=bundle.files();
+    let snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied",source:"clipboard"}}
+        else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
+        else{Snapshot::empty("image or rich text copied")};
+    Ok((snapshot,bundle))
 }
 #[cfg(not(windows))]
-fn read_text() -> Result<Snapshot, ()> {
-    Ok(Snapshot::empty("Windows adapter only"))
-}
-
+fn read_bundle(_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;

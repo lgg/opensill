@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
+mod clipboard_formats;
 mod displays;
 mod selection;
 mod history;
@@ -178,12 +179,13 @@ async fn history_entries(state: tauri::State<'_, history::History>) -> Result<Ve
     tauri::async_runtime::spawn_blocking(move || h.entries()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_copy(state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
+async fn history_copy(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
+    #[cfg(windows)]
+    let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let owner={let _=window;0isize};
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let text=h.get(id)?;
-        arboard::Clipboard::new().and_then(|mut c|c.set_text(text)).map_err(|e|e.to_string())
-    }).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || clipboard_formats::restore(h.get(id)?,owner)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_remove(state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
