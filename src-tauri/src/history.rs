@@ -377,8 +377,15 @@ mod explicit_delete_tests{
         h.remove(rows[0].id).unwrap();
         {
             let store=h.inner.lock().unwrap();
-            let count:i64=store.connection.as_ref().unwrap().query_row("SELECT COUNT(*) FROM history_v2",[],|row|row.get(0)).unwrap();
+            let db=store.connection.as_ref().unwrap();
+            let count:i64=db.query_row("SELECT COUNT(*) FROM history_v2",[],|row|row.get(0)).unwrap();
             assert_eq!(count,14);
+            // Simulate a transient retention failure rather than a database
+            // that refuses all deletions; clear should bypass pending pruning.
+            db.execute_batch("DROP TRIGGER reject_cleanup;").unwrap();
         }
+        let generation=h.generation();h.clear().unwrap();
+        h.record_generation(&Bundle::text("obsolete"),generation).unwrap();
+        assert!(h.entries().unwrap().is_empty());
     }
 }

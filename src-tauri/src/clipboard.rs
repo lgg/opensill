@@ -121,8 +121,9 @@ impl ClipboardState {
                         let changed=seq!=last||clipboard_owner!=last_owner;
                         // A queued notification or delayed-render notification
                         // is a refresh hint, not proof of a new user copy.
-                        if force||policy_changed {record_change=false;}
-                        else if changed {record_change=observed_once&&seq.is_some()&&history.enabled();generation=history.generation();}
+                        if let Some(record)=recording_decision(force||policy_changed,changed,observed_once,seq,history.enabled()){
+                            record_change=record;generation=history.generation();
+                        }
                         if force||policy_changed||changed{recovery_attempts=0;}
                         notified=false;
                         retry_at=None;
@@ -149,13 +150,13 @@ impl ClipboardState {
                                 if captured==sequence()&&!stale() {
                                     let should_record=record_change&&captured.is_some()&&state.enabled()&&history.enabled()&&history.generation()==generation
                                         &&!matches!(value.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format");
-                                    record_change=false;
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     let different=previous_capture!=Some((captured,initial_owner));
                                     // Publish lightweight context before asking optional rich formats
                                     // to render. A broken image/HTML owner cannot delay the initial text.
                                     if !state.publish_capture(value,capture_generation,initial_owner,policy){state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true;continue;}
+                                    record_change=false;
                                     previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
@@ -209,6 +210,12 @@ impl ClipboardState {
             }
         });
     }
+}
+
+// None preserves the decision (and its generation) for a retry of the
+// same observed clipboard state. Notifications alone must not opt in retroactively.
+fn recording_decision(reset:bool,changed:bool,observed:bool,sequence:Option<u32>,enabled:bool)->Option<bool>{
+    if reset{Some(false)}else if changed{Some(observed&&sequence.is_some()&&enabled)}else{None}
 }
 
 #[cfg(windows)]
@@ -294,6 +301,14 @@ pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]fn notification_only_does_not_create_new_history_eligibility(){
+        assert_eq!(recording_decision(false,false,true,Some(12),true),None);
+        assert_eq!(recording_decision(false,true,false,Some(12),true),Some(false));
+        assert_eq!(recording_decision(false,true,true,None,true),Some(false));
+        assert_eq!(recording_decision(false,true,true,Some(12),false),Some(false));
+        assert_eq!(recording_decision(false,true,true,Some(12),true),Some(true));
+        assert_eq!(recording_decision(true,true,true,Some(12),true),Some(false));
+    }
     #[test] fn disabling_clears_and_prevents_publication() {
         let s = ClipboardState::default();
         s.publish(Snapshot::text("secret".into()));

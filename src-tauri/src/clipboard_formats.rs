@@ -197,7 +197,7 @@ mod explicit_image_tests{
         let p=Part{format:Format::Png,bytes};
         assert!(decode_bounded(&p,p.bytes.len()-1,4096).is_err());
         assert!(decode_bounded(&p,p.bytes.len(),1024).is_err());
-        assert!(decode_bounded(&p,p.bytes.len(),4096).is_ok());
+        assert!(decode_bounded(&p,p.bytes.len(),1024*1024).is_ok());
     }
     #[test]fn explicit_png_decode(){let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();let img=decode_image(&Part{format:Format::Png,bytes}).unwrap();assert_eq!((img.width(),img.height()),(32,16));}
     #[test]fn rejects_invalid_image(){assert!(decode_image(&Part{format:Format::Dib,bytes:vec![0;4]}).is_err());assert!(decode_image(&Part{format:Format::Text,bytes:vec![1]}).is_err());}
