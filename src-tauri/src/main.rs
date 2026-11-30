@@ -463,10 +463,27 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
         let mut bytes=Vec::new();response.take(4097).read_to_end(&mut bytes).map_err(|_|"Cannot read response")?;
         if bytes.len()>4096{return Err("Response too large".into());}
         let value=String::from_utf8(bytes).map_err(|_|"Invalid service response")?;
-        let url=safe_http_url(value.trim())?;
-        if url::Url::parse(&url).ok().and_then(|u|u.host_str().map(str::to_owned)).as_deref()!=Some("is.gd"){return Err("Unexpected shortener response".into());}
-        Ok(url)
+        validate_short_url(&value)
     }).await.map_err(|e|e.to_string())?
+}
+fn validate_short_url(value:&str)->Result<String,String>{
+    let url=url::Url::parse(&safe_http_url(value.trim())?).map_err(|_|"Invalid shortener response")?;
+    let code=url.path().strip_prefix('/').unwrap_or("");
+    if url.scheme()!="https"||url.host_str()!=Some("is.gd")||url.port().is_some()||url.query().is_some()||url.fragment().is_some()
+        ||code.is_empty()||code.len()>64||!code.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'){
+        return Err("Unexpected shortener response".into());
+    }
+    Ok(url.into())
+}
+#[cfg(test)]
+mod shortener_tests{
+    use super::*;
+    #[test]fn accepts_only_a_short_link_on_the_expected_https_origin(){
+        assert_eq!(validate_short_url("https://is.gd/Ab_12\n").unwrap(),"https://is.gd/Ab_12");
+        for v in ["http://is.gd/Ab12","https://is.gd:444/Ab12","https://is.gd/","https://is.gd/a/b","https://is.gd/a?x=1","https://is.gd/a#b","https://is.gd.evil.test/a","https://user@is.gd/a"]{
+            assert!(validate_short_url(v).is_err(),"{v}");
+        }
+    }
 }
 #[tauri::command]
 async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{

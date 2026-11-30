@@ -77,9 +77,17 @@ mod native{
         BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
         let mut abd=data(hwnd);
         if !entry.registered{
-            if unsafe{SHAppBarMessage(ABM_NEW,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar registration".into());}
+            // Mark the pending registration before the shell call so a
+            // reentrant restart or destruction can invalidate it. Never
+            // recreate an entry that a callback has removed.
             entry.registered=true;
             BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
+            if unsafe{SHAppBarMessage(ABM_NEW,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar registration".into());}
+            let valid=BARS.with(|bars|bars.borrow().get(&handle).is_some_and(|e|e.registered));
+            if !valid{
+                unsafe{SHAppBarMessage(ABM_REMOVE,&mut data(hwnd));}
+                remove(handle);return Err("AppBar registration invalidated by shell notification".into());
+            }
         }
         // Do not derive the proposal from the work area: it already excludes our existing reservation.
         abd.uEdge=match edge{Edge::Left=>ABE_LEFT,Edge::Top=>ABE_TOP,Edge::Right=>ABE_RIGHT,Edge::Bottom=>ABE_BOTTOM};

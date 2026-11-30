@@ -22,7 +22,15 @@ function render(){
 }
 $("copy-all").addEventListener("click",()=>run(async()=>{if(!items.length)throw Error("No local paths to copy");await invoke("copy_text",{text:items.map(x=>x.path).join("\n")});$("status").textContent="Paths copied";}));
 $("images").addEventListener("click",()=>run(()=>{const paths=items.filter(x=>x.image).map(x=>x.path);if(!paths.length||paths.length>20)throw Error("Choose 1–20 images");return invoke("context_images",{paths});}));
-$("folder-open").addEventListener("click",()=>run(()=>invoke("open_folder",{text:folder})));
-$("folder-terminal").addEventListener("click",()=>run(()=>invoke("terminal_here",{text:folder})));
+function folderAction(command){if(!folder)throw Error("No local folder selected");return invoke(command,{text:folder});}
+$("folder-open").addEventListener("click",()=>run(()=>folderAction("open_folder")));
+$("folder-terminal").addEventListener("click",()=>run(()=>folderAction("terminal_here")));
 $("folder-copy").addEventListener("click",()=>run(async()=>{if(!folder)throw Error("No local folder to copy");await invoke("copy_text",{text:folder});$("status").textContent="Folder path copied";}));
-run(async()=>{const result=await invoke("selected_paths");({items,folder,omitted}=result);$("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();});
+async function reload(){
+ items=[];folder=null;omitted=0;$("folder").hidden=true;$("folder-path").textContent="";
+ render();$("status").textContent="Loading selection…";
+ const result=await invoke("selected_paths");({items,folder,omitted}=result);
+ $("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();
+}
+$("reload-paths").addEventListener("click",()=>run(reload));
+run(reload);

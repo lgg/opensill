@@ -358,7 +358,8 @@ async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths")return {items,folder:"C:\\Folder",omitted:3};}}}};
+ let failReload=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");return {items,folder:"C:\\Folder",omitted:3};}}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -375,7 +376,14 @@ async function pathsSmoke(page){
  await failed.nodes.get("copy-all").click();await settle();
  await failed.nodes.get("folder-copy").click();await settle();
  ensure(!failedCalls.includes("copy_text"),"failed selection overwrote clipboard");
- return 8;
+ await failed.nodes.get("folder-open").click();await failed.nodes.get("folder-terminal").click();await settle();
+ ensure(!failedCalls.includes("open_folder")&&!failedCalls.includes("terminal_here"),"unavailable folder dispatched");
+ failReload=true;await nodes.get("reload-paths").click();await settle();
+ ensure(nodes.get("items").children.length===0&&nodes.get("folder").hidden,"failed reload retained stale paths");
+ ensure(nodes.get("copy-all").disabled&&nodes.get("images").disabled,"failed reload left stale actions enabled");
+ failReload=false;await nodes.get("reload-paths").click();await settle();
+ ensure(nodes.get("items").children.length===22&&!nodes.get("folder").hidden,"reload recovery failed");
+ return 12;
 }
 async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
