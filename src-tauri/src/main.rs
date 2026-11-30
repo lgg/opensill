@@ -36,7 +36,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
 use tauri::Manager;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt,ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
 #[tauri::command]
 fn read_context(state: tauri::State<'_, clipboard::ClipboardState>, selected: tauri::State<'_, selection::SelectionState>, prefs:tauri::State<'_,settings::Preferences>, prefer_selection: bool) -> clipboard::Snapshot {
@@ -341,7 +341,8 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         if settings::editor_token(&current)!=expected_token{return Err("Panel settings changed elsewhere. Reload settings before saving.".to_owned());}
         let old=current.shortcut;
         let new=value.shortcut.clone();
-        if new!=old{register_shortcut(&clone,&new)?;}
+        let changed=shortcut_changed(&old,&new)?;
+        if changed{register_shortcut(&clone,&new)?;}
         let result=clone.state::<history::History>().capture_transition(||{
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
@@ -351,12 +352,12 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
             clone.state::<selection::SelectionState>().invalidate();
             Ok(token)
         });
-        if result.is_err()&&new!=old{let _=clone.global_shortcut().unregister(new.as_str());}
-        if result.is_ok()&&new!=old{let _=clone.global_shortcut().unregister(old.as_str());}
+        if result.is_err()&&changed{if let Err(e)=clone.global_shortcut().unregister(new.as_str()){eprintln!("Shortcut rollback: {e}");}}
+        if result.is_ok()&&changed{if let Err(e)=clone.global_shortcut().unregister(old.as_str()){eprintln!("Old shortcut cleanup: {e}");}}
         result
     }).await.map_err(|e|e.to_string())??;
     let handle=app.clone();
-    app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())?;
+    if let Err(e)=app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}){eprintln!("Settings saved; display update scheduling failed: {e}");}
     Ok(token)
 }
 #[tauri::command]
@@ -413,9 +414,13 @@ async fn quick_launch(app:tauri::AppHandle,id:String)->Result<(),String>{tauri::
 async fn show_desktop(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-desktop","desktop.html","OpenSill — Desktop",450.,560.,false)
 }
+fn shortcut_changed(old:&str,new:&str)->Result<bool,String>{
+    let new=new.parse::<Shortcut>().map_err(|e|e.to_string())?;
+    Ok(old.parse::<Shortcut>().ok().as_ref()!=Some(&new))
+}
 fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
-    app.global_shortcut().on_shortcut(key,|handle,_,event|{
-        if event.state==ShortcutState::Pressed{
+    app.global_shortcut().on_shortcut(key,|handle,shortcut,event|{
+        if event.state==ShortcutState::Pressed && handle.state::<settings::Preferences>().shared().0.shortcut.parse::<Shortcut>().ok().as_ref()==Some(shortcut){
             let app=handle.clone();let target=app.clone();
             let _=app.run_on_main_thread(move||displays::keyboard_focus(&target));
         }
@@ -542,8 +547,9 @@ fn main() {
         .setup(|app| {
             if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
             let shortcut=app.state::<settings::Preferences>().get().shortcut;
+            let shortcut_lease=app.state::<SettingsSave>().0.acquire().map_err(std::io::Error::other)?;
             let handle=app.handle().clone();
-            std::thread::spawn(move||{if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
+            std::thread::spawn(move||{let _lease=shortcut_lease;if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
             match tray::install(app.handle()){Ok(())=>app.state::<Lifecycle>().tray_ready.store(cfg!(windows),Ordering::Release),Err(e)=>eprintln!("Tray unavailable: {e}")};
             displays::reconcile(app.handle())?;
             if app.state::<displays::DisplayState>().list().is_empty(){
@@ -571,4 +577,15 @@ fn main() {
             if code.is_none()&&state.tray_ready.load(Ordering::Acquire)&&!state.quitting.load(Ordering::Acquire){api.prevent_exit();}
         }
     });
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::shortcut_changed;
+    #[test]
+    fn equivalent_shortcut_does_not_require_reregistration(){
+        assert!(!shortcut_changed("Ctrl+Alt+Space","Alt+Ctrl+Space").unwrap());
+        assert!(shortcut_changed("Ctrl+Alt+Space","Ctrl+Shift+Space").unwrap());
+        assert!(shortcut_changed("Ctrl+Alt+Space","not-a-shortcut").is_err());
+    }
 }
