@@ -485,6 +485,12 @@ fn main() {
         std::process::exit(if clipboard_write::serve().is_ok(){0}else{1});
     }
     let app=tauri::Builder::default()
+        // Internal native workers have already branched out above.
+        // A second interactive launch focuses settings, never executes forwarded arguments.
+        .plugin(tauri_plugin_single_instance::init(|app,_args,_cwd|{
+            let handle=app.clone();
+            tauri::async_runtime::spawn(async move{if let Err(e)=show_settings(handle).await{eprintln!("Second launch: {e}");}});
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(clipboard::ClipboardState::default())
