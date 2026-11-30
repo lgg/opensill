@@ -143,12 +143,11 @@ fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
     if !state.enabled()||!state.current().image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=crate::clipboard::sequence();
-    if !crate::clipboard::image_allowed_now(&app.state::<crate::settings::Preferences>().get().excluded_apps){return Err("Clipboard image unavailable or private".into());}
-    let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
+    let bundle=crate::clipboard::image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
-    if image.width.checked_mul(image.height).is_none_or(|n|n>40_000_000){return Err("Image exceeds size limit".into());}
-    let rgba=image::RgbaImage::from_raw(u32::try_from(image.width).map_err(|_|"Invalid width")?,u32::try_from(image.height).map_err(|_|"Invalid height")?,image.bytes.into_owned()).ok_or("Invalid image")?;
-    images::encode(&image::DynamicImage::ImageRgba8(rgba),"png",100)
+    let part=bundle.parts.first().ok_or("No clipboard image")?;
+    let image=crate::clipboard_formats::decode_image(part)?;
+    images::encode(&image,"png",100)
 }
 #[tauri::command]
 pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{

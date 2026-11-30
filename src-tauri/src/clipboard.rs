@@ -95,7 +95,7 @@ impl ClipboardState {
                     }
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().get();
-                        match read_bundle(history.enabled() && record_change,&prefs.excluded_apps) {
+                        match read_bundle(history.enabled() && record_change,&prefs.excluded_apps,false) {
                             Ok((mut value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
@@ -134,7 +134,7 @@ pub(crate) fn sequence() -> Option<u32> {
 pub(crate) fn sequence() -> Option<u32> { None }
 
 #[cfg(windows)]
-fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
+fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
@@ -146,7 +146,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
         let _g=Global(h);Ok(Some(unsafe{std::slice::from_raw_parts(p.cast::<u8>(),n)}.to_vec()))
     }
     let ids=["ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"].map(|s|{let w:Vec<_>=s.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(w.as_ptr())}});
-    let kinds=if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
+    let kinds=if image_only{vec![Format::Png,Format::DibV5,Format::Dib]}else if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
     let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
     let owner=unsafe{GetClipboardOwner()};
@@ -164,7 +164,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((Snapshot::empty("excluded application"),bundle));}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
-        let mut remaining=MAX_PAYLOAD;
+        let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
         for (format,id) in formats{
             // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
             if matches!(format,Format::Dib|Format::DibV5)&&bundle.parts.iter().any(|p|matches!(p.format,Format::Png|Format::DibV5)){continue;}
@@ -178,6 +178,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
             }
         }
     } // no database, decoding or UI while holding clipboard
+    if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((s,bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((s,bundle));}
     if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
     let files=bundle.files();
@@ -189,7 +190,7 @@ fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
     Ok((snapshot,bundle))
 }
 #[cfg(not(windows))]
-fn read_bundle(_:bool,_:&[String])->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
+fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,8 +208,10 @@ mod tests {
     }
 }
 
-pub(crate) fn image_allowed_now(excluded:&[String])->bool{
-    read_bundle(false,excluded).is_ok_and(|(s,_)|s.image_available)
+pub(crate) fn image_parts(excluded:&[String])->Result<Bundle,String>{
+    let (snapshot,bundle)=read_bundle(false,excluded,true).map_err(|_|"Clipboard unavailable; retry".to_string())?;
+    if !snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
+    Ok(bundle)
 }
 
 fn privacy_marker_allows(data:&[u8])->bool{
