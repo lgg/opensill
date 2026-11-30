@@ -58,6 +58,7 @@ impl DisplayState {
     }
 }
 pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
+    if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return Ok(());}
     let monitors = app.available_monitors()?;
     // A transient empty enumeration during sleep/docking must not destroy all windows.
     if monitors.is_empty() { return Ok(()); }
@@ -222,7 +223,10 @@ pub fn keyboard_focus(app:&AppHandle){
     });
     if let Some((label,panel))=panels.into_iter().next(){
         app.state::<crate::panel_context::KeyboardContext>().capture(app,&label);
-        let _=panel.set_focusable(true);if panel.set_focus().is_err(){app.state::<crate::panel_context::KeyboardContext>().clear(&label);}
+        if panel.set_focusable(true).is_err()||panel.set_focus().is_err(){
+            app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+            let _=panel.set_focusable(false);
+        }
         let _=reconcile(app);
     }else{
         let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings_at(handle,None).await;});

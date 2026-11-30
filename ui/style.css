@@ -42,3 +42,5 @@ body[data-edge="left"] #preview,body[data-edge="right"] #preview{max-width:100%;
 }
 
 .system-widget{color:var(--ink);font-size:12px;white-space:nowrap;flex-shrink:0}body[data-edge="left"] .system-widget,body[data-edge="right"] .system-widget{white-space:normal;overflow-wrap:anywhere}
+
+button:disabled{opacity:.55;cursor:default}body[data-edge="left"] .top,body[data-edge="right"] .top{overflow-x:hidden}body[data-edge="left"] .action-strip,body[data-edge="right"] .action-strip{min-width:0}body[data-edge="left"] button,body[data-edge="right"] button{white-space:normal;min-width:0}

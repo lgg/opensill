@@ -5,7 +5,7 @@ use opensill_core::{Rect,settings::Edge};
 mod native{
     use super::*;
     use std::{cell::RefCell,collections::HashMap,sync::atomic::{AtomicU32,Ordering}};
-    use windows_sys::Win32::{Foundation::{HWND,RECT,WPARAM,LPARAM,LRESULT},UI::{Shell::*,WindowsAndMessaging::{RegisterWindowMessageW,WM_NCDESTROY,WM_DISPLAYCHANGE,WM_SETTINGCHANGE,WM_POWERBROADCAST}}};
+    use windows_sys::Win32::{Foundation::{HWND,RECT,WPARAM,LPARAM,LRESULT},UI::{Shell::*,WindowsAndMessaging::{RegisterWindowMessageW,WM_NCDESTROY,WM_DISPLAYCHANGE,WM_SETTINGCHANGE,WM_POWERBROADCAST,WM_WINDOWPOSCHANGED,WM_ACTIVATE}}};
     const SUBCLASS_ID:usize=0x4f53;
     static CALLBACK:AtomicU32=AtomicU32::new(0);
     static RESTART:AtomicU32=AtomicU32::new(0);
@@ -25,7 +25,15 @@ mod native{
             // Never call the shell recursively from a notification. The next reconciliation handles it.
             BARS.with(|bars|if let Ok(mut bars)=bars.try_borrow_mut(){if let Some(entry)=bars.get_mut(&(hwnd as isize)){entry.dirty=true;if msg==restart{entry.registered=false;}}});
         }
-        unsafe{DefSubclassProc(hwnd,msg,w,l)}
+        let result=unsafe{DefSubclassProc(hwnd,msg,w,l)};
+        if matches!(msg,WM_WINDOWPOSCHANGED|WM_ACTIVATE){
+            let registered=BARS.with(|bars|bars.try_borrow().ok().and_then(|b|b.get(&(hwnd as isize)).map(|e|e.registered)).unwrap_or(false));
+            if registered{
+                let message=if msg==WM_WINDOWPOSCHANGED{ABM_WINDOWPOSCHANGED}else{ABM_ACTIVATE};
+                unsafe{SHAppBarMessage(message,&mut data(hwnd));}
+            }
+        }
+        result
     }
     pub fn remove(handle:isize){
         let hwnd=handle as HWND;
@@ -59,8 +67,8 @@ mod native{
         }
         // Do not derive the proposal from the work area: it already excludes our existing reservation.
         abd.uEdge=match edge{Edge::Left=>ABE_LEFT,Edge::Top=>ABE_TOP,Edge::Right=>ABE_RIGHT,Edge::Bottom=>ABE_BOTTOM};
-        let right=i32::try_from(i64::from(full.x)+i64::from(full.width)).map_err(|_|"Display bounds overflow")?;
-        let bottom=i32::try_from(i64::from(full.y)+i64::from(full.height)).map_err(|_|"Display bounds overflow")?;
+        let Some(right)=i32::try_from(i64::from(full.x)+i64::from(full.width)).ok()else{remove(handle);return Err("Display bounds overflow".into());};
+        let Some(bottom)=i32::try_from(i64::from(full.y)+i64::from(full.height)).ok()else{remove(handle);return Err("Display bounds overflow".into());};
         abd.rc=RECT{left:full.x,top:full.y,right,bottom};
         unsafe{SHAppBarMessage(ABM_QUERYPOS,&mut abd);}
         let n=i32::try_from(thickness).unwrap_or(i32::MAX);
@@ -80,6 +88,7 @@ mod native{
             unsafe{SHAppBarMessage(ABM_SETPOS,&mut abd);}
         }
         let Some(actual)=rect(abd.rc)else{remove(handle);return Err("Invalid shell AppBar position".into());};
+        if actual.x<full.x||actual.y<full.y||i64::from(actual.x)+i64::from(actual.width)>i64::from(right)||i64::from(actual.y)+i64::from(actual.height)>i64::from(bottom){remove(handle);return Err("Shell returned a position outside the display".into());}
         entry.actual=Some(actual);
         BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
         Ok(actual)

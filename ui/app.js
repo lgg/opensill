@@ -16,6 +16,7 @@ let selection = true;
 let preferSelection = true;
 let signature = "";
 let pointerUntil = 0;
+let pointerPressed=false;
 let micBusy = false;
 let timerBusy = false;
 async function run(work) {
@@ -25,9 +26,9 @@ async function run(work) {
 }
 let group="widgets";
 function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];signature="";statusKey="";}
-function button(name, fn) {
+function button(name, fn, identity=name) {
   const b = document.createElement("button");
-  b.textContent = name;b.dataset.actionKey=group+":"+name;
+  b.textContent = name;b.dataset.actionKey=group+":"+identity;
   const expected=group==="actions"?signature:null;
   b.addEventListener("click", () => run(async()=>{
     if(expected!==null){
@@ -41,10 +42,10 @@ function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
   const preview=$("preview");const detail=snapshot.text?.replace(/\s+/g," ").trim()||((snapshot.files||[]).length?`${snapshot.files.length} file(s)`:"");
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":Array.from(detail).slice(0,100).join("")+(Array.from(detail).length>100?"…":"");
-  const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;
+  const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   const widgets={
-    desktop:()=>{if(profile.show_desktop!==false){button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id}));}},
+    desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},
@@ -73,8 +74,8 @@ function render() {
   if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}
   if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}
   group="actions";
-  if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
-  for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}));}
+  if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
+  for(const a of customActions){const text=snapshot.text,executable=activeApp,targetTokenAtRender=targetToken,files=snapshot.files||[];button(a.name,()=>invoke("run_action",{key:a.key,text,executable,files,targetToken:targetTokenAtRender}),a.key);}
   for(const a of builtinActions){
     const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,expectedSequence=snapshot.sequence??null,path=text.trim().replace(/^"(.*)"$/,"$1");
     const work={
@@ -97,9 +98,9 @@ function render() {
       transform:()=>change(a.value,text),
       terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text,targetToken:targetTokenAtRender})?"PowerShell launched":"Cancelled";}
     }[a.id];
-    if(work)button(a.label,work);
+    if(work)button(a.label,work,a.id+":"+a.value);
   }
-  restoreFocus(focusKey,strip,offset);
+  restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
 }
 function metricLabel(m){const gib=n=>(n/1073741824).toFixed(1);return "CPU "+m.cpu.toFixed(0)+"% · RAM "+gib(m.memory_used)+"/"+gib(m.memory_total)+" GiB";}
 function countdownLabel(c){return c.remaining===null?(c.expired?"Time is up!":"Countdown"):Math.floor(c.remaining/60)+":"+String(c.remaining%60).padStart(2,"0");}
@@ -109,7 +110,7 @@ function updateWidgets(){
   if(n.dataset.widget==="countdown"&&countdown)n.textContent=countdownLabel(countdown);
  }
 }
-function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
+function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
 async function change(action,text) {
   const result = await invoke("transform_text",{action,text});
   if(action==="json_validate"){$("status").textContent=result;return;}
@@ -126,11 +127,11 @@ function applyProfile(p){
   return true;
 }
 async function poll(){
-  if(polling||busy||speakerDragging||Date.now()<pointerUntil||document.hidden)return;
+  if(polling||busy||speakerDragging||pointerPressed||Date.now()<pointerUntil||document.hidden)return;
   polling=true;const epoch=interactionEpoch;
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
-    if(epoch!==interactionEpoch||busy||speakerDragging||Date.now()<pointerUntil||document.hidden)return;
+    if(epoch!==interactionEpoch||busy||speakerDragging||pointerPressed||Date.now()<pointerUntil||document.hidden)return;
     let redraw=applyProfile(data.profile);
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
@@ -179,9 +180,9 @@ $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
-for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
+for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerUntil=Date.now()+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
-window.addEventListener("blur",()=>{pointerUntil=0;interactionEpoch++;signature="";poll();});
+window.addEventListener("blur",()=>{pointerPressed=false;pointerUntil=0;interactionEpoch++;signature="";poll();});
 function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
@@ -189,8 +190,8 @@ function showMic(muted){
 $("microphone").addEventListener("click",async()=>{if(micBusy)return;micBusy=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;}});
 function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
 $("timer").addEventListener("click",async()=>{if(timerBusy)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
-window.addEventListener("pointerup",()=>{speakerDragging=false;});
-window.addEventListener("pointercancel",()=>{speakerDragging=false;});
+window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
+window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
 // Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.
 // On vertical panels normal vertical scrolling remains intact.
 for(const strip of [document.querySelector(".top"),document.querySelector(".action-strip")]){

@@ -16,7 +16,11 @@ impl KeyboardContext{
             let state=app.state::<SelectionState>();let selection_epoch=state.generation();let selection=state.for_target(Some(target));
             Some(Frozen{panel:panel.to_owned(),target,pid,selection_epoch,selection})
         });
-        *self.0.lock().unwrap_or_else(|e|e.into_inner())=data;
+        let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        // Repeated hotkey presses on the same panel must not erase the only
+        // external target. Never transfer a frozen selection to another panel.
+        if data.is_none()&&slot.as_ref().is_some_and(|s|s.panel==panel&&crate::foreground::window_pid(s.target)==Some(s.pid)){return;}
+        *slot=data;
     }
     pub fn clear(&self,panel:&str){
         let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
