@@ -480,7 +480,7 @@ async function panelRaceSmoke(page){
  return 19;
 }
 async function aiSmoke(page){
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:""};
@@ -490,7 +490,7 @@ async function aiSmoke(page){
    const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
   if(cmd==="ai_run")return "answer";
- }}},confirm:()=>true};
+ }}},confirm:()=>approve};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("text").value==="selected text","initial config failure discarded seed");
  ensure(nodes.get("run").disabled&&nodes.get("store").disabled,"unloaded provider left active");
@@ -500,10 +500,16 @@ async function aiSmoke(page){
  ensure(nodes.get("provider").value==="ollama"&&nodes.get("key").value==="","failed switch kept wrong provider or credential");
  await nodes.get("run").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_run"&&c.args.config.provider==="ollama"&&c.args.text==="selected text"),"request dispatched with wrong provider");
+ nodes.get("model").value="unsaved";await nodes.get("model").events.input();
+ ensure(nodes.get("result").value==="","edited model retained prior answer");
+ approve=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
+ ensure(nodes.get("provider").value==="ollama"&&nodes.get("model").value==="unsaved","cancelled switch discarded unsaved model");
+ await nodes.get("save").click();await settle();
+ ensure(calls.some(c=>c.cmd==="save_ai_config"&&c.args.config.model==="unsaved"),"model save not dispatched");
  failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
  await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
- return 7;
+ return 10;
 }
 async function resultSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let resolve;

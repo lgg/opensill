@@ -24,7 +24,10 @@ pub fn default_endpoint(p:Provider)->&'static str{
 }
 pub fn endpoint(config:&AiConfig)->Result<Url,String>{
     if config.endpoint.len()>2048||config.endpoint.chars().any(char::is_control){return Err("Invalid endpoint length or control character".into());}
-    let mut url=Url::parse(config.endpoint.trim()).map_err(|e|e.to_string())?;
+    let input=config.endpoint.trim();
+    let (_,authority)=input.split_once("://").ok_or("Endpoint needs an explicit HTTP(S) authority")?;
+    if authority.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty())||input.contains('\\'){return Err("Invalid endpoint authority".into());}
+    let mut url=Url::parse(input).map_err(|e|e.to_string())?;
     let host=url.host_str().ok_or("Endpoint needs a hostname")?;
     let loopback=matches!(host,"localhost"|"127.0.0.1"|"[::1]"|"::1");
     if !(url.scheme()=="https" || url.scheme()=="http"&&loopback) || !url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some(){
@@ -49,7 +52,7 @@ pub fn response(provider:Provider,value:&Value)->Result<String,String>{
     let text=if provider==Provider::Anthropic{
         value.get("content").and_then(Value::as_array).map(|a|a.iter().filter(|v|v.get("type").and_then(Value::as_str)==Some("text")).filter_map(|v|v.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
     }else{value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned)};
-    text.filter(|s|!s.trim().is_empty()&&s.len()<=256*1024).ok_or("Provider returned no usable text".into())
+    text.filter(|s|!s.trim().is_empty()&&!s.contains('\0')&&s.len()<=256*1024).ok_or("Provider returned no usable text".into())
 }
 #[cfg(test)]
 mod tests{
@@ -89,6 +92,10 @@ mod endpoint_regression_tests{
         let mut c=AiConfig{endpoint:"https://example.org/v1/chat/completions/".into(),..Default::default()};
         assert_eq!(endpoint(&c).unwrap().as_str(),"https://example.org/v1/chat/completions");
         c.endpoint="https://exam\nple.org/v1".into();assert!(endpoint(&c).is_err());
+        for v in ["https:example.org/v1","https:///example.org/v1","https://example.org\\v1"]{c.endpoint=v.into();assert!(endpoint(&c).is_err(),"{v}");}
+    }
+    #[test]fn rejects_nul_in_provider_output(){
+        assert!(response(Provider::OpenAi,&json!({"choices":[{"message":{"content":"a\0b"}}]})).is_err());
     }
     #[test]fn anthropic_only_returns_text_blocks(){
         assert_eq!(response(Provider::Anthropic,&json!({"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"answer"}]})).unwrap(),"answer");
