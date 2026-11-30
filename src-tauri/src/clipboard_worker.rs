@@ -19,7 +19,7 @@ impl ReadError{
     }}
 }
 fn valid_request(r:&Request)->bool{
-    !(r.rich&&r.image_only)&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.is_empty()&&v.len()<=260&&!v.contains('\0'))
+    !(r.rich&&r.image_only)&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.trim().is_empty()&&v.trim()==v&&v.len()<=260&&!v.contains(['\\','/'])&&!v.chars().any(char::is_control))
 }
 pub fn serve()->io::Result<()>{
     worker_ipc::serve(MAX_REQUEST,MAX_RESPONSE,|r:Request|{

@@ -94,8 +94,8 @@ impl Settings {
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
         self.history_policy.validate()?;
-        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.is_empty()||s.len()>260||s.contains(['\\','/','\0'])){return Err("Use executable basenames for capture exclusions".into());}
-        if self.shortcut.trim().is_empty()||self.shortcut.len()>80{return Err("Invalid shortcut".into());}
+        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.trim().is_empty()||s.trim()!=s||s.len()>260||s.contains(['\\','/'])||s.chars().any(char::is_control)){return Err("Use executable basenames for capture exclusions".into());}
+        if self.shortcut.trim().is_empty()||self.shortcut.len()>80||self.shortcut.chars().any(char::is_control){return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
         if self.ai.model.len()>256{return Err("AI model name too long".into());}
         if self.ai_profiles.len()>12{return Err("Too many AI provider profiles".into());}
@@ -111,7 +111,7 @@ impl Settings {
         if self.extra_translation_languages.len()>8{return Err("Choose up to eight additional languages".into());}
         for lang in &self.extra_translation_languages{crate::translation_url("test",lang)?;}
         if self.disabled_builtin_groups.len()>5{return Err("Invalid built-in plugin groups".into());}
-        if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
+        if self.browser.len()>1024 || self.terminal_directory.len()>1024||self.browser.chars().any(char::is_control)||self.terminal_directory.chars().any(char::is_control) {return Err("Path too long".into());}
         if self.quick_apps.len()>30{return Err("Too many quick launch apps".into());}
         let mut quick_ids=std::collections::HashSet::new();for app in &self.quick_apps{app.validate()?;if !quick_ids.insert(&app.id){return Err("Duplicate quick launch ID".into());}}
         if self.actions.len()>100||self.plugins.len()>30||self.actions.len().saturating_add(self.plugins.iter().map(|p|p.actions.len()).sum::<usize>())>250{return Err("Too many extensions".into());}
@@ -299,5 +299,17 @@ mod widget_migration_tests{
     #[test]fn missing_order_uses_all_defaults(){
         let p:Profile=serde_json::from_str("{}").unwrap();
         assert_eq!(p.widget_order,DEFAULT_WIDGETS.to_vec());
+    }
+}
+
+#[cfg(test)]
+mod capture_validation_tests{
+    use super::*;
+    #[test]fn rejects_invisible_or_ambiguous_exclusions(){
+        let mut s=Settings::default();
+        for name in [" keepass.exe","keepass.exe ","keep\nass.exe","C:\\keepass.exe","\t"]{
+            s.excluded_apps=vec![name.into()];assert!(s.validate().is_err(),"{name:?}");
+        }
+        s.excluded_apps=vec!["KeePass.exe".into()];assert!(s.validate().is_ok());
     }
 }
