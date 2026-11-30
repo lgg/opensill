@@ -311,11 +311,12 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true;
+ let token="first",fail=false,persistence=true,failDiagnostics=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
    if(cmd==="display_info")return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
+   if(cmd==="diagnostics"){if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
@@ -336,17 +337,23 @@ async function settingsSmoke(page){
  fail=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(nodes.get("status").textContent.includes("changed elsewhere"),"stale settings conflict not surfaced");
  ensure(!nodes.get("editor-fields").disabled,"editor stayed disabled after conflict");
+ await nodes.get("diagnostics-refresh").click();
+ ensure(nodes.get("diagnostics").value.includes("ok"),"diagnostics not displayed");
+ failDiagnostics=true;await nodes.get("diagnostics-copy").click();
+ ensure(nodes.get("diagnostics").value===""&&!calls.some(c=>c.cmd==="copy_text"),"failed diagnostics retained or copied old report");
+ failDiagnostics=false;await nodes.get("diagnostics-copy").click();
+ ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text.includes("ok")),"diagnostics did not recover");
  persistence=false;await nodes.get("reload-settings").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"invalid settings left editable");
  ensure(nodes.get("status").textContent.includes("repair the file"),"invalid settings repair instructions missing");
  const before=calls.filter(c=>c.cmd==="save_settings").length;
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(calls.filter(c=>c.cmd==="save_settings").length===before,"invalid settings submitted");
- return 11;
+ return 14;
 }
 async function desktopSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
@@ -360,7 +367,7 @@ async function desktopSmoke(page){
      return {remaining:null,expired:false};
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
-   if(cmd==="quick_apps")return [];
+   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return [{id:"app-example",name:"Example",executable:"C:/example.exe"}];}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
@@ -390,9 +397,14 @@ async function desktopSmoke(page){
  nodes.get("volume").events.pointerdown();const prior=read;await intervals[2]();ensure(read===prior,"speaker polled during drag");
  windowEvents.pointerup();await intervals[2]();ensure(read>prior,"release outside slider blocked polling");
  nodes.get("volume").events.pointerdown();const priorBlur=read;windowEvents.blur();await intervals[2]();ensure(read>priorBlur,"window blur left dragging state active");
+ ensure(nodes.get("pinned").children.length===1,"initial pinned app missing");
+ failPins=true;await nodes.get("reload-pins").click();
+ ensure(nodes.get("pinned").children.length===0&&nodes.get("pin-app").disabled,"failed pin load left stale actions");
+ failPins=false;await nodes.get("reload-pins").click();
+ ensure(nodes.get("pinned").children.length===1&&!nodes.get("pin-app").disabled,"pin reload did not recover");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 18;
+ return 21;
 }
 async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

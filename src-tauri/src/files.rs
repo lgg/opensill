@@ -69,6 +69,9 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
+        // The folder picker can outlive the image utility. Do not start writing
+        // a batch that was cleared while the dialog was open.
+        app.state::<Files>().checked(&expected_token)?;
         let mut output=ImageOutput::default();
         if format=="pdf"{
             let pages=paths.iter().map(|p|{
@@ -134,6 +137,7 @@ fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,Str
     let mut output=OcrOutput::default();
     for path in paths{
         let result=recognize(path).and_then(|recognized|{
+            if recognized.contains('\0'){return Err("OCR returned text with an embedded NUL".into());}
             if recognized.trim().is_empty(){return Ok(None);}
             let section=if paths.len()==1{recognized}else{format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized)};
             if section.len()>OCR_LIMIT.saturating_sub(output.text.len()){return Err("Combined OCR output exceeds limit".into());}
@@ -176,6 +180,12 @@ mod ocr_tests{
         assert!(output.text.contains("first")&&output.text.contains("last"));
         assert!(!output.text.contains("error.png")&&!output.text.contains("empty.png"));
     }
+    #[test]fn invalid_ocr_does_not_poison_copyable_batch(){
+        let paths=["good.png","bad.png"].map(PathBuf::from);
+        let output=ocr_batch(&paths,|p|if p==Path::new("good.png"){Ok("valid".into())}else{Ok("bad\0text".into())});
+        assert_eq!((output.recognized,output.failed.len()),(1,1));
+        assert!(output.text.contains("valid"));assert!(!output.text.contains('\0'));
+    }
     #[test]fn oversized_result_does_not_discard_earlier_text(){
         let paths=["one.png","two.png"].map(PathBuf::from);
         let output=ocr_batch(&paths,|p|if p==Path::new("one.png"){Ok("small".into())}else{Ok("x".repeat(OCR_LIMIT))});
@@ -199,18 +209,32 @@ fn explorer_context(hwnd:isize,include_paths:bool)->Result<ExplorerContext,Strin
         .args(["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload]).creation_flags(0x08000000).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
     let Some(mut stdout)=child.stdout.take()else{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query unavailable".into());};
-    let reader=std::thread::spawn(move||{let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map(|_|bytes)});
+    let reader=match std::thread::Builder::new().name("explorer-output".into()).spawn(move||{
+        let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        if bytes.len()>256*1024{return Err("Explorer output exceeds limit".to_owned());}
+        Ok(bytes)
+    }){
+        Ok(reader)=>reader,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+    };
+    let mut reader=Some(reader);let mut output=None;
     let start=Instant::now();
     let status=loop{
+        if start.elapsed()>=Duration::from_secs(5){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query timed out".into());}
+        if reader.as_ref().is_some_and(|thread|thread.is_finished()){
+            match reader.take().unwrap().join(){
+                Ok(Ok(bytes))=>output=Some(bytes),
+                Ok(Err(e))=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);},
+                Err(_)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer output reader failed".into());}
+            }
+        }
         match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
-        if start.elapsed()>Duration::from_secs(5){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query timed out".into());}
         std::thread::sleep(Duration::from_millis(30));
     };
     drop(job);
-    while !reader.is_finished()&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(20));}
-    if !reader.is_finished(){return Err("Explorer output timed out".into());}
-    let bytes=reader.join().map_err(|_|"Explorer output reader failed")?.map_err(|e|e.to_string())?;
-    if !status.success()||bytes.len()>256*1024{return Err("Explorer query failed".into());}
+    while reader.as_ref().is_some_and(|thread|!thread.is_finished())&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(20));}
+    if start.elapsed()>=Duration::from_secs(5)||reader.as_ref().is_some_and(|thread|!thread.is_finished()){return Err("Explorer output timed out".into());}
+    let bytes=match reader{Some(thread)=>thread.join().map_err(|_|"Explorer output reader failed")??,None=>output.ok_or("Explorer output unavailable")?};
+    if !status.success(){return Err("Explorer query failed".into());}
     let mut result:ExplorerContext=serde_json::from_slice(&bytes).map_err(|_|"Cannot read Explorer context")?;
     if result.paths.len()>100||result.total<result.paths.len(){return Err("Invalid Explorer selection".into());}
     result.paths.retain(|p|local(p)&&(p.is_file()||p.is_dir()));result.folder=result.folder.filter(|p|local(p)&&p.is_dir());

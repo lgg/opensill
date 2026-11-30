@@ -24,6 +24,18 @@ function renderOrder(){
  }
 }
 
-async function diagnostics(){try{const report=await invoke("diagnostics");$("diagnostics").value=JSON.stringify(report,null,2);return true;}catch(e){$("status").textContent=String(e);return false;}}
-$("diagnostics-refresh").addEventListener("click",diagnostics);
-$("diagnostics-copy").addEventListener("click",async()=>{if(!await diagnostics())return;try{await invoke("copy_text",{text:$("diagnostics").value});$("status").textContent="Diagnostic report copied";}catch(e){$("status").textContent=String(e);}});
+let diagnosticsBusy=false;
+async function diagnostics(copy=false){
+ if(diagnosticsBusy)return;diagnosticsBusy=true;$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=true;
+ $("diagnostics").value="";
+ try{
+  const report=await invoke("diagnostics");const text=JSON.stringify(report,null,2);
+  if(!text)throw Error("Diagnostic report unavailable");
+  $("diagnostics").value=text;
+  if(copy){await invoke("copy_text",{text});$("status").textContent="Diagnostic report copied";}
+  else $("status").textContent="Diagnostic report refreshed";
+ }catch(e){$("status").textContent=String(e);}
+ finally{diagnosticsBusy=false;$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=false;}
+}
+$("diagnostics-refresh").addEventListener("click",()=>diagnostics());
+$("diagnostics-copy").addEventListener("click",()=>diagnostics(true));
