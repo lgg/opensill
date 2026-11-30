@@ -3,6 +3,8 @@ mod clipboard;
 mod displays;
 mod selection;
 mod history;
+mod audio;
+mod timer;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -196,6 +198,15 @@ fn system_history() -> Result<(),String> {
 }
 
 #[tauri::command]
+async fn microphone(toggle: bool) -> Result<bool,String> {
+    tauri::async_runtime::spawn_blocking(move || audio::microphone(toggle)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.elapsed() }
+#[tauri::command]
+fn timer_toggle(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.toggle() }
+
+#[tauri::command]
 fn media_key(action: String) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -225,9 +236,10 @@ fn main() {
         .manage(clipboard::ClipboardState::default())
         .manage(selection::SelectionState::default())
         .manage(history::History::default())
+        .manage(timer::CallTimer::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, media_key, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, quit])
         .setup(|app| {
             displays::reconcile(app.handle())?;
             displays::start(app.handle().clone());

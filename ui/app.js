@@ -8,6 +8,11 @@ let capture = true;
 let selection = true;
 let preferSelection = true;
 let signature = "";
+let pointerUntil = 0;
+let micPolling = false;
+let micBusy = false;
+let timerPolling = false;
+let timerBusy = false;
 async function run(work) {
   if (busy) return;
   busy = true;
@@ -58,11 +63,11 @@ async function change(action,text) {
   $("status").textContent = "Result copied to clipboard";
 }
 async function poll() {
-  if (polling || busy) return;
+  if (polling || busy || Date.now() < pointerUntil) return;
   polling = true;
   try {
     const [next, enabled, selectionEnabled] = await Promise.all([invoke("read_context",{preferSelection}),invoke("clipboard_enabled"),invoke("selection_enabled")]);
-    if (busy) return;
+    if (busy || Date.now() < pointerUntil) return;
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
@@ -92,4 +97,13 @@ $("source").addEventListener("click", () => {
 });
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
+// Do not replace a button between pointer-down and click if selection changes.
+$("actions").addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
+function showMic(muted){$("microphone").textContent=muted?"Mic muted":"Mic on";$("microphone").setAttribute("aria-pressed",String(muted));}
+async function pollMic(){if(micPolling||micBusy)return;micPolling=true;try{const v=await invoke("microphone",{toggle:false});if(!micBusy)showMic(v);}catch(_){if(!micBusy)$("microphone").textContent="Mic unavailable";}finally{micPolling=false;}}
+$("microphone").addEventListener("click",async()=>{if(micBusy||micPolling)return;micBusy=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;}});
+function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
+async function pollTimer(){if(timerPolling||timerBusy)return;timerPolling=true;try{const v=await invoke("timer_elapsed");if(!timerBusy)showTimer(v);}catch(_){}finally{timerPolling=false;}}
+$("timer").addEventListener("click",async()=>{if(timerBusy||timerPolling)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
 render(); clock(); setInterval(clock,1000); poll(); setInterval(poll,500);
+pollMic();setInterval(pollMic,2500);pollTimer();setInterval(pollTimer,1000);

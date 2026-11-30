@@ -22,7 +22,7 @@ fn connect(path: &Path) -> Result<Connection, String> {
     let db = Connection::open(path).map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_millis(250)).map_err(|e|e.to_string())?;
     db.execute_batch("PRAGMA secure_delete=ON;
-        CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE, copied_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE, copied_at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS history_time ON history(copied_at);").map_err(|e| e.to_string())?;
     db.execute("DELETE FROM history WHERE copied_at < ?1", [now()-TTL]).map_err(|e|e.to_string())?;
     Ok(db)

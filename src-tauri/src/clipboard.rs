@@ -54,9 +54,12 @@ impl ClipboardState {
             let mut last = None;
             let mut retry = 0;
             let mut observed_once = false;
+            let mut was_enabled = false;
             let mut record_change = false;
             loop {
                 if state.enabled() {
+                    if !was_enabled { observed_once = false; record_change = false; }
+                    was_enabled = true;
                     let seq = sequence();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     if force || seq != last {
@@ -87,7 +90,7 @@ impl ClipboardState {
                             }
                         }
                     }
-                }
+                } else { was_enabled = false; }
                 std::thread::sleep(Duration::from_millis(350));
             }
         });
