@@ -32,9 +32,9 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
-  button("Desktop",()=>invoke("show_desktop"));
+  if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
-  button("Images / PDF",()=>invoke("show_files"));
+  if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));
   if(activeApp.toLowerCase()==="explorer.exe")button("Selected Explorer images",()=>invoke("explorer_images"));
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
@@ -127,7 +127,7 @@ $("source").addEventListener("click", () => {
   poll();
 });
 $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
-async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.edge=p.edge;render();}catch(e){$("status").textContent=String(e);}}
+async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.edge=p.edge;document.body.dataset.contextFirst=String(p.context_first!==false);$("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;render();}catch(e){$("status").textContent=String(e);}}
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.

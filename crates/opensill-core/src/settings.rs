@@ -17,9 +17,10 @@ pub struct Profile {
     pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
     pub autohide:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
+    pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,show_media:true,show_clipboard:true,show_context:true } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]

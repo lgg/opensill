@@ -21,3 +21,49 @@ mod tests {
         assert_eq!(timer.toggle(),None);
     }
 }
+
+
+/// Countdown lives in Rust, not in a utility window. The deadline uses wall time so sleep
+/// and resume do not restart the countdown; notification delivery is once per generation.
+use std::time::SystemTime;
+#[derive(Default)]
+pub struct Countdown(Mutex<CountdownInner>);
+#[derive(Default)]
+struct CountdownInner{deadline:Option<SystemTime>,expired:bool}
+#[derive(Clone,serde::Serialize)]
+pub struct CountdownStatus{pub remaining:Option<u64>,pub expired:bool}
+impl Countdown{
+    pub fn start(&self,minutes:u32)->Result<(),String>{
+        if !(1..=1440).contains(&minutes){return Err("Choose 1–1440 minutes".into());}
+        let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        state.deadline=Some(SystemTime::now()+Duration::from_secs(u64::from(minutes)*60));state.expired=false;Ok(())
+    }
+    pub fn stop(&self){let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());*state=CountdownInner::default();}
+    pub fn status(&self)->CountdownStatus{
+        let s=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        CountdownStatus{remaining:s.deadline.map(|d|d.duration_since(SystemTime::now()).map(|t|t.as_secs()+u64::from(t.subsec_nanos()>0)).unwrap_or(0)),expired:s.expired}
+    }
+    fn expire(&self)->bool{
+        let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        if s.deadline.is_some_and(|d|d<=SystemTime::now()){
+            s.deadline=None;s.expired=true;true
+        }else{false}
+    }
+    pub fn worker(app:tauri::AppHandle){
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        std::thread::spawn(move||loop{
+            std::thread::sleep(Duration::from_millis(500));
+            if app.state::<Countdown>().expire(){
+                // Non-blocking native alert; the timer works even when utility windows close.
+                app.dialog().message("Time is up!").title("OpenSill — reminder").show(|_|{});
+            }
+        });
+    }
+}
+#[cfg(test)]
+mod countdown_tests{
+    use super::*;
+    #[test]fn validation_and_stop(){let t=Countdown::default();assert!(t.start(0).is_err());t.start(1).unwrap();assert!(t.status().remaining.unwrap()>0);t.stop();assert!(t.status().remaining.is_none());}
+    #[test]fn expires_once(){let t=Countdown::default();t.0.lock().unwrap().deadline=Some(SystemTime::now()-Duration::from_secs(1));assert!(t.expire());assert!(!t.expire());assert!(t.status().expired);}
+}

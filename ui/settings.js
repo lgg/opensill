@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let settings, current="";
-const flags=["enabled","autohide","show_media","show_clipboard","show_context"];
+const flags=["enabled","autohide","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first"];
 function profile(){return current?(settings.profiles[current]??=structuredClone(settings.default_profile)):settings.default_profile;}
 function capture(){const p=profile();for(const key of flags)p[key]=$(key).checked;p.edge=$("edge").value;p.thickness=Number($("thickness").value);p.theme=$("theme").value;}
 function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of ["edge","thickness","theme"])$(key).value=p[key];}
