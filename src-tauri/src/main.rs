@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
 mod clipboard_formats;
@@ -274,18 +275,17 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
     app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn panel_ids(app:tauri::AppHandle)->Vec<String>{
-    let mut ids:Vec<_>=app.webview_windows().into_keys().filter(|k|k.starts_with("panel-")).collect();
-    ids.sort();ids
-}
+fn panel_ids(app:tauri::AppHandle)->Vec<String>{app.state::<displays::DisplayState>().list().into_iter().map(|d|d.id).collect()}
+#[tauri::command]
+fn display_info(state:tauri::State<'_,displays::DisplayState>)->Vec<displays::DisplayInfo>{state.list()}
 #[tauri::command]
 async fn show_settings(app:tauri::AppHandle)->Result<(),String>{
     if let Some(w)=app.get_webview_window("utility-settings"){w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
     tauri::WebviewWindowBuilder::new(&app,"utility-settings",tauri::WebviewUrl::App("settings.html".into())).title("OpenSill — Settings").inner_size(560.,660.).build().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->(opensill_core::settings::Profile,String){
-    let s=state.get();(s.profile(window.label()).clone(),s.translation_language)
+fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>,display:tauri::State<'_,displays::DisplayState>)->(opensill_core::settings::Profile,String){
+    let s=state.get();let mut p=s.profile(window.label()).clone();if matches!(s.mode,opensill_core::settings::Mode::Hybrid)&&!display.focused(window.label()){p.show_context=false;}(p,s.translation_language)
 }
 #[tauri::command]
 fn active_application()->String{foreground::executable()}
@@ -370,11 +370,12 @@ fn main() {
         .manage(files::Files::default())
         .manage(ai::AiState::default())
         .manage(desktop::Desktop::default())
+        .manage(displays::DisplayState::default())
         .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, action_result, native_history_entries, native_history_restore, shorten_url, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, action_result, native_history_entries, native_history_restore, shorten_url, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
         })

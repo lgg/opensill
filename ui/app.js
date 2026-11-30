@@ -24,16 +24,16 @@ async function run(work) {
   busy = true;
   try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
 }
+let group="widgets";
 function button(name, fn) {
   const b = document.createElement("button");
-  b.textContent = name; b.addEventListener("click", () => run(fn)); $("actions").append(b);
+  b.textContent = name; b.addEventListener("click", () => run(fn)); $(group).append(b);
 }
 function render() {
-  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
-  $("actions").replaceChildren();
+  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;
+  $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
-  for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   button("Images / PDF",()=>invoke("show_files"));
   if(activeApp.toLowerCase()==="explorer.exe")button("Selected Explorer images",()=>invoke("explorer_images"));
   if(profile.show_clipboard){
@@ -41,7 +41,7 @@ function render() {
   button("Windows history (Win+V)", () => invoke("system_history"));
   }
   if(profile.show_media){
-  if(mediaTitle){const span=document.createElement("span");span.textContent=mediaTitle;span.title=mediaTitle;$("actions").append(span);}
+  if(mediaTitle){const span=document.createElement("span");span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
   button("Previous", () => invoke("media_key",{action:"previous"}));
   button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
   button("Next", () => invoke("media_key",{action:"next"}));
@@ -49,7 +49,10 @@ function render() {
   button("Volume +", () => invoke("media_key",{action:"volume_up"}));
   button("Speaker mute", () => invoke("media_key",{action:"mute"}));
   }
-  if (!profile.show_context || snapshot.kind === "empty") return;
+  group="actions";
+  if (!profile.show_context) return;
+  for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
+  if (snapshot.kind === "empty") return;
   const text = snapshot.text;
   button("AI actions…",()=>invoke("show_ai",{text}));
   button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
@@ -119,7 +122,7 @@ async function loadConfig(){try{const [p,t]=await invoke("panel_config");const k
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
-$("actions").addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
+for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
 window.addEventListener("focus",()=>{pointerUntil=Date.now()+30000;});
 window.addEventListener("blur",()=>{pointerUntil=0;});
 function showMic(muted){$("microphone").textContent=muted?"Mic muted":"Mic on";$("microphone").setAttribute("aria-pressed",String(muted));}
