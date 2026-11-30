@@ -263,11 +263,11 @@ fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { sta
 fn timer_toggle(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.toggle() }
 
 #[tauri::command]
-async fn media_key(action: String,state:tauri::State<'_,media_state::MediaState>) -> Result<(), String> {
+async fn media_key(action: String,expected_app:Option<String>,state:tauri::State<'_,media_state::MediaState>) -> Result<(), String> {
     let state=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         if matches!(action.as_str(),"play_pause"|"next"|"previous"){
-            match state.control(&action)?{
+            match state.control(&action,expected_app.as_deref())?{
                 Some(true)=>return Ok(()),
                 Some(false)=>return Err("The active media session rejected this action".into()),
                 None=>{} // No native session: retain the fixed media-key fallback.

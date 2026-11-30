@@ -7,14 +7,14 @@ use crate::{winrt::MediaInfo,system_clipboard::Item};
 const REQUEST_LIMIT:usize=64*1024;
 const RESPONSE_LIMIT:usize=512*1024;
 #[derive(Serialize,Deserialize)]
-enum Request{Media,MediaControl(String),Ocr(String),History,Restore(String)}
+enum Request{Media,MediaControl(String,Option<String>),Ocr(String),History,Restore(String)}
 #[derive(Serialize,Deserialize)]
 enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),History(Vec<Item>),Restored}
 type Reply=Result<Response,String>;
 fn valid(r:&Request)->bool{
     match r{
         Request::Media|Request::History=>true,
-        Request::MediaControl(s)=>matches!(s.as_str(),"play_pause"|"next"|"previous"),
+        Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|!a.is_empty()&&a.len()<=1024),
         Request::Ocr(s)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0'),
         Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
     }
@@ -24,7 +24,7 @@ pub fn serve()->io::Result<()>{
         if !valid(&r){return Err(crate::worker_ipc::invalid());}
         let result=match r{
             Request::Media=>crate::winrt::media().map(Response::Media),
-            Request::MediaControl(action)=>crate::winrt::media_control(&action).map(Response::Control),
+            Request::MediaControl(action,app)=>crate::winrt::media_control(&action,app.as_deref()).map(Response::Control),
             Request::Ocr(path)=>crate::winrt::ocr(std::path::Path::new(&path)).and_then(|text|{
                 if text.len()>256*1024{Err("OCR output exceeds limit".into())}else{Ok(Response::Text(text))}
             }),
@@ -54,8 +54,8 @@ impl Worker{
     pub fn media(&mut self)->Result<MediaInfo,String>{
         match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
-    pub fn control(&mut self,action:&str)->Result<Option<bool>,String>{
-        match self.ask(Request::MediaControl(action.into()),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
+    pub fn control(&mut self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
+        match self.ask(Request::MediaControl(action.into(),expected_app.map(str::to_owned)),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
     pub fn ocr(&mut self,path:&std::path::Path)->Result<String,String>{
         match self.ask(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into()),30)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
@@ -71,7 +71,7 @@ impl Worker{
 mod tests{
     use super::*;
     #[test]fn rejects_invalid_commands(){
-        assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into())));
-        assert!(valid(&Request::MediaControl("next".into())));assert!(valid(&Request::History));
+        assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));
+        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::History));
     }
 }

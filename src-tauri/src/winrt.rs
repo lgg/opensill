@@ -1,7 +1,7 @@
 //! Native Windows 10 media and OCR adapters. Initialize COM per blocking operation.
 use serde::{Serialize,Deserialize};
 #[derive(Clone,Default,Serialize,Deserialize)]
-pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool}
+pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool,pub can_toggle:bool,pub can_next:bool,pub can_previous:bool}
 #[cfg(windows)]
 pub(crate) struct Com;
 #[cfg(windows)]
@@ -20,8 +20,12 @@ pub fn media()->Result<MediaInfo,String>{
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let session=manager.GetCurrentSession().map_err(|_|"No active media session")?;
     let info=session.TryGetMediaPropertiesAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
-    let playing=session.GetPlaybackInfo().and_then(|v|v.PlaybackStatus()).map(|v|v==Status::Playing).unwrap_or(false);
-    Ok(MediaInfo{title:info.Title().map(|v|v.to_string_lossy()).unwrap_or_default(),artist:info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default(),app:session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default(),playing})
+    let playback=session.GetPlaybackInfo().map_err(|e|e.to_string())?;
+    let playing=playback.PlaybackStatus().map(|v|v==Status::Playing).unwrap_or(false);
+    let controls=playback.Controls().map_err(|e|e.to_string())?;
+    let can_toggle=controls.IsPlayPauseToggleEnabled().unwrap_or(false);
+    let can_next=controls.IsNextEnabled().unwrap_or(false);let can_previous=controls.IsPreviousEnabled().unwrap_or(false);
+    Ok(MediaInfo{title:info.Title().map(|v|v.to_string_lossy()).unwrap_or_default(),artist:info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default(),app:session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default(),playing,can_toggle,can_next,can_previous})
 }
 #[cfg(not(windows))]
 pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
@@ -43,11 +47,16 @@ pub fn ocr(path:&std::path::Path)->Result<String,String>{
 pub fn ocr(_: &std::path::Path)->Result<String,String>{Err("Windows adapter only".into())}
 
 #[cfg(windows)]
-pub fn media_control(action:&str)->Result<Option<bool>,String>{
+pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     let _com=Com::init()?;
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
-    let Ok(session)=manager.GetCurrentSession()else{return Ok(None)};
+    let Ok(session)=manager.GetCurrentSession()else{return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)}};
+    let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
+    if expected_app.is_some_and(|app|app!=actual){return Err("Media session changed; retry".into());}
+    let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;
+    let supported=match action{"play_pause"=>controls.IsPlayPauseToggleEnabled(),"next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),_=>return Err("Unknown media action".into())}.map_err(|e|e.to_string())?;
+    if !supported{return Ok(Some(false));}
     let result=match action{
         "play_pause"=>session.TryTogglePlayPauseAsync(),
         "next"=>session.TrySkipNextAsync(),
@@ -57,4 +66,4 @@ pub fn media_control(action:&str)->Result<Option<bool>,String>{
     Ok(Some(result))
 }
 #[cfg(not(windows))]
-pub fn media_control(_: &str)->Result<Option<bool>,String>{Err("Windows adapter only".into())}
+pub fn media_control(_: &str,_:Option<&str>)->Result<Option<bool>,String>{Err("Windows adapter only".into())}

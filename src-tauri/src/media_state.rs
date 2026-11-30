@@ -26,9 +26,9 @@ impl MediaState{
             std::thread::sleep(Duration::from_secs(3));
         });
     }
-    pub fn control(&self,action:&str)->Result<Option<bool>,String>{
+    pub fn control(&self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
         let mut worker=self.media_worker.try_lock().map_err(|_|"Media service is busy; retry")?;
-        let result=worker.control(action)?;
+        let result=worker.control(action,expected_app)?;
         if result==Some(true){self.value.lock().unwrap_or_else(|e|e.into_inner()).media=worker.media().ok();}
         Ok(result)
     }

@@ -6,7 +6,7 @@ let configKey="",statusKey="",mediaKey="";
 let targetToken=null;
 let activeApp="";
 let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
-let mediaTitle="";let mediaPlaying=null;let speaker=null;let speakerDragging=false;
+let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -41,7 +41,10 @@ function render() {
     clipboard:()=>{if(profile.show_clipboard){button("Clipboard history",()=>invoke("show_history"));button("Windows history (Win+V)",()=>invoke("system_history"));}},
     media:()=>{if(profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
-      button("Previous",()=>invoke("media_key",{action:"previous"}));button(mediaPlaying===null?"Play / pause":mediaPlaying?"Pause":"Play",()=>invoke("media_key",{action:"play_pause"}));button("Next",()=>invoke("media_key",{action:"next"}));
+      const expectedApp=mediaSession?.app||null;
+      for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaPlaying===null?"Play / pause":mediaPlaying?"Pause":"Play","play_pause",mediaSession?.can_toggle],["Next","next",mediaSession?.can_next]]){
+        if(!mediaSession||allowed!==false)button(label,()=>invoke("media_key",{action,expectedApp}));
+      }
       button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));
       if(speaker){
         const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
@@ -121,7 +124,7 @@ async function poll(){
     const nextMediaKey=JSON.stringify([media,nextSpeaker]);
     if(mediaKey!==nextMediaKey){
       mediaKey=nextMediaKey;mediaTitle=media?[media.title,media.artist].filter(Boolean).join(" — "):"";
-      mediaPlaying=media?media.playing:null;speaker=nextSpeaker;redraw=true;
+      mediaPlaying=media?media.playing:null;mediaSession=media;speaker=nextSpeaker;redraw=true;
     }
     if(!micBusy)showMic(data.media?.microphone??null);
     if(!timerBusy)showTimer(data.call_elapsed??null);
