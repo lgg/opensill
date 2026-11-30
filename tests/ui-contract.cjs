@@ -80,7 +80,12 @@ async function panelSmoke(page){
  await click("Copied files");ensure(calls.some(c=>c.cmd==="clipboard_paths"&&c.args.expectedSequence===456),"file action lost clipboard sequence");
  await click("Image tools");ensure(calls.some(c=>c.cmd==="clipboard_image_tools"&&c.args.expectedSequence===456),"image action lost clipboard sequence");
  await click("Save image");ensure(calls.some(c=>c.cmd==="save_clipboard_image"&&c.args.expectedSequence===456),"save action lost clipboard sequence");
- return 19;
+ responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:false,speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_toggle:true,can_next:true}}};
+ await api.poll();const widgets=nodes.get("widgets").children;
+ ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
+ const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
+ ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="next"&&c.args.expectedApp==="Player.App"),"media session identity not forwarded");
+ return 22;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
