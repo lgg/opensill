@@ -35,12 +35,16 @@ This document records source implementation and validation separately. The requi
 
 ## Additional source hardening
 
-- Clipboard: configurable retained item count, age and payload budget, persisted independently of recording opt-in; explicit full-text/path search without an additional plaintext index. Capture snapshots are tagged by generation; stale native reads are cancelled when focus, clipboard sequence or capture settings change. Optional rich history capture has a shorter timeout than lightweight capture.
+- Clipboard: configurable retained item count, age and payload budget, persisted independently of recording opt-in; explicit full-text/path search without an additional plaintext index. Capture snapshots are tagged by generation; stale native reads are cancelled when the owner, focus or capture settings change; clipboard sequence is sampled under the native lock after delayed rendering and checked again before publication. Optional rich history capture has a shorter timeout than lightweight capture.
 - Panels: optional CPU/RAM and countdown widgets, Windows history shortcut hidden by default, profile inheritance/reset, optimistic settings editor token to reject concurrent edits. Matching custom actions are cached across panels without retaining raw selection text; background loops share immutable settings snapshots.
 - Native audio endpoint calls use their own supervised worker; media publication remains inside the worker serialization gate. All external action confirmations share one native dialog guard.
 - Text: local whitespace/case/line-ending actions, explicit AI spelling/rewrite presets; path and text operations run outside synchronous IPC. Multiline Windows paths no longer classify as a single path.
 - Plugin manifests: bounded imports and atomic non-overwriting exports; errors opening a plugin result utility are returned to the caller.
 - A local Windows verification script is available at `scripts/verify-windows.ps1`. It only invokes already-installed tools, never creates a workflow or launches the interactive application.
+
+## Pre-CI source audit
+
+See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md) for the defect register, fixes, and Windows acceptance gate. The source review is not evidence of a successful native build.
 
 ## Known limitations and outstanding work
 
@@ -65,6 +69,6 @@ This document records source implementation and validation separately. The requi
 
 ## Evidence at the source-review checkpoint
 
-The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 110 literal command references and 292 literal DOM ID references matched 94 registered Rust handlers. Mock panel, plugin lifecycle, history and settings scenarios passed (29, five, nine and eight reported checks). Dynamic command dispatch is additionally exercised by the mock scenarios. These are not a browser/WebView2 or Rust integration run.
+The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 111 literal command references and 308 literal DOM ID references matched 95 registered Rust handlers. Mock panel, plugin lifecycle, history and settings scenarios passed (32, five, nine and eight reported checks). Dynamic command dispatch is additionally exercised by the mock scenarios. These are not a browser/WebView2 or Rust integration run.
 
 Rust unit, HTTP mock and Windows worker timeout/restart/cancellation tests were added but not executed: this environment lacks Cargo/Rust and cannot run Windows. No GitHub Actions workflows were created or executed. Do not request a runner until the owner approves the transition to build/acceptance.

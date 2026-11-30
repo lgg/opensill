@@ -1,0 +1,40 @@
+# Pre-CI source audit — 2026-11-30
+
+Scope: Windows 10 22H2 x64 MVP, issue #1. Baseline `f92e294d96961bf99ccfdc715cd45a8f75bd0446`. No workflow creation, CI execution, real runner, dependency installation or native build during this pass.
+
+## Findings and changes
+
+| Priority | Finding | Source correction |
+|---|---|---|
+| High | Stale context buttons and polling replies could survive a context change | Revalidate panel context before dispatch; discard outdated replies; clear failed context; add regression checks |
+| High | Exclusions could change while a clipboard/UIA request was pending | Tag captures and queued history writes with the exclusion-policy fingerprint; reject obsolete data |
+| High | Delayed clipboard rendering could increment the sequence during a healthy read | Sample sequence while holding clipboard lock; validate publication against owner and current sequence; respond to native notifications |
+| High | Pause could race a pending history transaction | Serialize generation invalidation with commit; move blocking pause work off main thread |
+| High | Local-path checks did not consistently exclude network drives, devices or alternate streams | Shared Windows path policy verifies drive type, syntax and canonical target; reuse across file, terminal, browser and executable actions |
+| High | Large image dimensions could cause allocation before validation | Apply decoder bounds, pixel budgets, per-file batch errors; respect orientation and flatten alpha for JPEG/PDF |
+| High | URL templates could vary authority; HTTP/RPC requests could be excessive | Fixed URL authority, control-character checks, bounded requests, loopback proxy bypass, process cleanup and explicit confirmations |
+| High | Corrupt preferences could be replaced with defaults | Disable persistence if initial read/validation fails; keep the original file; require correction and restart |
+| Medium | Failed provider switch left old endpoint with new provider | Restore provider on load failure, clear key, prevent actions until matching settings load; refuse empty result copy |
+| Medium | Provider errors or truncated responses could be accepted as complete | Explicit error/finish-reason validation |
+| Medium | Multiple external actions competed for one result channel | Acquire shared result lease before HTTP/RPC execution |
+| Medium | Explorer image selection lacked exact target validation | Verify target token, executable, PID and foreground after query |
+| Medium | Repeated focus shortcut, lost pointer release and redraws could impair interaction | Preserve valid same-panel target, recover focusability, bound pointer hold, restore scroll and stable action identities |
+| Medium | AppBar geometry and notifications were incomplete | Validate returned bounds; notify shell of activation/position changes; skip reconciliation during shutdown |
+| Medium | History UI could misreport capture and reopen dismissed details | Show actual capture status independently of recording opt-in; serialize initialization; ignore late detail responses |
+
+## Evidence
+
+- Source inspection covered the core, native adapters, worker IPC, UI command registration, settings, file and clipboard operations, custom actions, and relevant Windows API documentation.
+- JavaScript contract executed locally with a mock DOM/IPC: 10 pages, 111 literal command references, 308 literal DOM references, 95 Rust handlers. Reported mock checks: panel 32, actions 5, history 9, settings 8 (54 total).
+- Added/extended regression cases for stale panel dispatch, path syntax, invalid settings preservation, policy-gated history writes, AI errors and incomplete responses, and image processing. Rust tests were not run.
+- No successful Windows executable or Rust compile is established. Cargo/rustc unavailable in the local environment; direct repository checkout/dependency access unavailable.
+
+## Remaining gate before claiming MVP acceptance
+
+1. On the authorized Windows runner, use existing toolchain and WebView2; run core tests, desktop check/test and debug build with the local verification script. Resolve compiler and dependency errors, generate and verify Cargo.lock. Do not install tools automatically.
+2. Run real multi-monitor, mixed-DPI, AppBar, reconnect, negative-origin, focus and shutdown scenarios.
+3. Exercise delayed-render owners and busy clipboard managers, privacy flags, changed exclusions, cancellation, history opt-in/retention, clipboard image and file formats.
+4. Verify local and mapped drive paths, junctions and removable media; image limits/orientation/alpha and failure reports; terminal confirmations and exact targets.
+5. Exercise provider switching, real/mock AI endpoints, external plugin timeout/cleanup, media/microphone and utility windows; measure resource usage.
+
+Source review cannot establish runtime compatibility, eliminate all races or prove all possible defects absent. The path policy is not a filesystem sandbox or atomic authorization against symlink/reparse-point changes; canonicalization can itself touch a redirected target. UI context validation is a pre-dispatch guard rather than an atomic OS transaction. Trusted external programs are not sandboxed. Failed initial settings load deliberately prevents writes until the user fixes the file and restarts. Windows native history and UIA availability remain OS/provider-dependent. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for other roadmap limitations.
