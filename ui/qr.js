@@ -1,0 +1,1 @@
+"use strict"; (async()=>{try{const svg=await window.__TAURI__.core.invoke("qr_data");document.getElementById("qr").src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);document.getElementById("status").textContent="Generated locally";}catch(e){document.getElementById("status").textContent=String(e);}})();

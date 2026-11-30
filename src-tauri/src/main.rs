@@ -1,13 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
 mod displays;
+mod selection;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
 use tauri::Manager;
 
 #[tauri::command]
-fn read_context(state: tauri::State<'_, clipboard::ClipboardState>) -> clipboard::Snapshot {
+fn read_context(state: tauri::State<'_, clipboard::ClipboardState>, selected: tauri::State<'_, selection::SelectionState>, prefer_selection: bool) -> clipboard::Snapshot {
+    if prefer_selection {
+        if let Some(value) = selected.snapshot() { return value; }
+    }
     state.snapshot()
 }
+#[tauri::command]
+fn selection_enabled(state: tauri::State<'_, selection::SelectionState>) -> bool { state.enabled() }
+#[tauri::command]
+fn set_selection_enabled(state: tauri::State<'_, selection::SelectionState>, enabled: bool) { state.set_enabled(enabled); }
+
 #[tauri::command]
 fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>) { state.refresh(); }
 #[tauri::command]
@@ -48,9 +59,7 @@ fn make_qr(text: String) -> Result<String, String> {
     opensill_core::qr_svg(&text)
 }
 
-#[allow(dead_code)]
-fn terminal(text: String, confirmed: bool) -> Result<(), String> {
-    if !confirmed { return Err("Explicit confirmation required".into()); }
+fn terminal(text: String, cwd: std::path::PathBuf) -> Result<(), String> {
     let payload = opensill_core::powershell_payload(&text)?;
     #[cfg(windows)]
     {
@@ -58,13 +67,67 @@ fn terminal(text: String, confirmed: bool) -> Result<(), String> {
         let root = std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
         let exe = std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         std::process::Command::new(exe)
+            .current_dir(cwd)
             .args(["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", &payload])
             .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
             .spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(not(windows))]
-    { let _ = payload; Err("Windows adapter only".into()) }
+    { let _ = (payload, cwd); Err("Windows adapter only".into()) }
+}
+
+#[derive(Default)]
+struct DialogBusy(AtomicBool);
+struct DialogGuard<'a>(&'a AtomicBool);
+impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
+
+#[tauri::command]
+async fn confirm_terminal(app: tauri::AppHandle, text: String) -> Result<bool, String> {
+    // A real native confirmation is mandatory; webview cannot pass a boolean to bypass it.
+    if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err("Command preview supports 1–500 characters, without hidden control characters".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DialogBusy>();
+        if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
+        let _guard = DialogGuard(&state.0);
+        let cwd = app.path().home_dir().map_err(|e| e.to_string())?;
+        let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
+        let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
+        if yes { terminal(text,cwd)?; }
+        Ok(yes)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[derive(Default)]
+struct QrPreview(Mutex<Option<String>>);
+#[tauri::command]
+async fn show_qr(app: tauri::AppHandle, window: tauri::WebviewWindow, text: String) -> Result<(), String> {
+    let svg = opensill_core::qr_svg(&text)?;
+    let current = window.current_monitor().map_err(|e|e.to_string())?;
+    let store = app.state::<QrPreview>();
+    *store.0.lock().map_err(|_| "QR state unavailable")? = Some(svg);
+    if let Some(w) = app.get_webview_window("utility-qr") {
+        w.eval("window.location.reload()").map_err(|e|e.to_string())?;
+        w.set_focus().map_err(|e|e.to_string())?;
+        return Ok(());
+    }
+    let w = tauri::WebviewWindowBuilder::new(&app,"utility-qr",tauri::WebviewUrl::App("qr.html".into()))
+        .title("OpenSill — QR").inner_size(300.,330.).resizable(true).visible(false).build().map_err(|e|e.to_string())?;
+    if let Some(m) = current {
+        let area = m.work_area();
+        let size = w.outer_size().map_err(|e|e.to_string())?;
+        let x = area.position.x.saturating_add((area.size.width.saturating_sub(size.width)/2) as i32);
+        let y = area.position.y.saturating_add((area.size.height.saturating_sub(size.height)/2) as i32);
+        w.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
+    }
+    w.show().map_err(|e|e.to_string())?;
+    w.set_focus().map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn qr_data(state: tauri::State<'_, QrPreview>) -> Result<String,String> {
+    state.0.lock().map_err(|_| "QR state unavailable".to_string())?.clone().ok_or("QR unavailable".into())
 }
 
 #[tauri::command]
@@ -93,12 +156,17 @@ fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(clipboard::ClipboardState::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, media_key, quit])
+        .manage(selection::SelectionState::default())
+        .manage(DialogBusy::default())
+        .manage(QrPreview::default())
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, media_key, quit])
         .setup(|app| {
             displays::reconcile(app.handle())?;
             displays::start(app.handle().clone());
             app.state::<clipboard::ClipboardState>().start();
+            app.state::<selection::SelectionState>().start();
             Ok(())
         }).run(tauri::generate_context!()).expect("OpenSill startup failed");
 }

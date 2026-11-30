@@ -2,7 +2,8 @@
   "identifier": "panel",
   "description": "Local OpenSill panel; only core IPC",
   "windows": [
-    "panel-*"
+    "panel-*",
+    "utility-qr"
   ],
   "permissions": [
     "core:default"
