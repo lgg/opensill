@@ -264,3 +264,20 @@ Baseline `f874851`; corrected source head `890cf67`. No CI or Windows runner use
 | AI editor | Clear typed keys on endpoint changes; include unsaved keys in provider-switch confirmation. Disable result copying until a nonblank result exists and whenever inputs invalidate it. |
 
 Verification: 174 reported mock checks (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 13, images 12, history 32, QR 5, result 6), 5 checker self-tests. 10 UI pages, 96 matching definitions and registered Rust commands, 109 literal IPC names, 108 statically checked argument lists, 399 literal DOM references. Three new mock assertions executed successfully; three new Rust tests and additional URL regression cases written but not executed. Node v22.16.0 available; cargo/rustc unavailable in local environment. Native dependency resolution, compilation and Windows acceptance remain pending. No new definite compile blocker found by inspection. No acceptance criterion closed.
+
+
+## Explorer deadlines, utility state, clipboard Unicode and launcher transactions — 2026-11-30
+
+Baseline `52b4bbb`; corrected source head `c8482e4` (intermediate commits `8ad3383`, `fdb0cdb`, `206404e`). No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Explorer | Handle output-reader thread creation failure, observe oversized output or read errors before child completion, stop the job on failure, and reject results received after the five-second query deadline. |
+| Images and OCR | Revalidate image batch after the output directory picker; a window closed during the picker must not initiate an obsolete write. Reject NUL-containing OCR results per image without discarding successful images. |
+| Diagnostics | Serialize refresh/copy and clear stale report on read failure; keep recovery available. |
+| Launcher | Provide explicit reload after a failed read, remove obsolete rows and disable saving until loaded. Reject missing IDs and out-of-range moves under the settings writer lock, without persisting a partial mutation; refresh the list on mutation failure and preserve the error. |
+| Custom actions | Reject literal or percent-encoded dot segments in URL action paths, including after placeholder substitution; arbitrary text can be passed as a query parameter. Keep fixed origin validation. Prevent saving while an action draft or manifest approval is unresolved, require confirmation before replacing a draft, and provide a clear-draft control. |
+| Paths and display lifecycle | Revalidate the actual directory before opening, revealing or launching a terminal. Clear retained keyboard target and focusability when panel positioning or recovery hiding fails. |
+| Clipboard | Strict UTF-16 validation rejects unpaired surrogates instead of silently substituting text. Discard invalid text or file-drop parts independently, retaining valid other formats and the explicit image-availability indicator. |
+
+Verification at source head: all ten UI pages, 109 literal IPC names, 414 literal DOM references, 96 registered handlers; the backend source contract checked 96 matching definitions and 108 literal argument lists (one nonliteral list). 188 reported UI mock checks passed (panel 33, races 22, actions 16, desktop 23, settings 14, paths 12, AI 13, images 12, history 32, QR 5, result 6), plus 5 checker self-tests. 14 additional mock checks versus the prior 174 checkpoint. Rust regression tests written for OCR, URL segments, parent-directory handling, malformed UTF-16, rejected settings transaction and stale launcher moves; not executed. No Cargo/rustc available in the local environment, no native build or resolved dependency audit. Repository tree contains no Actions workflow and no Cargo.lock at this source head. Source inspection is not Windows acceptance; issue #1 remains open and no acceptance checkbox has been changed. Complete cross-platform trait extraction remains outstanding; Linux/macOS runtime adapters, registry signing and release packaging are later roadmap items.

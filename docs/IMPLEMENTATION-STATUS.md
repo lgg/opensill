@@ -145,3 +145,8 @@ Baseline `3bfa264`, source head `c925d80`. Preserve JSON tokens, enforce copy-co
 ## Plugin deadlines and text response checkpoint — 2026-11-30
 
 Baseline `f874851`, source head `890cf67`. Observe broken RPC input promptly, enforce response deadline, reject unusable HTTP/plugin text and malformed percent escapes, bind typed AI keys to the edited endpoint, disable empty-result copying. All 174 reported mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust tests written but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Explorer, clipboard Unicode and launcher recovery checkpoint — 2026-11-30
+
+Baseline `52b4bbb`, source head `c8482e4`. Harden Explorer output supervision, revalidate image batch after picker, retain valid OCR results, recover diagnostics and quick-app UI, reject ambiguous custom URL routes and unfinished editor drafts, revalidate actual local directory, clear stale panel focus state, reject malformed clipboard Unicode independently of other formats, and enforce atomic launcher mutation preconditions. All 188 reported UI mock checks and five checker self-tests passed; 96 registered command definitions, 108 literal IPC argument lists, 109 literal IPC names and 414 DOM references verified. Rust tests written but not executed. No CI or runner used, no Windows acceptance asserted. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
