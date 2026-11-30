@@ -1,10 +1,10 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,inspected=null,revision=null,fullQuery=null;
-function closeDetail(){inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
+let entries=[],busy=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0;
+function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
-async function inspect(id){const d=await invoke("history_detail",{id});inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
-async function run(work){if(busy)return;busy=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
+async function inspect(id){const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
+async function run(work){if(busy)return;busy=true;$("enabled").disabled=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("enabled").disabled=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
   $("entries").replaceChildren();
@@ -18,8 +18,9 @@ function render(){
     $("entries").append(li);
   }
 }
+async function updateCapture(){const enabled=await invoke("clipboard_enabled");$("capture-state").textContent=enabled?"Clipboard capture active":"Clipboard capture paused — no new records will be collected";}
 async function load(){
-  const queryAtStart=fullQuery;
+  await updateCapture();const queryAtStart=fullQuery;
   const rev=await invoke("history_revision");
   const [enabled,rows]=await Promise.all([invoke("history_enabled"),fullQuery===null?invoke("history_entries"):invoke("history_search",{query:fullQuery})]);
   if(queryAtStart!==fullQuery){revision=null;return;}
@@ -29,7 +30,7 @@ async function load(){
 }
 async function refreshIfChanged(){
   if(document.hidden||busy)return;
-  await run(async()=>{if(await invoke("history_revision")!==revision)await load();});
+  await run(async()=>{if(await invoke("history_revision")!==revision)await load();else await updateCapture();});
 }
 setInterval(refreshIfChanged,1000);
 $("enabled").addEventListener("change",()=>run(async()=>{try{await invoke("set_history_enabled",{enabled:$("enabled").checked});}finally{await load();}}));
@@ -44,7 +45,7 @@ $("full-search").addEventListener("click",()=>run(async()=>{
  fullQuery=query||null;await load();
 }));
 $("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(async()=>{fullQuery=$("search").value.trim()||null;await load();});}});
-run(load);
+run(async()=>{await load();await loadPolicy();});
 
 $("native-load").addEventListener("click",()=>run(async()=>{
     $("native-items").replaceChildren();
@@ -62,4 +63,4 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  await invoke("save_history_policy",{policy:{max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)}});
  await loadPolicy();await load();$("status").textContent="Retention settings saved";
 });});
-loadPolicy().catch(e=>$("status").textContent=String(e));
+

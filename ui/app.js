@@ -16,7 +16,8 @@ let selection = true;
 let preferSelection = true;
 let signature = "";
 let pointerUntil = 0;
-let pointerPressed=false;
+let pointerPressed=false,pointerPressedAt=0;
+function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000){pointerPressed=false;speakerDragging=false;}return pointerPressed||speakerDragging;}
 let micBusy = false;
 let timerBusy = false;
 async function run(work) {
@@ -127,11 +128,11 @@ function applyProfile(p){
   return true;
 }
 async function poll(){
-  if(polling||busy||speakerDragging||pointerPressed||Date.now()<pointerUntil||document.hidden)return;
+  if(polling||busy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
   polling=true;const epoch=interactionEpoch;
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
-    if(epoch!==interactionEpoch||busy||speakerDragging||pointerPressed||Date.now()<pointerUntil||document.hidden)return;
+    if(epoch!==interactionEpoch||busy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
     let redraw=applyProfile(data.profile);
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
@@ -180,9 +181,9 @@ $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
-for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerUntil=Date.now()+900;});
+for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
-window.addEventListener("blur",()=>{pointerPressed=false;pointerUntil=0;interactionEpoch++;signature="";poll();});
+window.addEventListener("blur",()=>{pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;signature="";poll();});
 function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));

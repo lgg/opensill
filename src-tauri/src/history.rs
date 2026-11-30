@@ -190,3 +190,9 @@ mod search_tests{
         assert!(h.search("missing").unwrap().is_empty());assert_eq!(h.search("").unwrap().len(),2);
     }
 }
+
+#[cfg(test)]
+mod policy_generation_tests {
+ use super::*;
+ #[test] fn obsolete_policy_rejects_pending_write(){let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();let g=h.generation();h.record_generation_if(&Bundle::text("obsolete"),g,||false).unwrap();assert!(h.entries().unwrap().is_empty());}
+}

@@ -20,7 +20,9 @@ impl Preferences{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         let path=dir.join("settings.json");
-        *self.path.lock().map_err(|_|"Settings unavailable")?=Some(path.clone());
+        // Leave persistence disabled until the existing file has been read and validated.
+        // A corrupt or incompatible settings file must not be overwritten by defaults.
+        *self.path.lock().map_err(|_|"Settings unavailable")?=None;
         if path.exists(){
             use std::io::Read;
             let mut bytes=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
@@ -28,6 +30,7 @@ impl Preferences{
             let value:Settings=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
             value.validate()?;self.publish(value);
         }
+        *self.path.lock().map_err(|_|"Settings unavailable")?=Some(path);
         Ok(())
     }
     pub fn shared(&self)->(Arc<Settings>,u64){
@@ -54,7 +57,7 @@ impl Preferences{
     }
     fn persist(&self,value:Settings)->Result<(),String>{
         value.validate()?;
-        let path=self.path.lock().map_err(|_|"Settings unavailable")?.clone().ok_or("No settings directory")?;
+        let path=self.path.lock().map_err(|_|"Settings unavailable")?.clone().ok_or("Settings unavailable: check the settings file and restart before saving")?;
         // Never hold the readers' lock during serialization, fsync or atomic replacement.
         let dir=path.parent().ok_or("No settings parent")?;
         let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
@@ -95,4 +98,10 @@ mod editor_tests{
         assert!(p.update_editor(&token,|s|s.translation_language="en".into()).is_err());
         assert_eq!(p.get().translation_language,"de");
     }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+ use super::*;
+ #[test] fn invalid_settings_are_never_overwritten(){let d=tempfile::tempdir().unwrap();let file=d.path().join("settings.json");std::fs::write(&file,b"{invalid").unwrap();let p=Preferences::default();assert!(p.init(d.path().into()).is_err());assert!(p.save(Settings::default()).is_err());assert_eq!(std::fs::read(&file).unwrap(),b"{invalid");}
 }
