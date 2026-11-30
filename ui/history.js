@@ -26,7 +26,12 @@ function render(){
     $("entries").append(li);
   }
 }
-async function updateCapture(epoch=dataEpoch){const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch)return;$("capture-state").textContent=enabled?"Clipboard capture active":"Clipboard capture paused — no new records will be collected";}
+async function updateCapture(epoch=dataEpoch){
+ try{
+  const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch)return;
+  $("capture-state").textContent=enabled===true?"Clipboard capture active":enabled===false?"Clipboard capture paused — no new records will be collected":"Clipboard capture status unavailable";
+ }catch(_){if(epoch===dataEpoch)$("capture-state").textContent="Clipboard capture status unavailable";}
+}
 function invalidateRows(){
  revision=null;entries=[];closeDetail();render();
 }

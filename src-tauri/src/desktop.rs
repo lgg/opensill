@@ -3,21 +3,29 @@ use std::{sync::{Arc,Mutex},time::Duration};
 #[derive(Clone,Default,Serialize)]
 pub struct Metrics{pub cpu:f32,pub memory_used:u64,pub memory_total:u64}
 #[derive(Clone,Default)]
-pub struct Desktop(Arc<Mutex<Metrics>>);
+pub struct Desktop(Arc<Mutex<Option<Metrics>>>);
+fn sample(cpu:f32,memory_used:u64,memory_total:u64)->Option<Metrics>{
+    if !cpu.is_finite()||!(0.0..=100.0).contains(&cpu)||memory_total==0||memory_used>memory_total{return None;}
+    Some(Metrics{cpu,memory_used,memory_total})
+}
 impl Desktop{
     pub fn start(&self){
         let state=self.clone();
         std::thread::spawn(move||{
             let mut system=sysinfo::System::new();
+            // CPU usage is a delta. Establish a baseline before publishing
+            // the first sample, instead of displaying invented zero usage.
+            system.refresh_cpu_usage();
+            std::thread::sleep(Duration::from_secs(2));
             loop{
                 system.refresh_cpu_usage();system.refresh_memory();
-                let next=Metrics{cpu:system.global_cpu_usage(),memory_used:system.used_memory(),memory_total:system.total_memory()};
+                let next=sample(system.global_cpu_usage(),system.used_memory(),system.total_memory());
                 *state.0.lock().unwrap_or_else(|e|e.into_inner())=next;
                 std::thread::sleep(Duration::from_secs(2));
             }
         });
     }
-    pub fn metrics(&self)->Metrics{self.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
+    pub fn metrics(&self)->Option<Metrics>{self.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
 }
 #[cfg(windows)]
 pub fn launch(id:&str)->Result<(),String>{
@@ -88,6 +96,13 @@ fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn metrics_are_unavailable_until_valid_sample(){
+        let state=Desktop::default();assert!(state.metrics().is_none());
+        for (cpu,used,total) in [(0.0,0,0),(f32::NAN,0,1),(101.0,1,1),(1.0,2,1)]{assert!(sample(cpu,used,total).is_none());}
+        assert!(sample(0.0,0,1024).is_some());
+        *state.0.lock().unwrap()=sample(35.0,512,1024);
+        assert_eq!(state.metrics().unwrap().cpu,35.0);
+    }
     #[test]fn move_pin_rejects_stale_or_invalid_moves(){
         let make=|id:&str|QuickApp{id:id.into(),name:id.into(),executable:"C:/app.exe".into()};
         let mut items=[make("a"),make("b")];

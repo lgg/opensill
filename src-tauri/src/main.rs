@@ -425,7 +425,7 @@ async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions
 #[tauri::command]
 fn media_info(state:tauri::State<'_,media_state::MediaState>)->Result<winrt::MediaInfo,String>{state.get().media.ok_or("No active media session".into())}
 #[tauri::command]
-fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->desktop::Metrics{state.metrics()}
+fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,id:String)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||desktop::launch_configured(&app,&id)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
@@ -606,7 +606,10 @@ fn main() {
             let handle=app.handle().clone();
             std::thread::spawn(move||{let _lease=shortcut_lease;if let Err(e)=register_shortcut(&handle,&shortcut){eprintln!("Global shortcut: {e}");}});
             match tray::install(app.handle()){Ok(())=>app.state::<Lifecycle>().tray_ready.store(cfg!(windows),Ordering::Release),Err(e)=>eprintln!("Tray unavailable: {e}")};
-            displays::reconcile(app.handle())?;
+            // Display enumeration can temporarily fail during startup, docking
+            // or resume. Preserve settings/tray access and let the existing
+            // reconciler retry, rather than abort the whole application.
+            if let Err(e)=displays::reconcile(app.handle()){eprintln!("Initial display reconciliation: {e}");}
             if app.state::<displays::DisplayState>().list().is_empty(){
                 let handle=app.handle().clone();
                 tauri::async_runtime::spawn(async move{let _=show_settings_at(handle,None).await;});

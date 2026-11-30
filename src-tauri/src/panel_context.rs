@@ -116,7 +116,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
         Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})
     };
-    let metrics=profile.show_metrics.then(||app.state::<crate::desktop::Desktop>().metrics());
+    let metrics=profile.show_metrics.then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
     let countdown=profile.show_countdown.then(||app.state::<crate::timer::Countdown>().status());
     PanelContext{context_stamp,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),

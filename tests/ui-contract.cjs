@@ -288,13 +288,15 @@ async function historySmoke(page){
  failRevision=false;
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
+  if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
   if(cmd==="history_available")return true;
   if(cmd==="history_enabled")return true;
   if(cmd==="history_entries")throw Error("database inaccessible");
   if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(brokenWindow,broken.document,()=>0);await settle();
- ensure(broken.nodes.get("enabled").checked&&!broken.nodes.get("enabled").disabled,"database error prevented opt-out");
+ ensure(broken.nodes.get("enabled").checked&&!broken.nodes.get("enabled").disabled,"database or capture-state error prevented opt-out");
+ ensure(broken.nodes.get("capture-state").textContent.includes("unavailable"),"capture error displayed as a known state");
  ensure(String(broken.nodes.get("max-items").value)==="100","database error prevented retention settings load");
  broken.nodes.get("enabled").checked=false;await broken.nodes.get("enabled").events.change();await settle();
  ensure(brokenCalls.some(c=>c.cmd==="set_history_enabled"&&!c.args.enabled),"database error blocked recording command");
@@ -332,7 +334,7 @@ async function historySmoke(page){
  ensure(String(recovery.nodes.get("max-items").value)==="40","ordinary poll overwrote unsaved limits");
  await recovery.nodes.get("retention").events.submit({preventDefault(){}});await settle();
  ensure(String(recovery.nodes.get("max-items").value)==="40"&&!recovery.nodes.get("save-limits").disabled&&recovery.nodes.get("status").textContent.includes("cleanup failed"),"partial persistence not reconciled");
- return 37;
+ return 38;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));

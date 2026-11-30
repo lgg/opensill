@@ -66,7 +66,9 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let session=match manager.GetCurrentSession(){
         Ok(session)=>session,
-        Err(e) if e.code().0==0x80004003u32 as i32=>{
+        // windows-core projects a successful null interface as Error::empty(),
+        // not an ordinary COM failure (such as access denied).
+        Err(e) if e.code()==windows::core::Error::empty().code()=>{
             return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)};
         }
         Err(e)=>return Err(format!("Cannot query current media session: {e}")),

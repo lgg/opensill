@@ -8,7 +8,7 @@ pub struct Monitor{width:u32,height:u32,scale:f64,focused:bool,status:String}
 pub struct Report{
     version:&'static str,platform:&'static str,monitors:Vec<Monitor>,settings_available:bool,
     clipboard:crate::clipboard::CaptureDiagnostics,selection_enabled:bool,
-    selection_status:&'static str,history_enabled:bool,history_available:bool,metrics:crate::desktop::Metrics,
+    selection_status:&'static str,history_enabled:bool,history_available:bool,metrics:Option<crate::desktop::Metrics>,
 }
 #[tauri::command]
 pub fn diagnostics(app:AppHandle)->Report{
