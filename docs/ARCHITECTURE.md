@@ -8,3 +8,7 @@
 - AI provider abstraction; external endpoints only, explicit consent, keyring, timeouts, no logs of content, no default request. Browser translation separate.
 - Plugin manifests with typed triggers/actions and permissions; versioned JSON-RPC for external processes, timeouts and failure isolation. Untrusted process is not a sandbox; document and restrict trust. No shell interpolation; command execution is explicit and previewed.
 - Tests: unit domain geometry/classification/encoding, mocked providers, Windows integration for mixed DPI, native clipboard, UIA, media; real hardware separately. No remote CI before approval.
+
+## Implementation checkpoint
+
+See [Implementation status and acceptance](IMPLEMENTATION-STATUS.md) for what is present in source and what still requires validation. Native display broadcasts complement periodic reconciliation; clipboard capture and history writes are separate workers, and explicit image decoding occurs outside the native lock. The current native reader can still be delayed by a Windows clipboard owner. External RPC lifetime containment is not a security sandbox.

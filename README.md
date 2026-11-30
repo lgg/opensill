@@ -5,14 +5,30 @@
 A free-to-use, source-available, context-aware desktop toolbar. Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsoft Store.
 
 ## Status
-Initial implementation; not yet a verified build or release. The complete MVP is tracked in [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap in [#2](https://github.com/lgg/opensill/issues/2).
 
-- [MVP](docs/MVP.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
-- Rust core + Tauri 2 host + replaceable local web UI.
-- Current first slice: shared automatic clipboard text inspection with pause/refresh and privacy markers, URL/path/JSON detection, browser translation, safe path/URL opening, JSON/Base64 transformations, panel geometry and multi-display windows with periodic topology reconciliation, and fixed Windows media/volume keys, default communications microphone mute and a shared manual call timer. QR preview, GitHub quick links, and PowerShell execution after a native confirmation (initially home directory) are wired to UI. Windows UI Automation selection capture is experimental and does not simulate Ctrl+C.
-- Current capture is text only; opt-in SQLite text history (100 entries, seven-day retention checked on access, disabled on each restart), and explicit Windows history shortcut are wired. No image/file/HTML/RTF history yet; display identity is provisional, selection support depends on the target application's UIA provider. Remaining acceptance items are not implemented or verified yet.
+Windows 10 MVP source implementation is in progress, with all seven context families represented in the code and UI. **No verified Windows build or release yet.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
+
+- [MVP](docs/MVP.md) · [Implementation status and acceptance](docs/IMPLEMENTATION-STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
+- Independent Rust domain core, Tauri 2 host, local static web UI.
+- Per-display panels, profiles, focus routing, edge placement, overlay/AppBar, appearance presets, widget order, autohide and keyboard navigation.
+- Selection and clipboard context, configurable browser translation, optional external AI, URLs/QR, GitHub links, Explorer selection, file paths, image resize/convert/compress, local OCR and PDF output.
+- Developer transformations, confirmed terminal and custom actions, call timer and supported controls, native media controls, volume, desktop utilities.
+- Optional local multi-format clipboard history with retention and privacy exclusions, optional Windows history integration and explicit clipboard writes.
+- Built-in action groups, configurable rules, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
+
+Source coverage is not proof of working native behavior. See the acceptance document for limits and remaining checks.
 
 ## Local development (Windows 10 22H2 x64)
-Install Rust MSVC toolchain, Visual Studio C++ Build Tools and WebView2 manually if absent. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). With Tauri CLI v2 installed, run `cargo tauri dev` from repository root; alternatively `cargo run -p opensill-desktop` uses the static UI. Core tests: `cargo test -p opensill-core`. No Node build is necessary for the first slice.
+
+Install Rust MSVC toolchain, Visual Studio C++ Build Tools and WebView2 manually if absent. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). From the repository root:
+
+```powershell
+cargo test -p opensill-core
+cargo check -p opensill-desktop
+cargo test -p opensill-desktop
+cargo run -p opensill-desktop
+```
+
+With Node.js available, run `node tests/ui-contract.cjs` for dependency-free UI contract and mocked interaction tests. No Node build is required to run the application.
 
 **CI policy:** no workflow files or remote CI runs until the owner explicitly authorizes and provides a runner. No license granted yet; see licensing policy.

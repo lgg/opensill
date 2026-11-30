@@ -23,3 +23,5 @@ AI: only external endpoints with user-configured keys/models; no bundled or auto
 Plugins: built-ins behind interfaces, custom action rules and manifest/SDK; no untrusted arbitrary code by default. Settings persisted, themes, edge/autohide, shortcuts, independent profiles. No telemetry, account, paywall or Store.
 
 Acceptance: core tests, local Windows build and smoke test, multi-monitor real testing including dock and mixed DPI; clipboard coexistence with PasteBar and Flow Launcher. No CI until explicit approval.
+
+Source status and reproducible acceptance steps: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). The acceptance requirements above are unchanged.
