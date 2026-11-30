@@ -2,3 +2,9 @@
 textarea,select{font:inherit;color:inherit;background:#324056;border:1px solid #61728b;border-radius:5px;padding:6px;max-width:100%}textarea{display:block;width:100%;margin-top:4px;resize:vertical}label input:not([type=checkbox]){max-width:100%;width:100%;display:block;margin-top:4px}
 
 [hidden]{display:none!important}#detail{border:1px solid #61728b;border-radius:8px;padding:10px;margin:10px 0}#detail pre{max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#thumbnail{max-width:100%;max-height:220px;object-fit:contain}button:disabled{opacity:.55;cursor:default}
+
+.calendar-nav{align-items:center;margin-bottom:8px}.calendar-nav strong{flex:1;text-align:center;min-width:100px}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:560px}
+.calendar-weekday{text-align:center;color:#bac9dc;font-size:12px;padding:4px 0}
+.calendar-grid button{min-width:0;padding:8px 0}.calendar-grid button[aria-current="date"]{border:2px solid #7cbdf2}
+.calendar-grid button.calendar-active{background:#2469a6;color:#fff}.calendar-grid button:focus-visible{outline:2px solid #c0e0ff;outline-offset:1px}

@@ -206,6 +206,14 @@ async function desktopSmoke(page){
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
+ nodes.get("calendar").value="2024-02-29";await nodes.get("calendar").events.change();
+ const days=()=>nodes.get("calendar-grid").children.filter(n=>n.dataset.date);
+ ensure(days().length===29&&days().at(-1).dataset.date==="2024-02-29","leap month rendered incorrectly");
+ await nodes.get("calendar-next").click();ensure(days().length===31&&days()[0].dataset.date==="2024-03-01","next month failed");
+ await nodes.get("calendar-prev").click();ensure(days().length===29,"previous month failed");
+ await days()[0].click();ensure(nodes.get("calendar").value==="2024-02-01","date selection not synchronized");
+ await days()[0].events.keydown({key:"ArrowLeft",preventDefault(){}});ensure(nodes.get("calendar").value==="2024-01-31","keyboard navigation across month boundary failed");
+ nodes.get("calendar").value="2023-02-29";await nodes.get("calendar").events.change();ensure(nodes.get("calendar").value==="2024-01-31","invalid date was accepted");
  const pending=intervals[2]();await settle();
  nodes.get("volume").value="70";
  const change=nodes.get("volume").events.change();await settle();
@@ -219,7 +227,7 @@ async function desktopSmoke(page){
  ensure(nodes.get("timer").textContent==="Stopped","stale countdown resurrected stopped timer");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 6;
+ return 12;
 }
 module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke};
 if(typeof require==="function"&&require.main===module){

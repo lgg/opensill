@@ -1,7 +1,60 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let timerPolling=false,timerBusy=false,timerEpoch=0;
-const now=new Date();$("calendar").value=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
+
+function dateKey(d){return [String(d.getFullYear()).padStart(4,"0"),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");}
+function parseDate(value){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return null;
+ const [year,month,day]=value.split("-").map(Number);
+ if(year<1900||year>9999)return null;
+ const date=new Date(year,month-1,day,12);
+ return dateKey(date)===value?date:null;
+}
+let selectedDate=new Date(),visibleMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1,12);
+const weekdayFormatter=new Intl.DateTimeFormat(undefined,{weekday:"short"});
+const dayFormatter=new Intl.DateTimeFormat(undefined,{dateStyle:"full"});
+const monthFormatter=new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long"});
+function renderCalendar(focusDay=false){
+ const today=dateKey(new Date()),selected=dateKey(selectedDate);
+ $("calendar").value=selected;
+ $("calendar-month").textContent=monthFormatter.format(visibleMonth);
+ $("calendar-selected").textContent=dayFormatter.format(selectedDate);
+ $("calendar-prev").disabled=visibleMonth.getFullYear()===1900&&visibleMonth.getMonth()===0;
+ $("calendar-next").disabled=visibleMonth.getFullYear()===9999&&visibleMonth.getMonth()===11;
+ const root=$("calendar-grid");root.replaceChildren();
+ for(let i=0;i<7;i++){
+  const name=document.createElement("span");name.className="calendar-weekday";
+  name.textContent=weekdayFormatter.format(new Date(2024,0,1+i,12));root.append(name);
+ }
+ const blanks=(visibleMonth.getDay()+6)%7;
+ for(let i=0;i<blanks;i++){const blank=document.createElement("span");blank.setAttribute("aria-hidden","true");root.append(blank);}
+ const y=visibleMonth.getFullYear(),m=visibleMonth.getMonth(),days=new Date(y,m+1,0,12).getDate();
+ for(let d=1;d<=days;d++){
+  const date=new Date(y,m,d,12),key=dateKey(date),button=document.createElement("button");
+  button.type="button";button.textContent=String(d);button.dataset.date=key;
+  button.setAttribute("aria-label",dayFormatter.format(date));button.setAttribute("aria-pressed",String(key===selected));
+  if(key===selected)button.className="calendar-active";
+  if(key===today)button.setAttribute("aria-current","date");
+  button.addEventListener("click",()=>selectDate(date,true));
+  button.addEventListener("keydown",event=>{
+    const delta={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key];
+    if(delta===undefined)return;event.preventDefault();
+    const next=new Date(y,m,d+delta,12);if(next.getFullYear()>=1900&&next.getFullYear()<=9999)selectDate(next,true);
+  });
+  root.append(button);if(focusDay&&key===selected)button.focus({preventScroll:true});
+ }
+}
+function selectDate(date,focusDay=false){selectedDate=date;visibleMonth=new Date(date.getFullYear(),date.getMonth(),1,12);renderCalendar(focusDay);}
+function moveMonth(delta){
+ const next=new Date(visibleMonth.getFullYear(),visibleMonth.getMonth()+delta,1,12);
+ if(next.getFullYear()<1900||next.getFullYear()>9999)return;
+ visibleMonth=next;renderCalendar();
+}
+$("calendar-prev").addEventListener("click",()=>moveMonth(-1));
+$("calendar-next").addEventListener("click",()=>moveMonth(1));
+$("calendar-today").addEventListener("click",()=>selectDate(new Date()));
+$("calendar").addEventListener("change",()=>{const date=parseDate($("calendar").value);if(date)selectDate(date);else renderCalendar();});
+renderCalendar();
 for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
  const b=document.createElement("button");b.textContent=name;b.addEventListener("click",async()=>{try{await invoke("quick_launch",{id});}catch(e){$("status").textContent=String(e);}});$("launch").append(b);
 }
