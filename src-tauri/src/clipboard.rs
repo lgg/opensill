@@ -2,7 +2,7 @@
 use opensill_core::{classify, ContextKind};
 use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
-use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{sync::{Arc, Mutex, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
@@ -27,6 +27,7 @@ pub struct ClipboardState {
     snapshot: Arc<Mutex<Snapshot>>,
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
+    generation:Arc<AtomicU64>,
     reading_since:Arc<Mutex<Option<std::time::Instant>>>,
     reader:Arc<Mutex<crate::clipboard_worker::Reader>>,
 }
@@ -36,6 +37,7 @@ impl Default for ClipboardState {
             snapshot: Arc::new(Mutex::new(Snapshot::empty("waiting"))),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
+            generation:Arc::new(AtomicU64::new(0)),
             reading_since:Arc::new(Mutex::new(None)),
             reader:Arc::new(Mutex::new(crate::clipboard_worker::Reader::default())),
         }
@@ -55,7 +57,7 @@ impl ClipboardState {
     }
     pub fn enabled(&self) -> bool { self.enabled.load(Ordering::Acquire) }
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Release);
+        if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
         if !enabled { self.publish(Snapshot::empty("paused")); }
         self.refresh();
     }
@@ -79,6 +81,7 @@ impl ClipboardState {
             let mut was_enabled = false;
             let mut record_change = false;
             let mut generation=history.generation();
+            let mut capture_generation=state.generation.load(Ordering::Acquire);
             loop {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; }
@@ -88,6 +91,7 @@ impl ClipboardState {
                     if force || seq != last {
                         if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); generation=history.generation(); }
                         else if force { record_change = false; }
+                        capture_generation=state.generation.load(Ordering::Acquire);
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
                         state.publish(Snapshot::empty("reading"));
@@ -102,7 +106,7 @@ impl ClipboardState {
                         match result {
                             Ok((mut value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
-                                if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
+                                if sequence()==seq && !state.refresh.load(Ordering::Acquire)&&state.generation.load(Ordering::Acquire)==capture_generation {
                                     if record_change && state.enabled() && !bundle.parts.is_empty() {
                                         // No clipboard lock is held by this point. Failure never stops capture.
                                         if record_tx.try_send((bundle,generation)).is_err(){eprintln!("Clipboard history queue full or unavailable");}

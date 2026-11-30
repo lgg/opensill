@@ -50,7 +50,8 @@ fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>) { state.r
 #[tauri::command]
 fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool { state.enabled() }
 #[tauri::command]
-fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>, enabled: bool) {
+fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool) {
+    if !enabled{history.cancel_pending();}
     state.set_enabled(enabled);
 }
 
@@ -237,13 +238,9 @@ async fn history_entries(state: tauri::State<'_, history::History>) -> Result<Ve
     tauri::async_runtime::spawn_blocking(move || h.entries()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_copy(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
-    #[cfg(windows)]
-    let owner=window.hwnd().map_err(|e|e.to_string())?.0 as isize;
-    #[cfg(not(windows))]
-    let owner={let _=window;0isize};
+async fn history_copy(state:tauri::State<'_,history::History>,id:i64)->Result<(),String>{
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || clipboard_write::bundle(h.get(id)?,owner)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||clipboard_write::bundle(h.get(id)?)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_detail(state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{
@@ -346,6 +343,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         if result.is_ok()&&new!=old{let _=clone.global_shortcut().unregister(old.as_str());}
         result
     }).await.map_err(|e|e.to_string())??;
+    app.state::<history::History>().cancel_pending();
     app.state::<clipboard::ClipboardState>().refresh();
     app.state::<selection::SelectionState>().invalidate();
     let handle=app.clone();
@@ -473,6 +471,9 @@ fn main() {
     }
     if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-selection-worker"){
         std::process::exit(if selection_worker::serve().is_ok(){0}else{1});
+    }
+    if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-clipboard-writer"){
+        std::process::exit(if clipboard_write::serve().is_ok(){0}else{1});
     }
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

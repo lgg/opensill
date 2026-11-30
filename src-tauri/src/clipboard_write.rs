@@ -1,24 +1,65 @@
-//! Serialize explicit writes within OpenSill. The capture worker never calls this module.
-use std::{sync::Mutex,time::Duration};
-static WRITER:Mutex<()>=Mutex::new(());
-pub fn text(text:String)->Result<(),String>{
-    if text.len()>512*1024{return Err("Text exceeds clipboard write limit".into());}
-    let _guard=WRITER.lock().map_err(|_|"Clipboard writer unavailable")?;
-    let mut last=String::new();
-    for delay in [0,30,80]{
-        if delay>0{std::thread::sleep(Duration::from_millis(delay));}
-        match arboard::Clipboard::new().and_then(|mut c|c.set_text(text.clone())){
-            Ok(())=>return Ok(()),
-            Err(e)=>last=e.to_string(),
-        }
-    }
-    Err(format!("Clipboard write failed: {last}"))
+//! Explicit writes are isolated from capture. The native writer owns a message-only
+//! window on a dedicated message-loop thread, so another clipboard application can
+//! replace its fully rendered content without waiting for our pipe reader.
+use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
+use std::sync::Mutex;
+static WRITER:Mutex<Writer>=Mutex::new(Writer::new());
+struct Writer{
+    #[cfg(windows)]
+    client:Option<crate::worker_ipc::Client<Bundle,Result<(),String>>>,
 }
-pub fn bundle(value:crate::clipboard_formats::Bundle,owner:isize)->Result<(),String>{
-    let _guard=WRITER.lock().map_err(|_|"Clipboard writer unavailable")?;
-    crate::clipboard_formats::restore(value,owner)
+impl Writer{
+    const fn new()->Self{Self{#[cfg(windows)]client:None}}
+    fn write(&mut self,value:Bundle)->Result<(),String>{
+        value.validate()?;
+        #[cfg(windows)]{
+            use crate::worker_ipc::{Client,TransportError};
+            let client=self.client.get_or_insert_with(Client::default);
+            client.request("--opensill-clipboard-writer",value,MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3))
+                .map_err(|e|match e{
+                    TransportError::Timeout=>"Clipboard write timed out; contents may have changed. Check before retrying.",
+                    TransportError::Unavailable=>"Clipboard writer unavailable; retry.",
+                }.to_string())?
+        }
+        #[cfg(not(windows))]{let _=value;Err("Windows adapter only".into())}
+    }
+}
+pub fn text(text:String)->Result<(),String>{
+    if text.len()>512*1024||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
+    bundle(Bundle::text(&text))
+}
+pub fn bundle(value:Bundle)->Result<(),String>{
+    let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
+    writer.write(value)
 }
 pub fn native_history(id:&str)->Result<(),String>{
-    let _guard=WRITER.lock().map_err(|_|"Clipboard writer unavailable")?;
+    if id.is_empty()||id.len()>1024{return Err("Invalid Windows history item".into());}
+    let _guard=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
     crate::system_clipboard::restore(id)
+}
+#[cfg(windows)]
+pub fn serve()->std::io::Result<()>{
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let(tx,rx)=std::sync::mpsc::sync_channel::<Option<isize>>(1);
+    std::thread::spawn(move||{
+        let class:Vec<u16>="STATIC".encode_utf16().chain(Some(0)).collect();
+        unsafe{
+            let hwnd=CreateWindowExW(0,class.as_ptr(),std::ptr::null(),0,0,0,0,0,HWND_MESSAGE,std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null());
+            if hwnd.is_null(){let _=tx.send(None);return;}
+            if tx.send(Some(hwnd as isize)).is_err(){DestroyWindow(hwnd);return;}
+            let mut msg:MSG=std::mem::zeroed();
+            while GetMessageW(&mut msg,std::ptr::null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
+            DestroyWindow(hwnd);
+        }
+    });
+    let owner=rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten().ok_or_else(crate::worker_ipc::invalid)?;
+    crate::worker_ipc::serve(MAX_PAYLOAD+4096,4096,|value:Bundle|{
+        Ok(crate::clipboard_formats::restore(value,owner))
+    })
+}
+#[cfg(not(windows))]
+pub fn serve()->std::io::Result<()>{Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Windows adapter only"))}
+#[cfg(test)]
+mod tests{
+    #[test]fn rejects_nul_before_native_write(){assert!(super::text("a\0b".into()).is_err());}
 }

@@ -21,10 +21,10 @@ fn connect(path:&Path)->Result<Connection,String>{
     let legacy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if legacy{
         let tx=db.transaction().map_err(|e|e.to_string())?;
-        let old={let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE copied_at>=?1 ORDER BY copied_at,id").map_err(|e|e.to_string())?;
+        let old={let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE copied_at>=?1 AND length(CAST(text AS BLOB))<=262144 ORDER BY copied_at DESC,id DESC LIMIT 100").map_err(|e|e.to_string())?;
             let rows=stmt.query_map([now()-TTL],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
-        for(text,at)in old{insert(&tx,&Bundle::text(&text),at)?;}
+        for(text,at)in old.into_iter().rev(){if !text.contains('\0'){insert(&tx,&Bundle::text(&text),at)?;}}
         tx.execute("DROP TABLE history",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
@@ -57,6 +57,7 @@ impl History{
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
     pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}Ok(())}
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?)?;op(&mut db)}
+    pub fn cancel_pending(&self){self.generation.fetch_add(1,Ordering::AcqRel);}
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
     pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{
@@ -68,6 +69,7 @@ impl History{
             tx.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[MAX_ITEMS]).map_err(|e|e.to_string())?;
             // Keep the newest contiguous set whose combined payload fits the budget.
             tx.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[MAX_DB_BYTES]).map_err(|e|e.to_string())?;
+            if !self.enabled()||self.generation()!=generation{return Ok(());}
             tx.commit().map_err(|e|e.to_string())
         })
     }
