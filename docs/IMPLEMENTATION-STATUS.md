@@ -141,3 +141,7 @@ Baseline `6aad38e`, source head `3f41021`. Bound encoded output writes and seeks
 ## Lossless transforms and retention recovery checkpoint — 2026-11-30
 
 Baseline `3bfa264`, source head `c925d80`. Preserve JSON tokens, enforce copy-compatible transform limits, reject ambiguous HTTP URLs, require loaded retention policy before destructive edits and recover actual limits after partial save failures. All 171 reported UI mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Three Rust regression tests added but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Plugin deadlines and text response checkpoint — 2026-11-30
+
+Baseline `f874851`, source head `890cf67`. Observe broken RPC input promptly, enforce response deadline, reject unusable HTTP/plugin text and malformed percent escapes, bind typed AI keys to the edited endpoint, disable empty-result copying. All 174 reported mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust tests written but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).

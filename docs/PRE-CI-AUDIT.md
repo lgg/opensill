@@ -250,3 +250,17 @@ Baseline `3bfa264`; corrected source head `c925d80`. No CI or Windows runner use
 | Retention save recovery | A save that persisted settings but failed cleanup could leave displayed limits uncertain. Reload the persisted policy on error, keep the original error visible, and invalidate history revision. |
 
 Verification: 171 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 32, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 393 literal DOM references. Six new mock assertions executed successfully; three Rust regression tests added but not executed. Locally node v22.16.0 available; cargo/rustc unavailable. The serde_json feature change is not compiled or dependency-resolved yet. Native compilation and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
+
+## Plugin deadlines, text responses and AI editor audit — 2026-11-30
+
+Baseline `f874851`; corrected source head `890cf67`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Plugin RPC | A failed stdin writer was not noticed until process exit or timeout. Observe completed writer errors during supervision and terminate the job immediately. Check the deadline before accepting child completion and after pipe cleanup. |
+| Plugin text | Reject embedded NUL in a JSON-RPC text result before returning it to the clipboard-oriented UI. |
+| HTTP actions | Reject invalid UTF-8 rather than silently replacing bytes; reject embedded NUL. The action result window supports text, not binary responses. |
+| URL decode | Reject incomplete and non-hex percent escapes rather than silently preserving malformed input. |
+| AI editor | Clear typed keys on endpoint changes; include unsaved keys in provider-switch confirmation. Disable result copying until a nonblank result exists and whenever inputs invalidate it. |
+
+Verification: 174 reported mock checks (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 13, images 12, history 32, QR 5, result 6), 5 checker self-tests. 10 UI pages, 96 matching definitions and registered Rust commands, 109 literal IPC names, 108 statically checked argument lists, 399 literal DOM references. Three new mock assertions executed successfully; three new Rust tests and additional URL regression cases written but not executed. Node v22.16.0 available; cargo/rustc unavailable in local environment. Native dependency resolution, compilation and Windows acceptance remain pending. No new definite compile blocker found by inspection. No acceptance criterion closed.
