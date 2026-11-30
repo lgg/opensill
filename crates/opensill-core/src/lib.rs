@@ -9,11 +9,7 @@ pub enum ContextKind { Empty, Text, Url, Path, Json }
 pub fn classify(text: &str) -> ContextKind {
     let s = text.trim();
     if s.is_empty() { return ContextKind::Empty; }
-    if let Ok(u) = Url::parse(s) {
-        if matches!(u.scheme(), "https" | "http") && u.host_str().is_some() {
-            return ContextKind::Url;
-        }
-    }
+    if safe_http_url(s).is_ok() {return ContextKind::Url;}
     let s=unquote_path(s);
     let b = s.as_bytes();
     if !s.chars().any(char::is_control)&&((b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
@@ -31,7 +27,7 @@ pub fn unquote_path(s:&str)->&str{
 
 pub fn translation_url(text: &str, target: &str) -> Result<String, String> {
     if text.trim().is_empty() || text.len() > 8_000 { return Err("Select 1–8000 bytes of text".into()); }
-    if target.is_empty() || target.len() > 16 || !target.bytes().all(|c| c.is_ascii_alphabetic() || c == b'-') {
+    if target.is_empty() || target.len() > 16 || target.split('-').any(|p|p.is_empty()||!p.bytes().all(|c|c.is_ascii_alphabetic())) {
         return Err("Invalid language".into());
     }
     let mut url = Url::parse("https://translate.google.com/").map_err(|e| e.to_string())?;
@@ -40,7 +36,9 @@ pub fn translation_url(text: &str, target: &str) -> Result<String, String> {
 }
 
 pub fn safe_http_url(s: &str) -> Result<String, String> {
-    let url = Url::parse(s.trim()).map_err(|e| e.to_string())?;
+    let s=s.trim();
+    if s.len()>32*1024||s.chars().any(char::is_control){return Err("Invalid URL length or hidden control character".into());}
+    let url = Url::parse(s).map_err(|e| e.to_string())?;
     if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
         return Err("Only HTTP(S) URLs without credentials are supported".into());
     }
@@ -91,6 +89,9 @@ mod tests {
         assert_eq!(classify("C:\\a.txt\nC:\\b.txt"),ContextKind::Text);
         assert_eq!(classify(r#""C:\Users\My Files""#), ContextKind::Path);
         assert!(safe_http_url("file:///C:/a.exe").is_err());
+        assert!(safe_http_url("https://exam\nple.org").is_err());
+        assert_eq!(classify("https://exam\nple.org"),ContextKind::Text);
+        assert!(translation_url("hello","--").is_err());
         assert!(safe_http_url("https://user:pass@example.com").is_err());
     }
     #[test] fn translation_encodes_data_not_parameters() {

@@ -96,7 +96,7 @@ impl Settings {
         if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
         if self.quick_apps.len()>30{return Err("Too many quick launch apps".into());}
         let mut quick_ids=std::collections::HashSet::new();for app in &self.quick_apps{app.validate()?;if !quick_ids.insert(&app.id){return Err("Duplicate quick launch ID".into());}}
-        if self.actions.len()>100||self.plugins.len()>30{return Err("Too many extensions".into());}
+        if self.actions.len()>100||self.plugins.len()>30||self.actions.len().saturating_add(self.plugins.iter().map(|p|p.actions.len()).sum::<usize>())>250{return Err("Too many extensions".into());}
         let mut ids=std::collections::HashSet::new();
         for a in &self.actions{a.validate()?;if !ids.insert(&a.id){return Err("Duplicate custom action ID".into());}}
         ids.clear();for p in &self.plugins{p.validate()?;if !ids.insert(&p.id){return Err("Duplicate plugin ID".into());}}

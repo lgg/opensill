@@ -7,13 +7,15 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str,fil
     if !crate::local_path::existing(path)||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Plugin must be an existing absolute .exe".into());}
     if text.len()>64*1024||app.len()>260||files.len()>100||files.iter().map(|p|p.len()).sum::<usize>()>64*1024{return Err("Plugin input too large".into());}
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
-    let mut command=Command::new(path);command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if payload.len()>LIMIT as usize{return Err("Encoded plugin input exceeds limit".into());}
+    let mut command=Command::new(path);if let Some(parent)=path.parent(){command.current_dir(parent);}command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
     let mut child=command.spawn().map_err(|e|e.to_string())?;
     if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
-    let mut input=child.stdin.take().ok_or("Plugin input unavailable")?;
-    let mut output=child.stdout.take().ok_or("Plugin output unavailable")?;
+    let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
+        (Some(input),Some(output))=>(input,output),_=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin pipes unavailable".into());}
+    };
     // No deadlock if the plugin writes output before reading stdin.
     let writer=std::thread::spawn(move||{input.write_all(&payload)?;input.write_all(b"\n")});
     let reader=std::thread::spawn(move||{let mut data=Vec::new();output.by_ref().take(LIMIT+1).read_to_end(&mut data).map(|_|data)});

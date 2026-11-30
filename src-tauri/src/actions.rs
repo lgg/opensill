@@ -84,10 +84,15 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};
                     let mut url=actions::http_url(&url)?;
-                    if method==HttpMethod::Get{url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}}
-                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}?",text.len(),files.len(),url.origin().ascii_serialization()))?{return Ok(());}
-                    if text.len()>64*1024{return Err("HTTP action input too large".into());}
-                    let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
+                    if text.len()>64*1024||files.iter().map(|s|s.len()).sum::<usize>()>64*1024{return Err("HTTP action input too large".into());}
+                    if method==HttpMethod::Get{
+                        url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}
+                        if url.as_str().len()>32768{return Err("GET URL too long; configure a POST action".into());}
+                    }
+                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}{}?",text.len(),files.len(),url.origin().ascii_serialization(),url.path()))?{return Ok(());}
+                    let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
+                    let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
+                    let client=if local{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
                     let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text,"files":files}))};
                     let res=request.send().map_err(|_|"HTTP action failed")?;
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
@@ -117,7 +122,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     let preview=format!("Executable:\n{executable}\n\nArguments:\n{:?}",args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
-                    std::process::Command::new(path).args(args).spawn().map(|_|()).map_err(|e|e.to_string())
+                    let mut command=std::process::Command::new(path);command.args(args);if let Some(parent)=path.parent(){command.current_dir(parent);}command.spawn().map(|_|()).map_err(|e|e.to_string())
                 }
                 _=>Err("Invalid action".into())
             }

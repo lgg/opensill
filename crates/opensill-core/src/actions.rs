@@ -25,21 +25,21 @@ pub struct Context<'a>{pub text:&'a str,pub kind:ContextKind,pub executable:&'a 
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=64&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))}
 impl Rule{
     pub fn validate(&self)->Result<(),String>{
-        if !valid_id(&self.id)||self.name.trim().is_empty()||self.name.len()>80{return Err("Invalid action ID or name".into());}
+        if !valid_id(&self.id)||self.name.trim().is_empty()||self.name.len()>80||self.name.chars().any(char::is_control){return Err("Invalid action ID or name".into());}
         match &self.trigger{
             Trigger::TextRegex{pattern}=>{compile_pattern(pattern)?;},
-            Trigger::Application{executable}=>if executable.is_empty()||executable.len()>260{return Err("Invalid application".into());},
+            Trigger::Application{executable}=>if executable.is_empty()||executable.len()>260||executable.chars().any(char::is_control)||executable.contains(['\\','/']){return Err("Invalid application".into());},
             Trigger::FileExtension{extension}=>if extension.is_empty()||extension.len()>16||!extension.bytes().all(|b|b.is_ascii_alphanumeric()){return Err("Invalid extension (without dot)".into());},
             _=>{}
         }
         match &self.action{
-            Action::Url{template}=>{if template.len()>4096{return Err("URL template too long".into());}crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;},
-            Action::Program{executable,args}=>{if executable.is_empty()||executable.len()>1024||executable.contains("{selection}")||args.len()>32||args.iter().any(|a|a.len()>4096){return Err("Invalid program or argument list".into());}},
-            Action::PowerShell{template}=>{if ["{selection}","{files}","{file}"].iter().any(|t|template.contains(*t))||template.trim().is_empty()||template.len()>500{return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
+            Action::Url{template}=>{validate_url_template(template)?;},
+            Action::Program{executable,args}=>{if executable.is_empty()||executable.len()>1024||executable.chars().any(char::is_control)||["{selection}","{file}","{files}"].iter().any(|t|executable.contains(*t))||args.len()>32||args.iter().any(|a|a.len()>4096||a.contains('\0')){return Err("Invalid program or argument list".into());}},
+            Action::PowerShell{template}=>{if ["{selection}","{files}","{file}"].iter().any(|t|template.contains(*t))||template.trim().is_empty()||template.len()>500||template.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
             Action::Http{url,..}=>{if url.len()>4096{return Err("HTTP URL too long".into());}http_url(url)?;},
             Action::Shortcut{chord}=>{parse_chord(chord)?;},
-            Action::Rpc{executable,args,method}=>{if executable.is_empty()||executable.len()>1024||args.len()>16||args.iter().any(|a|a.len()>1024)||!valid_id(method){return Err("Invalid RPC action".into());}},
-            Action::Copy{template}|Action::Ai{instruction:template}=>if template.is_empty()||template.len()>4096{return Err("Invalid template".into());},
+            Action::Rpc{executable,args,method}=>{if executable.is_empty()||executable.len()>1024||executable.chars().any(char::is_control)||args.len()>16||args.iter().any(|a|a.len()>1024||a.contains('\0'))||!valid_id(method){return Err("Invalid RPC action".into());}},
+            Action::Copy{template}|Action::Ai{instruction:template}=>if template.is_empty()||template.len()>4096||template.contains('\0'){return Err("Invalid template".into());},
         } Ok(())
     }
     pub fn matches(&self,c:&Context<'_>)->bool{
@@ -63,13 +63,22 @@ impl Manifest{
         let mut ids=std::collections::HashSet::new();for r in &self.actions{r.validate()?;if !ids.insert(&r.id){return Err("Duplicate action ID".into());}}Ok(())
     }
 }
+fn validate_url_template(template:&str)->Result<(),String>{
+    if template.len()>4096||template.chars().any(char::is_control){return Err("Invalid URL template".into());}
+    let (_,rest)=template.split_once("://").ok_or("URL template needs an explicit HTTP(S) scheme")?;
+    let authority=rest.split(['/','?','#']).next().unwrap_or("");
+    if authority.contains(['{','}','\\']){return Err("URL template must have a fixed host and port".into());}
+    crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;
+    Ok(())
+}
 pub fn render_url(template:&str,text:&str)->Result<String,String>{
     if text.len()>8000{return Err("Text too long for URL".into());}
     render_url_files(template,text,&[])
 }
 pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,String>{
-    let encode=|s:&str|url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    if text.len()>8000||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
+    validate_url_template(template)?;
+    let encode=|s:&str|percent_encoding::utf8_percent_encode(s,percent_encoding::NON_ALPHANUMERIC).to_string();
+    if text.len()>8000||text.contains('\0')||files.len()>100||files.iter().any(|s|s.contains('\0'))||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
     let encoded=encode(text);let files:Vec<_>=files.iter().map(|s|encode(s)).collect();
     crate::safe_http_url(&expand(template,&encoded,&files,32768)?.replace('\n',"%0A"))
 }
@@ -102,6 +111,7 @@ mod tests{
 }
 
 pub fn http_url(value:&str)->Result<url::Url,String>{
+    if value.len()>4096||value.chars().any(char::is_control){return Err("Invalid HTTP URL".into());}
     let u=url::Url::parse(value).map_err(|e|e.to_string())?;
     let loopback=matches!(u.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
     if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||u.host_str().is_none()||!u.username().is_empty()||u.password().is_some()||u.fragment().is_some(){return Err("HTTP actions require HTTPS or loopback HTTP, without credentials or fragment".into());}
@@ -156,5 +166,16 @@ mod file_rule_tests{
         assert_eq!(expand("{selection}:{file}","{file}",&["C:\\a.txt".into()],128).unwrap(),"{file}:C:\\a.txt");
         assert!(expand("{file}","",&[],128).is_err());
         assert!(expand(&"{selection}".repeat(300),&"x".repeat(8192),&[],128*1024).is_err());
+    }
+}
+
+#[cfg(test)]
+mod url_audit_tests{
+    use super::*;
+    #[test]fn authority_is_not_a_template(){
+        assert!(render_url("https://{selection}.example.org/","test").is_err());
+        assert!(render_url("https://example.org\\{selection}","test").is_err());
+        assert_eq!(render_url("https://example.org/{selection}","a b").unwrap(),"https://example.org/a%20b");
+        assert!(render_url("https://example.org/?q={selection}","a\0b").is_err());
     }
 }

@@ -2,8 +2,8 @@
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
-async function run(fn){if(busy)return;busy=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
-function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",fn);return b;}
+async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=false;}}
+function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy)return fn();});return b;}
 function row(label,enabled,toggle,remove,extra){
  const li=document.createElement("li"),span=document.createElement("span");
  span.textContent=label+(enabled===false?" (disabled)":"");li.append(span,button(enabled===false?"Enable":"Disable",toggle),...extra,button("Remove",remove));return li;
@@ -19,7 +19,7 @@ function edit(r){
  $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";
  $("submit").textContent="Apply edit";$("cancel-edit").hidden=false;
 }
-$("cancel-edit").addEventListener("click",reset);
+$("cancel-edit").addEventListener("click",()=>{if(!busy)reset();});
 $("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!loaded)return;
  const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;
@@ -37,7 +37,7 @@ $("import").addEventListener("click",()=>run(async()=>{
  pendingImport=p;$("preview").textContent=JSON.stringify(p,null,2);$("accept-import").hidden=false;$("cancel-import").hidden=false;$("status").textContent="Review manifest below before importing";
 }));
 function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;}
-$("cancel-import").addEventListener("click",clearImport);
+$("cancel-import").addEventListener("click",()=>{if(!busy)clearImport();});
 $("accept-import").addEventListener("click",()=>run(async()=>{
  if(!pendingImport)return;
  const p=pendingImport;const old=plugins.find(x=>x.id===p.id);
@@ -46,5 +46,5 @@ $("accept-import").addEventListener("click",()=>run(async()=>{
  if(old)plugins[plugins.indexOf(old)]=p;else plugins.push(p);
  clearImport();render();$("status").textContent="Imported disabled. Review, enable and save when ready.";
 }));
-$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;await invoke("save_extensions",{actions:rules,plugins});$("status").textContent="Saved";}));
+$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins))});$("status").textContent="Saved";}));
 run(async()=>{const s=await invoke("get_settings");rules=s.actions;plugins=s.plugins;loaded=true;render();});
