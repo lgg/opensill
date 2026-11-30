@@ -5,12 +5,12 @@ for(const p of providers){const o=document.createElement("option");o.value=p;o.t
 function config(){if(loadedProvider!==$("provider").value)throw Error("Load provider settings first");return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
 let busy=false,loadedProvider=null,loadedConfig=null;
 function dirtyConfig(){return loadedConfig!==null&&($("endpoint").value!==loadedConfig.endpoint||$("model").value!==loadedConfig.model);}
-function invalidateResult(){$("result").value="";}
+function invalidateResult(){$("result").value="";$("copy").disabled=true;}
 const controls=["provider","endpoint","model","key","preset","instruction","text","store","delete","run","copy","save","reload-provider"];
 async function run(work){
  if(busy)return;busy=true;for(const id of controls)$(id).disabled=true;
  try{await work();}catch(e){$("status").textContent=String(e);}
- finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","run","save"])$(id).disabled=loadedProvider!==$("provider").value;}
+ finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("copy").disabled=!$("result").value.trim();}
 }
 async function loadProvider(selected){
  $("key").value="";
@@ -23,12 +23,13 @@ async function loadProvider(selected){
 }
 $("provider").addEventListener("change",()=>run(async()=>{
  const next=$("provider").value;
- if(dirtyConfig()&&!window.confirm("Switch provider and discard unsaved endpoint/model changes?")){$("provider").value=loadedProvider;return;}
+ if((dirtyConfig()||$("key").value)&&!window.confirm("Switch provider and discard unsaved endpoint/model changes and typed key?")){$("provider").value=loadedProvider;return;}
  await loadProvider(next);
 }));
-for(const id of ["endpoint","model","instruction","text"])$(id).addEventListener("input",invalidateResult);
+for(const id of ["model","instruction","text"])$(id).addEventListener("input",invalidateResult);
+$("endpoint").addEventListener("input",()=>{$("key").value="";invalidateResult();});
 $("reload-provider").addEventListener("click",()=>run(async()=>{
- if(loadedProvider!==null&&!window.confirm("Reload provider settings and discard unsaved endpoint/model changes?"))return;
+ if(loadedProvider!==null&&!window.confirm("Reload provider settings and discard unsaved endpoint/model changes and typed key?"))return;
  await loadProvider(loadedProvider===null?null:$("provider").value);
 }));
 $("preset").addEventListener("change",()=>{$("instruction").value=$("preset").value;invalidateResult();});

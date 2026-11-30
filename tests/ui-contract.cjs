@@ -538,7 +538,7 @@ async function aiSmoke(page){
  await nodes.get("run").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_run"&&c.args.config.provider==="ollama"&&c.args.text==="selected text"),"request dispatched with wrong provider");
  nodes.get("model").value="unsaved";await nodes.get("model").events.input();
- ensure(nodes.get("result").value==="","edited model retained prior answer");
+ ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"edited model retained prior answer or enabled copy");
  approve=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("provider").value==="ollama"&&nodes.get("model").value==="unsaved","cancelled switch discarded unsaved model");
  await nodes.get("save").click();await settle();
@@ -546,7 +546,13 @@ async function aiSmoke(page){
  failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
  await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
- return 10;
+ await nodes.get("run").click();await settle();ensure(!nodes.get("copy").disabled,"valid AI response cannot be copied");
+ nodes.get("key").value="endpoint-specific-key";
+ nodes.get("endpoint").value="https://other.example/v1";await nodes.get("endpoint").events.input();
+ ensure(nodes.get("key").value===""&&nodes.get("copy").disabled,"endpoint edit retained key or stale result");
+ nodes.get("key").value="new-key";approve=false;nodes.get("provider").value="ollama";await nodes.get("provider").events.change();await settle();
+ ensure(nodes.get("provider").value==="open_ai"&&nodes.get("key").value==="new-key","cancelled provider switch discarded typed key");
+ return 13;
 }
 async function resultSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let resolve;
