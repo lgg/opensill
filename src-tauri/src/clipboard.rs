@@ -104,6 +104,7 @@ impl ClipboardState {
             let mut capture_generation=state.generation.load(Ordering::Acquire);
             let mut retry_at:Option<std::time::Instant>=None;
             let mut recovery_attempts=0u32;
+            let mut notified=false;
             loop {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; }
@@ -111,10 +112,12 @@ impl ClipboardState {
                     let seq = sequence();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
-                    if force || seq != last || recovery {
-                        if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); generation=history.generation(); }
-                        else if force { record_change = false; }
-                        if force||seq!=last{recovery_attempts=0;}
+                    if force || seq != last || recovery || notified {
+                        let changed=seq!=last||notified;
+                        if force {record_change=false;}
+                        else if changed {record_change=observed_once&&history.enabled();generation=history.generation();}
+                        if force||changed{recovery_attempts=0;}
+                        notified=false;
                         retry_at=None;
                         capture_generation=state.generation.load(Ordering::Acquire);
                         observed_once = true;
@@ -126,31 +129,35 @@ impl ClipboardState {
                     }
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().shared().0;
-                        let stale=||!state.enabled()||sequence()!=seq||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation;
+                        // Delayed rendering itself can increment the sequence. Do not
+                        // terminate a healthy render merely because it materialized data.
+                        let initial_owner=owner();
+                        let stale=||!state.enabled()||owner()!=initial_owner||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation;
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
                             false,&prefs.excluded_apps,false,&stale);
                         match result {
-                            Ok((mut value,bundle)) => {
+                            Ok((value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
                                 // Discard a capture if the clipboard changed during read.
-                                if sequence()==seq && !state.refresh.load(Ordering::Acquire)&&state.generation.load(Ordering::Acquire)==capture_generation {
+                                let captured=value.sequence;
+                                if captured==sequence()&&!stale() {
                                     let should_record=record_change&&state.enabled()&&history.enabled()&&history.generation()==generation
                                         &&!matches!(value.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format");
                                     record_change=false;
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                    value.sequence=seq;
+                                    last=captured;
                                     // Publish lightweight context before asking optional rich formats
                                     // to render. A broken image/HTML owner cannot delay the initial text.
                                     if !state.publish_capture(value,capture_generation){state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh();continue;}
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
                                         let candidate=match rich{
-                                            Ok((status,data)) if matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>Bundle::default(),
+                                            Ok((status,_)) if status.sequence!=captured||matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>Bundle::default(),
                                             Ok((_,data)) if !data.parts.is_empty()=>data,
                                             _=>bundle,
                                         };
-                                        if !candidate.parts.is_empty()&&state.enabled()&&sequence()==seq
+                                        if !candidate.parts.is_empty()&&state.enabled()&&sequence()==captured
                                             &&state.generation.load(Ordering::Acquire)==capture_generation
                                             &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
                                             if record_tx.try_send((candidate,generation)).is_err(){
@@ -188,15 +195,19 @@ impl ClipboardState {
                             }
                         }
                     }
-                } else { was_enabled=false;retry_at=None;recovery_attempts=0; }
+                } else { was_enabled=false;retry_at=None;recovery_attempts=0;notified=false; }
                 // Notifications wake capture immediately; timeout handles retry and lost events.
                 let wait=Duration::from_millis(if retry>0&&retry<3{100}else{350});
-                if matches!(events.recv_timeout(wait),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)){std::thread::sleep(wait);}
+                match events.recv_timeout(wait){Ok(())=>notified=true,Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}}
             }
         });
     }
 }
 
+#[cfg(windows)]
+fn owner()->isize{(unsafe{windows_sys::Win32::System::DataExchange::GetClipboardOwner()}) as isize}
+#[cfg(not(windows))]
+fn owner()->isize{0}
 #[cfg(windows)]
 pub(crate) fn sequence() -> Option<u32> {
     let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
@@ -225,16 +236,17 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     let name=crate::foreground::window_executable(owner as isize);
     let mut bundle=Bundle::default();
     let image_available;
+    let captured_sequence;
     {
         if unsafe{OpenClipboard(std::ptr::null_mut())}==0{return Err(());}
         let _lock=Lock;
-        if ids.contains(&0)||unsafe{IsClipboardFormatAvailable(ids[0])}!=0{return Ok((Snapshot::empty("private clipboard"),bundle));}
+        if ids.contains(&0)||unsafe{IsClipboardFormatAvailable(ids[0])}!=0{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),bundle));}
         for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
-            let data=read(*id,64)?.unwrap_or_default();if !privacy_marker_allows(&data){return Ok((Snapshot::empty("private clipboard"),bundle));}
+            let data=read(*id,64)?.unwrap_or_default();if !privacy_marker_allows(&data){return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),bundle));}
         }}
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
-        if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((Snapshot::empty("excluded application"),bundle));}
+        if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
         for (format,id) in formats{
@@ -254,20 +266,22 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
                 remaining-=bytes.len();bundle.parts.push(Part{format,bytes});
             }
         }
+        captured_sequence=sequence();
     } // no database, decoding or UI while holding clipboard
-    if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((s,bundle));}
-    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((s,bundle));}
+    if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
+    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     // A malformed file-drop format must not suppress a valid Unicode text copy.
     bundle.parts.retain(|p|p.format!=Format::Files||!crate::clipboard_formats::parse_drop(&p.bytes).is_empty());
-    if bundle.parts.is_empty()||bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
+    if bundle.parts.is_empty()||bundle.validate().is_err(){return Ok((with_sequence(Snapshot::empty("invalid clipboard format"),captured_sequence),Bundle::default()));}
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
         else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied".into(),source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
         else{Snapshot::empty("image or rich text copied")};
     snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
-    Ok((snapshot,bundle))
+    Ok((with_sequence(snapshot,captured_sequence),bundle))
 }
+fn with_sequence(mut snapshot:Snapshot,sequence:Option<u32>)->Snapshot{snapshot.sequence=sequence;snapshot}
 #[cfg(not(windows))]
 pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
 #[cfg(test)]
@@ -292,6 +306,7 @@ mod tests {
         let mut value=Snapshot::text("old".into());value.sequence=sequence();
         assert!(!s.publish_capture(value,old));assert!(s.snapshot().text.is_empty());
     }
+    #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty("ready"),Some(42)).sequence,Some(42));}
     #[test] fn distinguishes_clipboard_source() {
         assert_eq!(Snapshot::text("https://example.org".into()).kind, ContextKind::Url);
         assert_eq!(Snapshot::text("text".into()).source, "clipboard");
@@ -305,7 +320,7 @@ impl ClipboardState{
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
     let (snapshot,bundle)=reader.read(false,excluded,true,||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq).map_err(|e|e.status().to_owned())?;
     if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq{return Err("Clipboard capture changed; retry".into());}
-    if !snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
+    if snapshot.sequence!=seq||!snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)
     }
 }
