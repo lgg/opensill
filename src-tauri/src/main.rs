@@ -477,7 +477,7 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !app.dialog().message(question).title(control.name).buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(false);}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
-        actions::send_chord(&opensill_core::actions::parse_chord(control.shortcut)?)?;
+        input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
 }

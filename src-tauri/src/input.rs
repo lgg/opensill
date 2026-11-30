@@ -7,9 +7,16 @@ fn sequence(keys:&[u16])->Result<Vec<(u16,bool)>,String>{
     events.extend(keys.iter().rev().map(|&k|(k,true)));Ok(events)
 }
 #[cfg(windows)]
-pub fn send(keys:&[u16])->Result<(),String>{
+static INPUT_GATE:std::sync::Mutex<()>=std::sync::Mutex::new(());
+#[cfg(windows)]
+pub fn send(keys:&[u16])->Result<(),String>{send_checked(keys,||true)}
+/// Serialize all injected batches, including recovery releases after a partial
+/// SendInput. Revalidate a target immediately before injecting its chord.
+#[cfg(windows)]
+pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     let events=sequence(keys)?;
+    let _gate=INPUT_GATE.try_lock().map_err(|_|"Another keyboard action is running; retry")?;
     let modifiers=[VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN];
     // Do not release a physical key held by the user or modify a shortcut with
     // an already-held modifier. Let the user release the key and explicitly retry.
@@ -23,6 +30,7 @@ pub fn send(keys:&[u16])->Result<(),String>{
     };
     let items:Vec<_>=events.iter().copied().map(input).collect();
     let size=std::mem::size_of::<INPUT>() as i32;
+    if !allowed(){return Err("Target window lost focus; no shortcut sent".into());}
     let sent=unsafe{SendInput(items.len() as u32,items.as_ptr(),size)} as usize;
     if sent!=items.len(){
         // Release only keys that our partial batch pressed but did not release.
@@ -38,6 +46,13 @@ pub fn send(keys:&[u16])->Result<(),String>{
 }
 #[cfg(not(windows))]
 pub fn send(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
+#[cfg(not(windows))]
+pub fn send_checked(_: &[u16],_:impl FnOnce()->bool)->Result<(),String>{Err("Windows adapter only".into())}
+/// HWND and PID are both checked; a different window of the same application
+/// must not receive the approved action.
+pub fn send_to_target(keys:&[u16],target:isize,pid:u32)->Result<(),String>{
+    send_checked(keys,||crate::foreground::target()==Some(target)&&crate::foreground::window_pid(target)==Some(pid))
+}
 #[cfg(test)]
 mod tests{
     use super::*;

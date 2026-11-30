@@ -117,7 +117,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming."))?{return Ok(());}
                     // Confirmation can change foreground: never send to an unrelated app.
                     if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
-                    send_chord(&keys)
+                    crate::input::send_to_target(&keys,target,pid)
                 }
                 Action::Rpc{executable:program,args,method}=>{
                     let preview=format!("Run external plugin?\n{program}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.");
@@ -159,7 +159,6 @@ fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
     crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
 }
-pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{crate::input::send(keys)}
 
 #[tauri::command]
 pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate()}
