@@ -196,3 +196,27 @@ mod explicit_image_tests{
     #[test]fn explicit_png_decode(){let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();let img=decode_image(&Part{format:Format::Png,bytes}).unwrap();assert_eq!((img.width(),img.height()),(32,16));}
     #[test]fn rejects_invalid_image(){assert!(decode_image(&Part{format:Format::Dib,bytes:vec![0;4]}).is_err());assert!(decode_image(&Part{format:Format::Text,bytes:vec![1]}).is_err());}
 }
+
+/// Try all retained image encodings in preference order. A broken PNG must not
+/// prevent an otherwise valid DIB from being used by explicit image tools.
+pub fn decode_first_image(bundle:&Bundle)->Result<image::DynamicImage,String>{
+    let mut error="No clipboard image".to_string();
+    for format in [Format::Png,Format::DibV5,Format::Dib]{
+        if let Some(part)=bundle.parts.iter().find(|p|p.format==format){
+            match decode_image(part){Ok(img)=>return Ok(img),Err(e)=>error=e}
+        }
+    }
+    Err(error)
+}
+#[cfg(test)]
+mod fallback_tests{
+    use super::*;
+    #[test]fn ignores_broken_preferred_format(){
+        // A 1x1 24-bit DIB with a 40-byte BITMAPINFOHEADER and padded BGR row.
+        let mut dib=vec![0u8;44];dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());dib[14..16].copy_from_slice(&24u16.to_le_bytes());dib[40..44].copy_from_slice(&[0,0,255,0]);
+        let b=Bundle{parts:vec![Part{format:Format::Png,bytes:vec![1,2,3]},Part{format:Format::Dib,bytes:dib}]};
+        let image=decode_first_image(&b).unwrap();assert_eq!((image.width(),image.height()),(1,1));
+    }
+}

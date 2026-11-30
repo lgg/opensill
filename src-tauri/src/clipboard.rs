@@ -122,21 +122,36 @@ impl ClipboardState {
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().get();
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
-                            history.enabled() && record_change,&prefs.excluded_apps,false);
+                            false,&prefs.excluded_apps,false);
                         match result {
                             Ok((mut value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence()==seq && !state.refresh.load(Ordering::Acquire)&&state.generation.load(Ordering::Acquire)==capture_generation {
-                                    if record_change && state.enabled() && !bundle.parts.is_empty() {
-                                        // No clipboard lock is held by this point. Failure never stops capture.
-                                        if record_tx.try_send((bundle,generation)).is_err(){state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");}
-                                    }
-                                    record_change = false;
+                                    let should_record=record_change&&state.enabled()&&history.enabled()&&history.generation()==generation
+                                        &&!matches!(value.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format");
+                                    record_change=false;
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     value.sequence=seq;
+                                    // Publish lightweight context before asking optional rich formats
+                                    // to render. A broken image/HTML owner cannot delay the initial text.
                                     state.publish(value);
+                                    if should_record{
+                                        let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false);
+                                        let candidate=match rich{
+                                            Ok((status,data)) if matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>Bundle::default(),
+                                            Ok((_,data)) if !data.parts.is_empty()=>data,
+                                            _=>bundle,
+                                        };
+                                        if !candidate.parts.is_empty()&&state.enabled()&&sequence()==seq
+                                            &&state.generation.load(Ordering::Acquire)==capture_generation
+                                            &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
+                                            if record_tx.try_send((candidate,generation)).is_err(){
+                                                state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");
+                                            }
+                                        }
+                                    }
                                 } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh(); }
                             }
                             Err(error) => {
@@ -213,9 +228,14 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
         for (format,id) in formats{
             // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
-            if matches!(format,Format::Dib|Format::DibV5)&&bundle.parts.iter().any(|p|matches!(p.format,Format::Png|Format::DibV5)){continue;}
+            if !image_only&&matches!(format,Format::Dib|Format::DibV5)&&bundle.parts.iter().any(|p|matches!(p.format,Format::Png|Format::DibV5)){continue;}
             let limit=if matches!(format,Format::Text|Format::Files){remaining.min(256*1024)}else{remaining};
-            if let Some(mut bytes)=read(id,limit)?{
+            let payload=match read(id,limit){
+                Ok(data)=>data,
+                Err(()) if !matches!(format,Format::Text|Format::Files)=>None,
+                Err(())=>return Err(()),
+            };
+            if let Some(mut bytes)=payload{
                 if format==Format::Text{
                     if bytes.len()%2!=0{continue;}
                     if let Some(i)=bytes.chunks_exact(2).position(|c|c==[0,0]){bytes.truncate((i+1)*2);}else{continue;}
@@ -226,7 +246,9 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     } // no database, decoding or UI while holding clipboard
     if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((s,bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((s,bundle));}
-    if bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
+    // A malformed file-drop format must not suppress a valid Unicode text copy.
+    bundle.parts.retain(|p|p.format!=Format::Files||!crate::clipboard_formats::parse_drop(&p.bytes).is_empty());
+    if bundle.parts.is_empty()||bundle.validate().is_err(){return Ok((Snapshot::empty("invalid clipboard format"),Bundle::default()));}
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
         else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied".into(),source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}

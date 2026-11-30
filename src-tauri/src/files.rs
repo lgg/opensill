@@ -158,8 +158,7 @@ fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,S
     let sequence=crate::clipboard::sequence();
     let bundle=state.image_parts(&app.state::<crate::settings::Preferences>().get().excluded_apps)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
-    let part=bundle.parts.first().ok_or("No clipboard image")?;
-    let image=crate::clipboard_formats::decode_image(part)?;
+    let image=crate::clipboard_formats::decode_first_image(&bundle)?;
     images::encode(&image,"png",100)
 }
 #[tauri::command]
