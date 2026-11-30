@@ -314,13 +314,15 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
- let pending=null,hold=false;
+ let pending=null,hold=false,fail=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
- if(cmd==="panel_context"){if(hold)return new Promise(r=>pending=r);return context;}
+ if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
  if(cmd==="microphone")return true;if(cmd==="timer_toggle")return 0;
  if(cmd==="speaker_volume")return {volume:40,muted:true};
  }}},addEventListener(){}};
- const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);await settle();
+ const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
+ ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
+ await settle();
  hold=true;const old=api.poll();await settle();await nodes.get("microphone").click();
  pending(context);await old;ensure(nodes.get("microphone").textContent==="Mic muted","late poll reverted microphone");
  const oldTimer=api.poll();await settle();await nodes.get("timer").click();pending(context);await oldTimer;
@@ -333,7 +335,12 @@ async function panelRaceSmoke(page){
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
  await nodes.get("selection").click();await nodes.get("selection").click();
  const selections=calls.filter(c=>c.cmd==="set_selection_enabled");ensure(selections.length===2&&!selections[0].args.enabled&&selections[1].args.enabled,"consecutive selection toggles used stale state");
- return 6;
+ fail=true;await api.poll();
+ ensure(nodes.get("capture").disabled&&nodes.get("selection").disabled&&nodes.get("timer").disabled,"failed poll left stateful controls available");
+ ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"failed poll retained media actions");
+ fail=false;await api.poll();
+ ensure(!nodes.get("capture").disabled&&!nodes.get("microphone").disabled,"recovered poll did not restore controls");
+ return 10;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true;

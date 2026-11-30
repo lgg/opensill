@@ -324,11 +324,11 @@ fn media_key_fallback(action:String)->Result<(),String>{
 #[tauri::command]
 fn get_settings(state:tauri::State<'_,settings::Preferences>)->opensill_core::settings::Settings{state.get()}
 #[derive(serde::Serialize)]
-struct SettingsEditor{value:opensill_core::settings::Settings,token:String}
+struct SettingsEditor{value:opensill_core::settings::Settings,token:String,persistence_available:bool}
 #[derive(Default)]
 struct SettingsSave(utility::Busy);
 #[tauri::command]
-fn get_settings_editor(state:tauri::State<'_,settings::Preferences>)->SettingsEditor{let value=state.get();let token=settings::editor_token(&value);SettingsEditor{value,token}}
+fn get_settings_editor(state:tauri::State<'_,settings::Preferences>)->SettingsEditor{let value=state.get();let token=settings::editor_token(&value);SettingsEditor{value,token,persistence_available:state.persistence_available()}}
 #[tauri::command]
 async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Settings,expected_token:String)->Result<String,String>{
     value.validate()?;

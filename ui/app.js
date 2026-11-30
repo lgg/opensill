@@ -10,7 +10,16 @@ let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,c
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let interactionEpoch=0;
-let polling = false;
+let polling = false,ready=false;
+const stateControls=["capture","selection","source","microphone","timer"];
+for(const id of stateControls)$(id).disabled=true;
+function unavailable(){
+ ready=false;for(const id of stateControls)$(id).disabled=true;
+ $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
+ $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
+ mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
+ clearContext();render();
+}
 let capture = true;
 let selection = true;
 let preferSelection = true;
@@ -51,7 +60,7 @@ function render() {
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
-    media:()=>{if(profile.show_media){
+    media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaPlaying===null?"Play / pause":mediaPlaying?"Pause":"Play","play_pause",mediaSession?.can_toggle],["Next","next",mediaSession?.can_next]]){
@@ -133,7 +142,9 @@ async function poll(){
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
     if(epoch!==interactionEpoch||busy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
-    let redraw=applyProfile(data.profile);
+    let redraw=!ready;ready=true;redraw=applyProfile(data.profile)||redraw;
+    for(const id of ["capture","selection","source"])$(id).disabled=false;
+    if(!timerBusy)$("timer").disabled=false;
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
       targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
@@ -160,20 +171,20 @@ async function poll(){
       if(preferSelection&&snapshot.source!=="selection"&&/timed out|unavailable/.test(data.selection_status||""))status+=" · "+data.selection_status;
       $("status").textContent=status;
     }
-  }catch(e){if(epoch===interactionEpoch){clearContext();targetToken=null;callControl=null;render();$("status").textContent=String(e);}}
+  }catch(e){if(epoch===interactionEpoch){unavailable();$("status").textContent=String(e);}}
   finally{polling=false;}
 }
 $("refresh").addEventListener("click", () => run(async()=>{clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
-  const next=!capture;await invoke("set_clipboard_enabled",{enabled:next});capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
+  if(!ready)return;const next=!capture;await invoke("set_clipboard_enabled",{enabled:next});capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
   clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
-  const next=!selection;await invoke("set_selection_enabled",{enabled:next});selection=next;$("selection").textContent=selection?"Pause selection":"Resume selection";
+  if(!ready)return;const next=!selection;await invoke("set_selection_enabled",{enabled:next});selection=next;$("selection").textContent=selection?"Pause selection":"Resume selection";
   clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
-  await invoke("set_panel_source",{preferSelection:!preferSelection});signature="";
+  if(!ready)return;await invoke("set_panel_source",{preferSelection:!preferSelection});signature="";
   preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
   clearContext();render();
 }));
@@ -188,9 +199,9 @@ function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
-$("microphone").addEventListener("click",async()=>{if(micBusy)return;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;$("microphone").disabled=false;}});
+$("microphone").addEventListener("click",async()=>{if(!ready||micBusy)return;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{toggle:true}));}catch(e){$("status").textContent=String(e);}finally{micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
 function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
-$("timer").addEventListener("click",async()=>{if(timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;$("timer").disabled=false;}});
+$("timer").addEventListener("click",async()=>{if(!ready||timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;$("timer").disabled=!ready;}});
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
 window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
 // Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.
