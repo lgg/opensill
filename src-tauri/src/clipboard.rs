@@ -22,9 +22,14 @@ impl Snapshot {
         Self { kind: classify(&text), text, status: "ready".into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
 }
+#[derive(Default)]
+struct Counters{reads:AtomicU64,busy:AtomicU64,timeouts:AtomicU64,unavailable:AtomicU64,discarded:AtomicU64,history_dropped:AtomicU64}
+#[derive(Serialize)]
+pub struct CaptureDiagnostics{enabled:bool,status:String,reads:u64,busy:u64,timeouts:u64,unavailable:u64,discarded:u64,history_dropped:u64}
 #[derive(Clone)]
 pub struct ClipboardState {
     snapshot: Arc<Mutex<Snapshot>>,
+    counters:Arc<Counters>,
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     generation:Arc<AtomicU64>,
@@ -35,6 +40,7 @@ impl Default for ClipboardState {
     fn default() -> Self {
         Self {
             snapshot: Arc::new(Mutex::new(Snapshot::empty("waiting"))),
+            counters:Arc::new(Counters::default()),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
             generation:Arc::new(AtomicU64::new(0)),
@@ -44,6 +50,10 @@ impl Default for ClipboardState {
     }
 }
 impl ClipboardState {
+    pub fn diagnostics(&self)->CaptureDiagnostics{
+        let c=&self.counters;let load=|v:&AtomicU64|v.load(Ordering::Relaxed);
+        CaptureDiagnostics{enabled:self.enabled(),status:self.current().status,reads:load(&c.reads),busy:load(&c.busy),timeouts:load(&c.timeouts),unavailable:load(&c.unavailable),discarded:load(&c.discarded),history_dropped:load(&c.history_dropped)}
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -105,20 +115,24 @@ impl ClipboardState {
                             history.enabled() && record_change,&prefs.excluded_apps,false);
                         match result {
                             Ok((mut value,bundle)) => {
+                                state.counters.reads.fetch_add(1,Ordering::Relaxed);
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence()==seq && !state.refresh.load(Ordering::Acquire)&&state.generation.load(Ordering::Acquire)==capture_generation {
                                     if record_change && state.enabled() && !bundle.parts.is_empty() {
                                         // No clipboard lock is held by this point. Failure never stops capture.
-                                        if record_tx.try_send((bundle,generation)).is_err(){eprintln!("Clipboard history queue full or unavailable");}
+                                        if record_tx.try_send((bundle,generation)).is_err(){state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");}
                                     }
                                     record_change = false;
                                     retry=0;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     value.sequence=seq;
                                     state.publish(value);
-                                } else { state.refresh(); }
+                                } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh(); }
                             }
                             Err(error) => {
+                                use crate::clipboard_worker::ReadError;
+                                let counter=match error{ReadError::Busy=>&state.counters.busy,ReadError::Timeout=>&state.counters.timeouts,ReadError::Unavailable=>&state.counters.unavailable};
+                                counter.fetch_add(1,Ordering::Relaxed);
                                 retry += 1;
                                 if error==crate::clipboard_worker::ReadError::Timeout{
                                     // Do not repeatedly start a new process for an unresponsive owner of this sequence.
@@ -213,6 +227,11 @@ mod tests {
         s.publish(Snapshot::text("stale".into()));
         assert_eq!(s.snapshot().status, "paused");
         assert!(s.snapshot().text.is_empty());
+    }
+    #[test] fn diagnostics_do_not_serialize_capture_content(){
+        let s=ClipboardState::default();s.publish(Snapshot::text("unique-secret-marker".into()));
+        let json=serde_json::to_string(&s.diagnostics()).unwrap();
+        assert!(!json.contains("unique-secret-marker"));assert!(json.contains("history_dropped"));
     }
     #[test] fn distinguishes_clipboard_source() {
         assert_eq!(Snapshot::text("https://example.org".into()).kind, ContextKind::Url);

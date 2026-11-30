@@ -20,3 +20,7 @@ function renderOrder(){
   }root.append(li);
  }
 }
+
+async function diagnostics(){try{const report=await invoke("diagnostics");$("diagnostics").value=JSON.stringify(report,null,2);return true;}catch(e){$("status").textContent=String(e);return false;}}
+$("diagnostics-refresh").addEventListener("click",diagnostics);
+$("diagnostics-copy").addEventListener("click",async()=>{if(!await diagnostics())return;try{await invoke("copy_text",{text:$("diagnostics").value});$("status").textContent="Diagnostic report copied";}catch(e){$("status").textContent=String(e);}});
