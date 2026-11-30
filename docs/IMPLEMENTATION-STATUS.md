@@ -91,3 +91,9 @@ Validation: the dependency-free contract was executed in a JavaScript runtime ag
 Source baseline `5f67a24`, reviewed/fixed head `f7a1f57`. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md) for the defect register. The follow-up corrects late UI responses and repeated toggles, URL origin checks, AI provider recovery/response parsing, stale selection, capture-policy/history commit races, media lock scope, AppBar notification, plugin import preview ownership, image batch revisions, settings path handling and hotkey registration races.
 
 All 10 UI pages matched 95 registered Rust handlers (108 literal command references and 344 DOM references). 105 reported mock checks passed, up from 83. Rust regressions remain unexecuted. Windows compilation, dependency resolution, Cargo.lock, actual API behavior and performance are still unverified; CI and the real runner remain untouched. Issue #1 acceptance is not established by this checkpoint.
+
+## Native adapter audit checkpoint — 2026-11-30
+
+Source baseline `fff6e28`, corrected head `18f238d`. Fixed an actual Windows-only stale tray API reference, foreground monitor selection, AppBar failure handling, GUI PowerShell launch, incremental PDF generation, local output/OCR bounds, utility placement, hotkey retry, history opt-out under DB errors/long reads, and result/QR failure handling. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+122 reported JS mock checks passed across all ten UI pages (95 registered handlers, 108 literal command references, 366 DOM references). Native Rust regression tests are written but not executed. No CI/runner invoked, no native build asserted. Acceptance remains pending.

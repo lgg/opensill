@@ -79,3 +79,23 @@ All ten pages passed the JavaScript contract and mock scenarios in the available
 ### Remaining verification
 
 No Cargo/rustc, dependency resolution, Cargo.lock, native Windows execution, or WebView2 integration run was available. Direct checkout from the execution environment failed. Dependency vulnerability scanning and native runtime correctness are unverified. Next phase, only on owner authorization: local Windows script, resolve dependencies and lockfile, compile and run Rust tests, then verify actual native clipboard/display/audio/AI/plugin scenarios and resource use. This audit does not certify absence of defects or close acceptance criteria.
+
+## Native adapter and failure-path audit — 2026-11-30
+
+Baseline `fff6e28`; fixed source head `18f238d`. No CI or runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Windows compile blocker | Tray still called removed History::cancel_pending. Migrated to capture_transition; the tray now inverts capture state under the same gate as panel IPC. Searched all 33 desktop Rust modules for remaining old method references and changed file batch call sites. |
+| Multi-monitor | Foreground window center could be outside all monitors or select the wrong one for spanning windows. Use MonitorFromWindow(MONITOR_DEFAULTTONEAREST), then validated monitor geometry. |
+| AppBar | Query/position return values were ignored; zero now releases the reservation and reports fallback. |
+| Desktop launch | Explicit CREATE_NEW_CONSOLE for interactive PowerShell from GUI-subsystem release. |
+| PDF | Process and release one decoded image at a time; maintain total pixel/page count and PDF size limits. No partial output if a page fails. |
+| File output | Validate filename, extension and local destination before temporary creation and each non-clobbering persist. |
+| OCR | Recheck local path and file size inside native worker; cap decoded pixels in addition to WinRT per-side limit. |
+| Hotkeys | Retry registration when startup failed or an equivalent setting is not registered. |
+| Utility windows | Preserve user-chosen position/size/maximized state on existing non-reloading windows on the same monitor, provided geometry remains usable. |
+| History | Allow recording opt-out during explicit DB queries and after DB read failure; reject obsolete responses. Report persisted retention policy separately from cleanup failure and surface filesystem access errors. |
+| Result / QR | Prevent copying an empty, loading or failed result; report QR display success only after image load and surface decode errors. |
+
+Evidence: dependency-free mock scenarios and static UI contract executed in available JS runtime: 10 pages, 95 registered Rust handlers, 108 literal command references, 366 literal DOM references; 122 reported mock checks passed (panel 33, panel races 6, actions 10, desktop 12, settings 8, paths 8, history 19, images 8, AI 7, QR 5, result 6). Rust regression cases for streamed PDF, output names and utility geometry added, not run. Win32 monitor selection/AppBar and Tauri shortcut semantics checked against Microsoft Learn/docs.rs. No remaining occurrences of the removed cancel_pending call were found in desktop modules. This is not a full Rust type check. Native compile, dependency resolution, Cargo.lock, vulnerability scanning, real Windows/WebView2 behavior and resource measurements are still pending. No acceptance criterion closed.
