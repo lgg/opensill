@@ -1,0 +1,68 @@
+//! Explicit user-triggered requests; credentials never returned to the UI.
+use opensill_core::ai::{self,AiConfig,Provider};
+use serde::Serialize;
+use std::{io::Read,sync::Mutex,time::Duration};
+use tauri::{AppHandle,Manager};
+use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
+#[derive(Default)]
+pub struct AiState(Mutex<String>);
+#[derive(Serialize)]
+pub struct Seed{pub text:String}
+#[tauri::command]
+pub async fn show_ai(app:AppHandle,text:String)->Result<(),String>{
+    if text.trim().is_empty()||text.len()>64*1024{return Err("Choose text up to 64 KB".into());}
+    *app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?=text;
+    if let Some(w)=app.get_webview_window("utility-ai"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
+    tauri::WebviewWindowBuilder::new(&app,"utility-ai",tauri::WebviewUrl::App("ai.html".into())).title("OpenSill — AI").inner_size(650.,740.).build().map(|_|()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub fn ai_seed(state:tauri::State<'_,AiState>)->Seed{Seed{text:state.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}}
+#[tauri::command]
+pub fn ai_default_endpoint(provider:Provider)->String{ai::default_endpoint(provider).into()}
+#[cfg(windows)]
+fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
+    let url=ai::endpoint(config)?;
+    // Keys scoped by exact endpoint and provider to prevent cross-provider reuse.
+    keyring::Entry::new("OpenSill AI",&format!("{:?}:{}",config.provider,url)).map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub async fn ai_store_key(config:AiConfig,key:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        if key.trim().is_empty()||key.len()>4096{return Err("Invalid key".into());}
+        #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
+        #[cfg(not(windows))]{let _=(config,key);Err("Secure storage not available on this platform yet".into())}
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn ai_delete_key(config:AiConfig)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        #[cfg(windows)]{match entry(&config)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}}
+        #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
+    }).await.map_err(|e|e.to_string())?
+}
+fn key(config:&AiConfig)->Result<Option<String>,String>{
+    #[cfg(windows)]{match entry(config)?.get_password(){Ok(k)=>Ok(Some(k)),Err(keyring::Error::NoEntry)=>Ok(None),Err(e)=>Err(e.to_string())}}
+    #[cfg(not(windows))]{let _=config;Ok(None)}
+}
+#[tauri::command]
+pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String)->Result<String,String>{
+    let url=ai::endpoint(&config)?;
+    let body=ai::request(&config,&instruction,&text)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url);
+        if !app.dialog().message(prompt).title("OpenSill — AI request").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
+        let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
+        let mut request=client.post(url).json(&body);
+        let token=key(&config)?;
+        if config.provider==Provider::Anthropic{
+            let token=token.ok_or("Store an Anthropic API key first")?;
+            request=request.header("x-api-key",token).header("anthropic-version","2023-06-01");
+        }else if let Some(token)=token{request=request.bearer_auth(token);}
+        let res=request.send().map_err(|e|if e.is_timeout(){"AI request timed out"}else{"AI connection failed"})?;
+        if !res.status().is_success(){return Err(format!("AI provider HTTP {}",res.status().as_u16()));}
+        let mut bytes=Vec::new();res.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|"AI response read failed")?;
+        if bytes.len()>1024*1024{return Err("AI response exceeds limit".into());}
+        let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid AI response")?;
+        ai::response(config.provider,&value)
+    }).await.map_err(|e|e.to_string())?
+}

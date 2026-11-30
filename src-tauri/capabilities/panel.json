@@ -6,7 +6,8 @@
     "utility-qr",
     "utility-history",
     "utility-settings",
-    "utility-files"
+    "utility-files",
+    "utility-ai"
   ],
   "permissions": [
     "core:default"

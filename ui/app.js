@@ -43,6 +43,7 @@ function render() {
   }
   if (!profile.show_context || snapshot.kind === "empty") return;
   const text = snapshot.text;
+  button("AI actions…",()=>invoke("show_ai",{text}));
   button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
   button("Translate → "+targetLanguage.toUpperCase()+" (Google)", async () => { await invoke("translate", {text,target:targetLanguage}); $("status").textContent = "Opened Google Translate"; });
   button("Translate → EN (Google)", async () => { await invoke("translate", {text,target:"en"}); $("status").textContent = "Opened Google Translate"; });

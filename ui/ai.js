@@ -1,0 +1,14 @@
+"use strict";
+const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
+const providers=["ollama","llama_cpp","lm_studio","local_ai","open_ai","gemini","anthropic","open_router","deep_seek","groq","mistral","compatible"];
+for(const p of providers){const o=document.createElement("option");o.value=p;o.textContent=p.replaceAll("_"," ");$("provider").append(o);}
+function config(){return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
+let busy=false;
+async function run(work){if(busy)return;busy=true;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
+$("provider").addEventListener("change",()=>run(async()=>{$("endpoint").value=await invoke("ai_default_endpoint",{provider:$("provider").value});$("key").value="";}));
+$("preset").addEventListener("change",()=>$("instruction").value=$("preset").value);
+$("store").addEventListener("click",()=>run(async()=>{const key=$("key").value;$("key").value="";await invoke("ai_store_key",{config:config(),key});$("status").textContent="Key stored";}));
+$("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;await invoke("ai_delete_key",{config:config()});$("status").textContent="Key deleted";}));
+$("run").addEventListener("click",()=>run(async()=>{$("status").textContent="Waiting for confirmation / response…";$("result").value=await invoke("ai_run",{config:config(),instruction:$("instruction").value,text:$("text").value});$("status").textContent="Response received";}));
+$("copy").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:$("result").value});$("status").textContent="Copied";}));
+run(async()=>{$("text").value=(await invoke("ai_seed")).text;$("endpoint").value=await invoke("ai_default_endpoint",{provider:"ollama"});$("instruction").value=$("preset").value;});
