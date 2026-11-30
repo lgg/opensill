@@ -133,6 +133,12 @@ mod tests{
 #[derive(Default,Serialize)]
 pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>}
 const OCR_LIMIT:usize=256*1024;
+fn ocr_timeout(elapsed:std::time::Duration)->Result<std::time::Duration,String>{
+    use std::time::Duration;
+    let remaining=Duration::from_secs(90).saturating_sub(elapsed);
+    if remaining.is_zero(){return Err("OCR batch time budget exceeded; process remaining images separately".into());}
+    Ok(remaining.min(Duration::from_secs(30)))
+}
 fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,String>)->OcrOutput{
     let mut output=OcrOutput::default();
     for path in paths{
@@ -160,17 +166,30 @@ pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOu
         if paths.is_empty(){return Err("Choose images first".into());}
         let mut worker=crate::winrt_worker::Worker::default();
         let start=std::time::Instant::now();
-        Ok(ocr_batch(paths,|path|{
-            if start.elapsed()>std::time::Duration::from_secs(90){return Err("OCR batch time budget exceeded; process remaining images separately".into());}
+        let cancelled=||app.state::<Files>().revision().ok()!=Some(batch.revision);
+        let result=ocr_batch(paths,|path|{
+            if cancelled(){return Err("Image window closed; OCR cancelled".into());}
+            ocr_timeout(start.elapsed())?;
             if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
             if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
-            worker.ocr(path)
-        }))
+            let timeout=ocr_timeout(start.elapsed())?;
+            let text=worker.ocr(path,timeout,&cancelled)?;
+            ocr_timeout(start.elapsed())?;
+            Ok(text)
+        });
+        if cancelled(){return Err("Image window closed; OCR cancelled".into());}
+        Ok(result)
     }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]
 mod ocr_tests{
     use super::*;
+    #[test]fn last_image_receives_only_remaining_batch_budget(){
+        use std::time::Duration;
+        assert_eq!(ocr_timeout(Duration::ZERO).unwrap(),Duration::from_secs(30));
+        assert_eq!(ocr_timeout(Duration::from_millis(89_750)).unwrap(),Duration::from_millis(250));
+        assert!(ocr_timeout(Duration::from_secs(90)).is_err());
+    }
     #[test]fn retains_successes_when_other_images_fail_or_are_empty(){
         let paths=["ok.png","error.png","empty.png","last.png"].map(PathBuf::from);
         let output=ocr_batch(&paths,|path|match path.to_str().unwrap(){

@@ -1,7 +1,7 @@
 //! Native WinRT operations can wait indefinitely on a COM broker or app provider.
 //! Use independent workers for media, OCR and optional Windows clipboard history.
 use serde::{Deserialize,Serialize};
-use std::io;
+use std::{io,time::Duration};
 use crate::{winrt::MediaInfo,system_clipboard::Item};
 
 const REQUEST_LIMIT:usize=64*1024;
@@ -44,16 +44,22 @@ pub struct Worker{
 }
 impl Worker{
     fn ask(&mut self,request:Request,seconds:u64)->Result<Response,String>{
+        self.ask_cancellable(request,Duration::from_secs(seconds),||false)
+    }
+    fn ask_cancellable(&mut self,request:Request,timeout:Duration,cancel:impl Fn()->bool)->Result<Response,String>{
         if !valid(&request){return Err("Invalid native request".into());}
+        if timeout.is_zero(){return Err("Windows operation time budget exhausted".into());}
+        if cancel(){return Err("Windows operation cancelled".into());}
         #[cfg(windows)]{
             use crate::worker_ipc::TransportError;
-            self.client.request("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,std::time::Duration::from_secs(seconds))
+            self.client.request_cancellable("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,timeout,cancel)
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
-                    TransportError::Unavailable|TransportError::Cancelled=>"Windows operation unavailable; retry.",
+                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
+                    TransportError::Cancelled=>"Windows operation cancelled",
                 }.to_owned())?
         }
-        #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
+        #[cfg(not(windows))]{Err("Windows adapter only".into())}
     }
     pub fn audio_status(&mut self)->Result<(Option<bool>,Option<crate::audio::Speaker>),String>{
         match self.ask(Request::AudioStatus,3)?{Response::AudioStatus(mic,speaker)=>Ok((mic,speaker)),_=>Err("Invalid audio response".into())}
@@ -70,8 +76,8 @@ impl Worker{
     pub fn control(&mut self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
         match self.ask(Request::MediaControl(action.into(),expected_app.map(str::to_owned)),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
-    pub fn ocr(&mut self,path:&std::path::Path)->Result<String,String>{
-        match self.ask(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into()),30)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
+    pub fn ocr(&mut self,path:&std::path::Path,timeout:Duration,cancel:impl Fn()->bool)->Result<String,String>{
+        match self.ask_cancellable(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into()),timeout,cancel)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
     }
     pub fn history(&mut self)->Result<Vec<Item>,String>{
         match self.ask(Request::History,5)?{Response::History(v)=>Ok(v),_=>Err("Invalid history response".into())}
@@ -83,6 +89,12 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn expired_or_cancelled_ocr_does_not_start_native_worker(){
+        let mut worker=Worker::default();
+        let path=std::path::Path::new("image.png");
+        assert!(worker.ocr(path,Duration::ZERO,||false).unwrap_err().contains("budget"));
+        assert!(worker.ocr(path,Duration::from_secs(30),||true).unwrap_err().contains("cancelled"));
+    }
     #[test]fn rejects_invalid_commands(){
         assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));
         assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::History));assert!(!valid(&Request::Speaker(Some(101),false)));assert!(!valid(&Request::Speaker(None,false)));assert!(valid(&Request::Speaker(None,true)));

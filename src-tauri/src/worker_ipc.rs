@@ -64,8 +64,12 @@ mod native{
         }
         fn request_with_cancellable(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
             if cancel(){return Err(TransportError::Cancelled);}
+            if timeout.is_zero(){return Err(TransportError::Timeout);}
+            let start=std::time::Instant::now();
             if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
-            let result=self.session.as_mut().unwrap().request(request,timeout,cancel);
+            let remaining=timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero(){self.session.take();return Err(TransportError::Timeout);}
+            let result=self.session.as_mut().unwrap().request(request,remaining,cancel);
             if result.is_err(){self.session.take();}
             result
         }
