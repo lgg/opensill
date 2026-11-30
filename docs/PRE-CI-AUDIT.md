@@ -132,3 +132,16 @@ Baseline `2593a78`, fixed source head `27f2340`. No CI or Windows runner used.
 | Panel races | Reject panel polls during microphone or call timer mutation; invalidate outstanding snapshots at completion as well as initiation. |
 
 Verification: 136 reported mock UI checks passed (panel 33, races 14, actions 10, desktop 12, settings 11, paths 8, AI 7, images 8, history 22, QR 5, result 6), plus 5 static checker self-tests. 10 UI pages, 96 registered commands and matching annotated definitions, 109 literal IPC names, 108 literal argument lists, 376 literal DOM references. One conditional IPC argument expression remains exercised by mocks. Added Rust regression tests for uninitialized history storage and bounded UTF-16 selection; not run. No new definite compilation blocker identified from inspected code; native compile, Cargo.lock, resolved dependency audit, and live Windows behavior remain unverified. No acceptance criterion closed.
+
+## Native input serialization and retention retry audit — 2026-11-30
+
+Baseline `527bd45`; source head `f1617b8`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Native input | Concurrent shortcut/media/history injection could overlap with partial-batch recovery. Serialize all injected keyboard batches and reject concurrent requests. |
+| Target-specific input | Foreground identity could change after confirmation and the initial restore check. Check the exact HWND and PID inside the input gate immediately before SendInput. This reduces but cannot eliminate the OS focus race; SendInput is not window-addressed. |
+| Image UI | Failed explicit image reload retained a stale batch and OCR result. Invalidate the token and clear stale files/results; disable OCR, conversion and empty-result copy until appropriate data is available. |
+| History retention | Failed policy cleanup previously left count/byte limits unenforced on subsequent reads. Track the successfully applied policy, retry failed cleanup before returning records, and apply the pruning steps in a transaction. |
+
+Verification: 140 reported mock UI checks passed (panel 33, races 14, actions 10, desktop 12, settings 11, paths 8, AI 7, images 12, history 22, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 registered Rust commands / matching annotated definitions, 109 literal IPC names, 108 literal argument lists, 380 DOM references. Checked all 33 desktop Rust modules for remaining references to the removed send_chord helper; none. Checked selected native signatures and namespaces against uiautomation 0.25 documentation, windows 0.62.2 and windows-sys 0.61.2 documentation. Added Rust regression tests for exact target identity and failed retention transaction recovery; not executed. No new definite compile blocker found in inspected source. No native compiler or resolved dependency graph available, so no successful build or dependency vulnerability audit claimed. No acceptance criterion closed.

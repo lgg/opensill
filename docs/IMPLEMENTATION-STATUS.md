@@ -105,3 +105,7 @@ Baseline `1cf73ee`, source head `4747827`. Capture starts paused when persisted 
 ## Retention recovery and asynchronous state audit — 2026-11-30
 
 Baseline `2593a78`, source head `27f2340`. Protect existing history from default-policy pruning when settings fail to load, expose storage availability, retain Windows history independently, revalidate UIA selection, release invalid shell reservations, serialize image-save dialogs and prevent mid-mutation panel snapshots. All 136 reported UI mock checks and five checker self-tests passed. 96 registered Rust commands / matching annotated definitions, 108 literal argument lists checked. Rust regression tests added but not executed. No CI or runner used, native acceptance pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Native input and history retention checkpoint — 2026-11-30
+
+Baseline `527bd45`, source head `f1617b8`. Serialize native key injection, recheck exact target at send time, invalidate image state after failed reload, apply history retention transactionally and retry failed policy cleanup before reads. All 140 reported UI mock checks and five checker self-tests passed. 96 registered Rust handlers / matching annotated definitions and 108 literal IPC argument lists verified. Rust regression tests added but not executed. No CI/runner invoked; actual build, resolved dependency audit and native acceptance remain outstanding. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
