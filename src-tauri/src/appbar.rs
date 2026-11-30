@@ -86,7 +86,7 @@ mod native{
         let Some(right)=i32::try_from(i64::from(full.x)+i64::from(full.width)).ok()else{remove(handle);return Err("Display bounds overflow".into());};
         let Some(bottom)=i32::try_from(i64::from(full.y)+i64::from(full.height)).ok()else{remove(handle);return Err("Display bounds overflow".into());};
         abd.rc=RECT{left:full.x,top:full.y,right,bottom};
-        unsafe{SHAppBarMessage(ABM_QUERYPOS,&mut abd);}
+        if unsafe{SHAppBarMessage(ABM_QUERYPOS,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar query".into());}
         let n=i32::try_from(thickness).unwrap_or(i32::MAX);
         match edge{
             Edge::Left=>abd.rc.right=abd.rc.left.saturating_add(n).min(right),
@@ -101,7 +101,7 @@ mod native{
         };
         let Some(proposed)=rect(abd.rc)else{remove(handle);return Err("No AppBar space available".into());};
         if !previous.is_some_and(|p|p.registered&&p.actual==Some(proposed)&&p.edge==edge){
-            unsafe{SHAppBarMessage(ABM_SETPOS,&mut abd);}
+            if unsafe{SHAppBarMessage(ABM_SETPOS,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar position".into());}
         }
         let Some(actual)=rect(abd.rc)else{remove(handle);return Err("Invalid shell AppBar position".into());};
         if actual.x<full.x||actual.y<full.y||i64::from(actual.x)+i64::from(actual.width)>i64::from(right)||i64::from(actual.y)+i64::from(actual.height)>i64::from(bottom){remove(handle);return Err("Shell returned a position outside the display".into());}

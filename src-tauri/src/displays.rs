@@ -53,7 +53,7 @@ impl DisplayState {
     }
     fn focus(&self)->Option<(i32,i32)>{
         let mut last=self.last_focus.lock().unwrap_or_else(|e|e.into_inner());
-        if let Some(p)=foreground_center(){*last=Some(p);}
+        if let Some(p)=foreground_monitor_point(){*last=Some(p);}
         (*last).or_else(cursor_point)
     }
 }
@@ -205,20 +205,27 @@ pub fn start(app: AppHandle) {
 }
 
 #[cfg(windows)]
-fn foreground_center()->Option<(i32,i32)> {
-    use windows_sys::Win32::{UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowRect,GetWindowThreadProcessId},Foundation::RECT};
+fn foreground_monitor_point()->Option<(i32,i32)> {
+    use windows_sys::Win32::{UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowThreadProcessId},Graphics::Gdi::{MonitorFromWindow,MONITOR_DEFAULTTONEAREST,GetMonitorInfoW,MONITORINFO}};
     unsafe {
         let w=GetForegroundWindow(); if w.is_null(){return None;}
         let mut pid=0;GetWindowThreadProcessId(w,&mut pid);
         // Utility windows should not cause a different panel to disappear.
-        if pid==std::process::id(){return None;}
-        let mut r:RECT=std::mem::zeroed();
-        if GetWindowRect(w,&mut r)==0 {return None;}
-        Some((((i64::from(r.left)+i64::from(r.right))/2) as i32,((i64::from(r.top)+i64::from(r.bottom))/2) as i32))
+        if pid==0||pid==std::process::id(){return None;}
+        // Win32 chooses the monitor with greatest intersection, or the nearest
+        // monitor if the foreground window is outside the virtual desktop.
+        let monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null(){return None;}
+        let mut info:MONITORINFO=std::mem::zeroed();
+        info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor,&mut info)==0{return None;}
+        let r=info.rcMonitor;
+        if r.right<=r.left||r.bottom<=r.top{return None;}
+        Some((r.left,r.top))
     }
 }
 #[cfg(not(windows))]
-fn foreground_center()->Option<(i32,i32)>{None}
+fn foreground_monitor_point()->Option<(i32,i32)>{None}
 
 #[cfg(windows)]
 fn hardware_identity(x:i32,y:i32)->Option<String>{

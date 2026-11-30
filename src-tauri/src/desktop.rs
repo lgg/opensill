@@ -23,7 +23,12 @@ impl Desktop{
 pub fn launch(id:&str)->Result<(),String>{
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
     let name=match id{"explorer"=>"explorer.exe","notepad"=>"System32/notepad.exe","calculator"=>"System32/calc.exe","terminal"=>"System32/WindowsPowerShell/v1.0/powershell.exe","task_manager"=>"System32/Taskmgr.exe",_=>return Err("Unknown application".into())};
-    std::process::Command::new(std::path::PathBuf::from(root).join(name)).spawn().map(|_|()).map_err(|e|e.to_string())
+    use std::os::windows::process::CommandExt;
+    let mut command=std::process::Command::new(std::path::PathBuf::from(root).join(name));
+    // The release binary uses the Windows GUI subsystem: a terminal launched
+    // from it must explicitly obtain a visible console.
+    if id=="terminal"{command.creation_flags(0x00000010).args(["-NoLogo","-NoProfile"]);}
+    command.spawn().map(|_|()).map_err(|e|e.to_string())
 }
 #[cfg(not(windows))]
 pub fn launch(_: &str)->Result<(),String>{Err("Windows adapter only".into())}
