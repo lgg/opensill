@@ -206,16 +206,16 @@ async function actionSmoke(page){
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision")return revision;
-   if(cmd==="history_entries"){if(hold)return new Promise(r=>pending=r);return rows;}
+   if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
    if(cmd==="history_available")return true;
    if(cmd==="history_enabled")return enabled;
    if(cmd==="set_history_enabled"){enabled=args.enabled;hold=false;revision="5";}
    if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
-   if(cmd==="history_detail")return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};
+   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};}
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("entries").children.length===1,"initial history missing");
@@ -223,6 +223,9 @@ async function historySmoke(page){
  await intervals[0]();await settle();ensure(calls.filter(c=>c.cmd==="history_entries").length===reads,"unchanged revision reread database");
  const inspect=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect");
  await inspect.click();await settle();ensure(!nodes.get("detail").hidden,"detail unavailable");
+ failDetail=true;await inspect.click();await settle();
+ ensure(nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","failed inspection retained previous private detail");
+ failDetail=false;await inspect.click();await settle();
  revision="2";rows=[];await intervals[0]();await settle();
  ensure(nodes.get("detail").hidden,"deleted item still visible");ensure(nodes.get("entries").children.length===0,"deleted item not removed");
  document.hidden=true;revision="3";await intervals[0]();await settle();
@@ -242,12 +245,18 @@ async function historySmoke(page){
  ensure(!nodes.get("enabled").checked,"obsolete history read re-enabled recording indicator");
  nodes.get("enabled").checked=true;await nodes.get("enabled").events.change();await settle();
  holdSearch=true;nodes.get("search").value="long";const searching=nodes.get("full-search").click();await settle();
+ ensure(nodes.get("entries").children.length===0,"pending search exposed rows from previous query");
  ensure(!nodes.get("enabled").disabled,"explicit search blocked opt-out");
  nodes.get("enabled").checked=false;await nodes.get("enabled").events.change();await settle();
  ensure(calls.filter(c=>c.cmd==="set_history_enabled").at(-1).args.enabled===false,"explicit search prevented opt-out");
  holdSearch=false;pendingSearch([{id:9,kind:"text",preview:"stale",copied_at:1}]);await searching;await settle();
  await intervals[0]();await settle();
  ensure(!nodes.get("enabled").checked&&nodes.get("entries").children[0].children[0].textContent.includes("first"),"late search changed recording or history state");
+ nodes.get("search").value="";await nodes.get("search").events.input();await settle();
+ failEntries=true;await nodes.get("refresh").click();await settle();
+ ensure(nodes.get("entries").children.length===0,"failed manual refresh retained entries");
+ failEntries=false;await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===1,"same-revision recovery did not retry failed read");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="history_available")return true;
@@ -271,7 +280,7 @@ async function historySmoke(page){
  ensure(!unavailableCalls.some(c=>c.cmd==="history_entries"||c.cmd==="history_policy"),"unavailable store was queried");
  await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
- return 22;
+ return 26;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));

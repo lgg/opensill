@@ -9,7 +9,7 @@ function setStorageControls(available){
 setStorageControls(false);
 function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
-async function inspect(id){const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
+async function inspect(id){closeDetail();const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
 async function run(work){if(busy)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
@@ -45,7 +45,7 @@ async function load(epoch=dataEpoch){
   // Recording control is available even if querying the SQLite store fails.
   let rows;
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
-  catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery){entries=[];closeDetail();render();}throw e;}
+  catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery){revision=null;entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
@@ -82,11 +82,12 @@ $("search").addEventListener("input",()=>{
  if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
  else render();
 });
-$("full-search").addEventListener("click",()=>run(async()=>{
- const query=$("search").value.trim();
- fullQuery=query||null;await load();
-}));
-$("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(async()=>{fullQuery=$("search").value.trim()||null;await load();});}});
+async function fullSearch(){
+ fullQuery=$("search").value.trim()||null;revision=null;entries=[];closeDetail();render();
+ $("status").textContent="Searching history…";await load();
+}
+$("full-search").addEventListener("click",()=>run(fullSearch));
+$("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(fullSearch);}});
 run(async()=>{try{await load();}finally{await loadPolicy();}});
 
 $("native-load").addEventListener("click",()=>run(async()=>{
