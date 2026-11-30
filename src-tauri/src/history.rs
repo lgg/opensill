@@ -18,7 +18,7 @@ impl Store{
     }
 }
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
+pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,available:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -67,6 +67,7 @@ impl History{
     pub fn init(&self,dir:PathBuf)->Result<(),String>{
         std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         *self.inner.lock().map_err(|_|"History unavailable")?=Store{path:Some(dir.join("clipboard.sqlite3")),connection:None};
+        self.available.store(true,Ordering::Release);
         Ok(())
     }
     pub fn start_maintenance(&self){
@@ -103,10 +104,12 @@ impl History{
     }
     pub fn revision(&self)->u64{self.revision.load(Ordering::Acquire)}
     fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}
+    pub fn available(&self)->bool{self.available.load(Ordering::Acquire)}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
     pub fn set_enabled(&self,enabled:bool)->Result<(),String>{
         // Only wait for a commit already in flight, not a long history search.
         let _gate=self.commit_gate.lock().map_err(|_|"History unavailable")?;
+        if enabled&&!self.available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
         if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}
         Ok(())
     }
@@ -265,7 +268,8 @@ mod connection_tests{
         assert!(h.entries().unwrap().is_empty());assert_ne!(h.revision(),revision);
     }
     #[test]fn recording_toggle_does_not_wait_for_database_read_lock(){
-        let h=History::default();let _store=h.inner.lock().unwrap();
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        let _store=h.inner.lock().unwrap();
         h.set_enabled(true).unwrap();assert!(h.enabled());
         h.set_enabled(false).unwrap();assert!(!h.enabled());
     }
@@ -284,5 +288,18 @@ mod transition_tests{
         h.record_generation(&Bundle::text("obsolete"),g).unwrap();
         h.record_bundle(&Bundle::text("new")).unwrap();
         assert_eq!(h.entries().unwrap().iter().map(|e|e.preview.as_str()).collect::<Vec<_>>(),vec!["new"]);
+    }
+}
+
+#[cfg(test)]
+mod unavailable_tests{
+    use super::*;
+    #[test]fn unavailable_store_cannot_enable_recording_or_create_database(){
+        let h=History::default();assert!(!h.available());
+        assert!(h.set_enabled(true).is_err());assert!(!h.enabled());
+        h.set_enabled(false).unwrap();
+        assert!(h.entries().is_err());h.purge_existing().unwrap();
+        let d=tempfile::tempdir().unwrap();h.init(d.path().into()).unwrap();
+        assert!(h.available());h.set_enabled(true).unwrap();assert!(h.enabled());
     }
 }

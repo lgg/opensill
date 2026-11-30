@@ -558,6 +558,17 @@ fn main() {
                 app.state::<clipboard::ClipboardState>().set_enabled(false);
                 app.state::<selection::SelectionState>().set_enabled(false);
             }
+            // Never open/migrate/prune a pre-existing history database under
+            // guessed retention defaults when the user's settings were unreadable.
+            let history=app.state::<history::History>();
+            if app.state::<settings::Preferences>().persistence_available(){
+                let policy=app.state::<settings::Preferences>().shared().0.history_policy;
+                let initialized=history.configure(policy).and_then(|_|app.path().app_local_data_dir().map_err(|e|e.to_string())).and_then(|dir|history.init(dir));
+                match initialized{
+                    Ok(())=>history.start_maintenance(),
+                    Err(e)=>eprintln!("History initialization failed: {e}"),
+                }
+            }
             let shortcut=app.state::<settings::Preferences>().get().shortcut;
             let shortcut_lease=app.state::<SettingsSave>().0.acquire().map_err(std::io::Error::other)?;
             let handle=app.handle().clone();
@@ -570,11 +581,6 @@ fn main() {
             }
             displays::start(app.handle().clone());
             let history = app.state::<history::History>();
-            if let Ok(dir) = app.path().app_local_data_dir() {
-                if let Err(e) = history.init(dir) { eprintln!("History initialization failed: {e}"); }
-            }
-            if let Err(e)=history.configure(app.state::<settings::Preferences>().shared().0.history_policy){eprintln!("History retention: {e}");}
-            history.start_maintenance();
             app.state::<clipboard::ClipboardState>().start(history.inner().clone(),app.handle().clone());
             app.state::<selection::SelectionState>().start(app.handle().clone());
             app.state::<desktop::Desktop>().start();
