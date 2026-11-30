@@ -66,3 +66,18 @@ mod tests{
     use super::*;
     #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
 }
+
+#[tauri::command]
+pub async fn recognize_images(app:AppHandle)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();
+        if paths.is_empty(){return Err("Choose images first".into());}
+        let mut text=String::new();
+        for path in paths{
+            if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
+            let recognized=crate::winrt::ocr(&path)?;
+            text.push_str(&format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized));
+            if text.len()>256*1024{return Err("OCR output exceeds limit".into());}
+        }Ok(text)
+    }).await.map_err(|e|e.to_string())?
+}

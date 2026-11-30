@@ -6,6 +6,7 @@ let targetLanguage="ru";
 let configKey="";
 let activeApp="";
 let customActions=[];
+let mediaTitle="";let mediaPolling=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -30,6 +31,7 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
   $("actions").replaceChildren();
+  button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   button("Images / PDF",()=>invoke("show_files"));
@@ -38,6 +40,7 @@ function render() {
   button("Windows history (Win+V)", () => invoke("system_history"));
   }
   if(profile.show_media){
+  if(mediaTitle){const span=document.createElement("span");span.textContent=mediaTitle;span.title=mediaTitle;$("actions").append(span);}
   button("Previous", () => invoke("media_key",{action:"previous"}));
   button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
   button("Next", () => invoke("media_key",{action:"next"}));
@@ -123,4 +126,6 @@ async function pollTimer(){if(timerPolling||timerBusy)return;timerPolling=true;t
 $("timer").addEventListener("click",async()=>{if(timerBusy||timerPolling)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
 render(); clock(); setInterval(clock,1000); poll(); setInterval(poll,500);
 loadConfig();setInterval(loadConfig,2000);
+async function pollMedia(){if(mediaPolling||busy||!profile.show_media)return;mediaPolling=true;try{const v=await invoke("media_info");const title=[v.title,v.artist].filter(Boolean).join(" — ");if(title!==mediaTitle&&Date.now()>=pointerUntil){mediaTitle=title;render();}}catch(_){if(mediaTitle&&Date.now()>=pointerUntil){mediaTitle="";render();}}finally{mediaPolling=false;}}
+pollMedia();setInterval(pollMedia,4000);
 pollMic();setInterval(pollMic,2500);pollTimer();setInterval(pollTimer,1000);

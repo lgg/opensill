@@ -8,7 +8,8 @@
     "utility-settings",
     "utility-files",
     "utility-ai",
-    "utility-actions"
+    "utility-actions",
+    "utility-desktop"
   ],
   "permissions": [
     "core:default"
