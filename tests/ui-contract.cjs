@@ -270,9 +270,9 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
- if(cmd==="image_files")return [{path:"a.png"},{path:"b.png"}];
+ if(cmd==="image_files")return {files:[{path:"a.png"},{path:"b.png"}],token:"1"};
  if(cmd==="recognize_images")return {text:"recognized text",recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
- if(cmd==="choose_images")return [{path:"new.png"}];
+ if(cmd==="choose_images")return {files:[{path:"new.png"}],token:"2"};
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("ocr").click();await settle();
@@ -285,7 +285,12 @@ async function filesSmoke(page){
  ensure(nodes.get("ocr-result").value===""&&nodes.get("ocr-errors").children.length===0,"old OCR result survived new batch");
  await nodes.get("copy-ocr").click();await settle();
  ensure(calls.filter(c=>c.cmd==="copy_text").length===1,"empty OCR overwrote clipboard");
- return 6;
+ await nodes.get("ocr").click();await settle();
+ const ocrCalls=calls.filter(c=>c.cmd==="recognize_images");
+ ensure(ocrCalls[0].args.expectedToken==="1"&&ocrCalls[1].args.expectedToken==="2","OCR did not bind to reviewed selection");
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(calls.some(c=>c.cmd==="process_images"&&c.args.expectedToken==="2"),"image conversion did not bind to reviewed selection");
+ return 8;
 }
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

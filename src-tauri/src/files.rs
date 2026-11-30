@@ -5,39 +5,61 @@ use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
 pub struct Files(Mutex<FileBatch>,crate::utility::Busy);
-impl Files{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=FileBatch::default();}}
+impl Files{
+    pub fn clear(&self){
+        let mut batch=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        let revision=batch.revision.wrapping_add(1);
+        *batch=FileBatch{revision,..Default::default()};
+    }
+    fn replace(&self,mut value:FileBatch)->Result<ImageSelection,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        value.revision=batch.revision.wrapping_add(1);
+        let selection=value.selection();*batch=value;Ok(selection)
+    }
+    fn checked(&self,expected:&str)->Result<FileBatch,String>{
+        let batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision.to_string()!=expected{return Err("Image selection changed. Reload images before processing.".into());}
+        if batch.paths.is_empty(){return Err("Choose images first".into());}
+        Ok(batch.clone())
+    }
+}
 #[derive(Clone,Default)]
-struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>}
-impl FileBatch{fn local(paths:Vec<PathBuf>)->Self{Self{paths,_temp:None}}}
+struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>,revision:u64}
+impl FileBatch{
+    fn local(paths:Vec<PathBuf>)->Self{Self{paths,..Default::default()}}
+    fn selection(&self)->ImageSelection{ImageSelection{files:info(&self.paths),token:self.revision.to_string()}}
+}
+#[derive(Serialize)]
+pub struct ImageSelection{files:Vec<FileInfo>,token:String}
 #[derive(Serialize)]
 pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
 fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
-pub async fn choose_images(app:AppHandle)->Result<Option<Vec<FileInfo>>,String>{
+pub async fn choose_images(app:AppHandle)->Result<Option<ImageSelection>,String>{
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(None);};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
         if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
-        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths.clone());Ok(Some(info(&paths)))
+        Ok(Some(app.state::<Files>().replace(FileBatch::local(paths))?))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()).paths)}
+pub fn image_files(state:tauri::State<'_,Files>)->Result<ImageSelection,String>{Ok(state.0.lock().map_err(|_|"Files unavailable")?.selection())}
 #[derive(Serialize)]
 pub struct FileFailure{file:String,error:String}
 #[derive(Default,Serialize)]
 pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool}
 #[tauri::command]
-pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<ImageOutput,String>{
+pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8,expected_token:String)->Result<ImageOutput,String>{
     images::validate_resize(width,height)?;
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
+        let batch=app.state::<Files>().checked(&expected_token)?;let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
@@ -110,11 +132,11 @@ fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,Str
     output
 }
 #[tauri::command]
-pub async fn recognize_images(app:AppHandle)->Result<OcrOutput,String>{
+pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOutput,String>{
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
+        let batch=app.state::<Files>().checked(&expected_token)?;let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         let mut worker=crate::winrt_worker::Worker::default();
         let start=std::time::Instant::now();
@@ -196,7 +218,7 @@ pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_to
         if paths.len()>20{return Err("Choose up to 20 local images per batch".into());}
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
-        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
+        handle.state::<Files>().replace(FileBatch::local(paths))?;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_files_at(&app,monitor,true)
 }
@@ -213,7 +235,7 @@ pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
         if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
-        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
+        handle.state::<Files>().replace(FileBatch::local(paths))?;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_files_at(&app,monitor,true)
 }
@@ -250,7 +272,7 @@ pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,exp
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
         // In-flight OCR/convert tasks retain an Arc to the temporary input.
-        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch{paths:vec![path],_temp:Some(temp)};
+        handle.state::<Files>().replace(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()})?;
         Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_files_at(&app,monitor,true)
@@ -327,5 +349,19 @@ mod document_policy_tests{
         assert!(document_supported(Path::new("report.PDF")));
         assert!(document_supported(Path::new("photo.jpeg")));
         for name in ["script.ps1","app.exe","shortcut.lnk","run.cmd","report.pdf.exe","document.docm","noextension"]{assert!(!document_supported(Path::new(name)));}
+    }
+}
+
+#[cfg(test)]
+mod revision_tests{
+    use super::*;
+    #[test]fn replaced_and_closed_batches_reject_old_ui_tokens(){
+        let state=Files::default();
+        let first=state.replace(FileBatch::local(vec!["first.png".into()])).unwrap();
+        assert_eq!(state.checked(&first.token).unwrap().paths,vec![PathBuf::from("first.png")]);
+        let second=state.replace(FileBatch::local(vec!["second.png".into()])).unwrap();
+        assert!(state.checked(&first.token).is_err());
+        assert_eq!(state.checked(&second.token).unwrap().paths,vec![PathBuf::from("second.png")]);
+        state.clear();assert!(state.checked(&second.token).is_err());
     }
 }
