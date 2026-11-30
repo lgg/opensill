@@ -112,7 +112,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
-                    if !path.is_absolute()||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Select an absolute .exe path".into());}
+                    if !crate::local_path::existing(path)||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Select an absolute .exe path".into());}
                     let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
                     let preview=format!("Executable:\n{executable}\n\nArguments:\n{:?}",args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
@@ -130,6 +130,7 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let Some(path)=app.dialog().file().add_filter("OpenSill plugin manifest",&["json"]).blocking_pick_file()else{return Ok(None);};
         let path=path.into_path().map_err(|e|e.to_string())?;
+        if !crate::local_path::existing(&path)||!path.is_file(){return Err("Choose a local manifest file".into());}
         if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>128*1024{return Err("Manifest too large".into());}
         let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(128*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>128*1024{return Err("Manifest too large".into());}data};
         let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate()?;
@@ -157,6 +158,7 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err("Choose a local file".into());}
         let parent=path.parent().ok_or("No output directory")?;
+        if !crate::local_path::existing(parent)||!parent.is_dir(){return Err("Choose a local output directory".into());}
         let mut file=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
         file.write_all(&bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
         file.persist_noclobber(path).map_err(|e|e.error.to_string())?;Ok(true)

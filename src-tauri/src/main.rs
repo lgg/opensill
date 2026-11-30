@@ -31,6 +31,7 @@ mod media_state;
 mod desktop;
 mod diagnostics;
 mod utility;
+mod local_path;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -67,7 +68,7 @@ async fn open_link(text:String,prefs:tauri::State<'_,settings::Preferences>)->Re
 fn open_browser(url:String,browser:&str)->Result<(),String>{
     if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
     let path=std::path::Path::new(browser);
-    if !path.is_absolute() || !path.is_file() || !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Browser must be an existing absolute .exe path".into());}
+    if !local_path::existing(path) || !path.is_file() || !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Browser must be an existing absolute .exe path".into());}
     std::process::Command::new(path).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
@@ -87,7 +88,7 @@ async fn open_folder(text:String)->Result<(),String>{
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
     let text=opensill_core::unquote_path(text);
     let path=std::path::PathBuf::from(text);
-    if !path.is_absolute()||text.starts_with("\\\\")||text.chars().any(char::is_control)||!path.exists(){return Err("Choose an existing local absolute path".into());}
+    if !local_path::existing(&path)||text.chars().any(char::is_control){return Err("Choose an existing local absolute path".into());}
     Ok(path)
 }
 #[tauri::command]
@@ -198,7 +199,7 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Optio
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}
         }else{std::path::PathBuf::from(configured)};
-        if !cwd.is_absolute() || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
+        if !local_path::existing(&cwd) || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes { terminal(text,cwd)?; }

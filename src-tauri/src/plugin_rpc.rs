@@ -4,7 +4,7 @@ use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
 const LIMIT:u64=256*1024;
 pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str,files:&[String])->Result<String,String>{
     let path=std::path::Path::new(executable);
-    if !path.is_absolute()||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Plugin must be an existing absolute .exe".into());}
+    if !crate::local_path::existing(path)||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Plugin must be an existing absolute .exe".into());}
     if text.len()>64*1024||app.len()>260||files.len()>100||files.iter().map(|p|p.len()).sum::<usize>()>64*1024{return Err("Plugin input too large".into());}
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
     let mut command=Command::new(path);command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());

@@ -12,7 +12,7 @@ impl FileBatch{fn local(paths:Vec<PathBuf>)->Self{Self{paths,_temp:None}}}
 #[derive(Serialize)]
 pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
-fn local(path:&Path)->bool{path.is_absolute()&&!path.to_string_lossy().starts_with("\\\\")}
+fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
 pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
     let lease=app.state::<Files>().1.acquire()?;
@@ -40,11 +40,12 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
         let mut output=Vec::new();
         if format=="pdf"{
             let mut imgs=Vec::new();let mut pixels=0u64;
-            for p in paths {let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
+            for p in paths {if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
             let bytes=images::pdf(&imgs,quality)?;
             output.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
         }else{
             for p in paths {
+                if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
                 let img=images::resize(images::load(p)?,width,height)?;
                 let bytes=images::encode(&img,&format,quality)?;
                 let stem=p.file_stem().unwrap_or_default().to_string_lossy();
@@ -88,6 +89,7 @@ pub async fn recognize_images(app:AppHandle)->Result<String,String>{
         let mut text=String::new();
         let mut worker=crate::winrt_worker::Worker::default();
         for path in paths{
+            if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
             if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
             let recognized=worker.ocr(path)?;
             text.push_str(&format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized));

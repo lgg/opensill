@@ -37,7 +37,7 @@ pub fn labels(settings:&opensill_core::settings::Settings)->Vec<LaunchLabel>{
     settings.quick_apps.iter().map(|a|LaunchLabel{id:a.id.clone(),name:a.name.clone()}).collect()
 }
 fn local_exe(path:&std::path::Path)->bool{
-    path.is_absolute()&&!path.to_string_lossy().starts_with("\\\\")&&path.is_file()&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"))
+    crate::local_path::existing(path)&&path.is_file()&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"))
 }
 #[tauri::command]
 pub fn quick_apps(app:AppHandle)->Vec<QuickApp>{app.state::<crate::settings::Preferences>().get().quick_apps}
