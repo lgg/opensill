@@ -48,16 +48,21 @@ impl ClipboardState {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         *snapshot = if self.enabled() { value } else { Snapshot::empty("paused") };
     }
-    pub fn start(&self) {
+    pub fn start(&self, history: crate::history::History) {
         let state = self.clone();
         std::thread::spawn(move || {
             let mut last = None;
             let mut retry = 0;
+            let mut observed_once = false;
+            let mut record_change = false;
             loop {
                 if state.enabled() {
                     let seq = sequence();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     if force || seq != last {
+                        if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); }
+                        else if force { record_change = false; }
+                        observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
                         state.publish(Snapshot::empty("reading"));
                         last = seq;
@@ -68,6 +73,11 @@ impl ClipboardState {
                             Ok(value) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
+                                    if record_change && value.status == "ready" && state.enabled() {
+                                        // No clipboard lock is held by this point. Failure never stops capture.
+                                        if let Err(e) = history.record(&value.text) { eprintln!("History record failed: {e}"); }
+                                    }
+                                    record_change = false;
                                     state.publish(value);
                                 } else { state.refresh(); }
                             }

@@ -2,6 +2,7 @@
 mod clipboard;
 mod displays;
 mod selection;
+mod history;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -131,6 +132,70 @@ fn qr_data(state: tauri::State<'_, QrPreview>) -> Result<String,String> {
 }
 
 #[tauri::command]
+async fn show_history(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(),String> {
+    if let Some(w) = app.get_webview_window("utility-history") { return w.set_focus().map_err(|e|e.to_string()); }
+    let monitor = window.current_monitor().map_err(|e|e.to_string())?;
+    let w = tauri::WebviewWindowBuilder::new(&app,"utility-history",tauri::WebviewUrl::App("history.html".into()))
+        .title("OpenSill — Clipboard").inner_size(470.,520.).resizable(true).visible(false).build().map_err(|e|e.to_string())?;
+    if let Some(m) = monitor {
+        let area=m.work_area();
+        let size=w.outer_size().map_err(|e|e.to_string())?;
+        w.set_position(tauri::PhysicalPosition::new(
+            area.position.x.saturating_add((area.size.width.saturating_sub(size.width)/2) as i32),
+            area.position.y.saturating_add((area.size.height.saturating_sub(size.height)/2) as i32)
+        )).map_err(|e|e.to_string())?;
+    }
+    w.show().map_err(|e|e.to_string())?;
+    w.set_focus().map_err(|e|e.to_string())
+}
+#[tauri::command]
+fn history_enabled(state: tauri::State<'_, history::History>) -> bool { state.enabled() }
+#[tauri::command]
+async fn set_history_enabled(state: tauri::State<'_, history::History>, enabled: bool) -> Result<(),String> {
+    let h = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || h.set_enabled(enabled)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn history_entries(state: tauri::State<'_, history::History>) -> Result<Vec<history::Entry>,String> {
+    let h=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || h.entries()).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn history_copy(state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
+    let h=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let text=h.get(id)?;
+        arboard::Clipboard::new().and_then(|mut c|c.set_text(text)).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn history_remove(state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
+    let h=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || h.remove(id)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn history_clear(state: tauri::State<'_, history::History>) -> Result<(),String> {
+    let h=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || h.clear()).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn system_history() -> Result<(),String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_LWIN, VK_V};
+        unsafe {
+            keybd_event(VK_LWIN as u8, 0, 0, 0);
+            keybd_event(VK_V as u8, 0, 0, 0);
+            keybd_event(VK_V as u8, 0, KEYEVENTF_KEYUP, 0);
+            keybd_event(VK_LWIN as u8, 0, KEYEVENTF_KEYUP, 0);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { Err("Windows adapter only".into()) }
+}
+
+#[tauri::command]
 fn media_key(action: String) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -159,13 +224,18 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(clipboard::ClipboardState::default())
         .manage(selection::SelectionState::default())
+        .manage(history::History::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, media_key, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, media_key, quit])
         .setup(|app| {
             displays::reconcile(app.handle())?;
             displays::start(app.handle().clone());
-            app.state::<clipboard::ClipboardState>().start();
+            let history = app.state::<history::History>();
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                if let Err(e) = history.init(dir) { eprintln!("History initialization failed: {e}"); }
+            }
+            app.state::<clipboard::ClipboardState>().start(history.inner().clone());
             app.state::<selection::SelectionState>().start();
             Ok(())
         }).run(tauri::generate_context!()).expect("OpenSill startup failed");

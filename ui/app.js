@@ -20,6 +20,8 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
   $("actions").replaceChildren();
+  button("Clipboard history", () => invoke("show_history"));
+  button("Windows history (Win+V)", () => invoke("system_history"));
   button("Previous", () => invoke("media_key",{action:"previous"}));
   button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
   button("Next", () => invoke("media_key",{action:"next"}));

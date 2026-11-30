@@ -10,6 +10,7 @@ opensill-core = { path = "../crates/opensill-core" }
 serde = { version = "1", features = ["derive"] }
 arboard = "3"
 tauri-plugin-dialog = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
 open = "5"
 
 [target.'cfg(windows)'.dependencies]
