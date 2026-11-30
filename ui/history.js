@@ -19,8 +19,10 @@ function render(){
   }
 }
 async function load(){
+  const queryAtStart=fullQuery;
   const rev=await invoke("history_revision");
   const [enabled,rows]=await Promise.all([invoke("history_enabled"),fullQuery===null?invoke("history_entries"):invoke("history_search",{query:fullQuery})]);
+  if(queryAtStart!==fullQuery){revision=null;return;}
   $("enabled").checked=enabled;entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");

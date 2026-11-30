@@ -101,11 +101,11 @@ impl History{
             let mut result=Vec::new();
             while let Some(row)=rows.next().map_err(|e|e.to_string())?{
                 let entry=Entry{id:row.get(0).map_err(|e|e.to_string())?,preview:row.get(1).map_err(|e|e.to_string())?,kind:row.get(2).map_err(|e|e.to_string())?,copied_at:row.get(3).map_err(|e|e.to_string())?};
-                let matched=entry.preview.to_lowercase().contains(&needle)||entry.kind.to_lowercase().contains(&needle);
+                let matched=entry.preview.to_lowercase().contains(needle.as_str())||entry.kind.to_lowercase().contains(needle.as_str());
                 let found=if matched{true}else{
                     let bytes:&[u8]=row.get_ref(4).map_err(|e|e.to_string())?.as_blob().map_err(|e|e.to_string())?;
                     match codec().deserialize::<Bundle>(bytes){
-                        Ok(b) if b.validate().is_ok()=>b.plain_text().is_some_and(|s|s.to_lowercase().contains(&needle))||b.files().iter().any(|p|p.to_string_lossy().to_lowercase().contains(&needle)),
+                        Ok(b) if b.validate().is_ok()=>b.plain_text().is_some_and(|s|s.to_lowercase().contains(needle.as_str()))||b.files().iter().any(|p|p.to_string_lossy().to_lowercase().contains(needle.as_str())),
                         _=>false,
                     }
                 };

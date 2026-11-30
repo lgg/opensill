@@ -106,7 +106,7 @@ async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
         // Never use the shell to launch unknown types, executables, scripts or shortcuts.
         let allowed=["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
         if !path.extension().is_some_and(|v|allowed.iter().any(|e|v.eq_ignore_ascii_case(e))){return Err("Use Reveal in Explorer for this file type".into());}
-        if !app.dialog().message(format!("Open this file in its default application?\n{}",path.display())).title("OpenSill — open document").buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(());}
+        if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}",path.display()))?{return Ok(());}
         open::that_detached(path).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
@@ -161,6 +161,14 @@ struct DialogBusy(AtomicBool);
 struct Lifecycle{tray_ready:AtomicBool,quitting:AtomicBool}
 struct DialogGuard<'a>(&'a AtomicBool);
 impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
+
+/// One explicit native approval at a time across every monitor and utility.
+fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,String>{
+    let state=app.state::<DialogBusy>();
+    if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open; retry after closing it".into());}
+    let _guard=DialogGuard(&state.0);
+    Ok(app.dialog().message(text).title(title).buttons(MessageDialogButtons::YesNo).blocking_show())
+}
 
 #[tauri::command]
 async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Option<String>) -> Result<bool, String> {
@@ -377,12 +385,9 @@ fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
     }).map_err(|e|e.to_string())
 }
 #[derive(Default)]
-struct ActionResult(Mutex<String>);
+struct ActionResult(Mutex<String>,utility::Busy);
 #[tauri::command]
 fn action_result(state:tauri::State<'_,ActionResult>)->String{state.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
-async fn show_result_window(app:tauri::AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),String>{
-    utility::show(&app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
-}
 #[tauri::command]
 async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
     tauri::async_runtime::spawn_blocking(||winrt_worker::Worker::default().history()).await.map_err(|e|e.to_string())?
@@ -397,7 +402,7 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
     if text.len()>2000{return Err("URL too long".into());}
     tauri::async_runtime::spawn_blocking(move||{
         use std::{io::Read,time::Duration};
-        if !app.dialog().message(format!("Send this URL to the public is.gd shortening service?\n{text}")).title("OpenSill — external URL service").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
+        if !confirm_native(&app,"OpenSill — external URL service",&format!("Send this URL to the public is.gd shortening service?\n{text}"))?{return Err("Cancelled".into());}
         let mut url=url::Url::parse("https://is.gd/create.php").map_err(|e|e.to_string())?;
         url.query_pairs_mut().append_pair("format","simple").append_pair("url",&text);
         let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;

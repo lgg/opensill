@@ -3,7 +3,6 @@ use opensill_core::ai::{self,AiConfig,Provider};
 use serde::Serialize;
 use std::{io::Read,sync::Mutex,time::Duration};
 use tauri::{AppHandle,Manager};
-use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 #[derive(Default)]
 pub struct AiState(Mutex<(String,String)>,crate::utility::Busy);
 impl AiState{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=(String::new(),String::new());}}
@@ -56,12 +55,8 @@ pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let state=app.state::<crate::DialogBusy>();
-        if state.0.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("A confirmation is already open".into());}
-        let guard=crate::DialogGuard(&state.0);
         let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url);
-        if !app.dialog().message(prompt).title("OpenSill — AI request").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
-        drop(guard);
+        if !crate::confirm_native(&app,"OpenSill — AI request",&prompt)?{return Err("Cancelled".into());}
         let token=key(&config)?;
         call_provider(config.provider,url,body,token)
 

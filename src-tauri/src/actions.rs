@@ -1,7 +1,7 @@
 use opensill_core::{actions::{self,Action,Context,Rule,Manifest,HttpMethod},classify};
 use serde::Serialize;
 use tauri::{AppHandle,Manager};
-use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
+use tauri_plugin_dialog::DialogExt;
 use crate::settings::Preferences;
 #[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
@@ -55,7 +55,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
             match action{
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
-                    if !confirm(&app,&format!("Open this URL?\n{url}")){return Ok(());}
+                    if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
                     crate::open_browser(url,&app.state::<Preferences>().get().browser)
                 }
                 Action::Copy{template}=>{
@@ -66,7 +66,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     use std::{io::Read,time::Duration};
                     let mut url=actions::http_url(&url)?;
                     if method==HttpMethod::Get{url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}}
-                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}?",text.len(),files.len(),url.origin().ascii_serialization())){return Ok(());}
+                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}?",text.len(),files.len(),url.origin().ascii_serialization()))?{return Ok(());}
                     if text.len()>64*1024{return Err("HTTP action input too large".into());}
                     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
                     let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text,"files":files}))};
@@ -81,13 +81,13 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     let target=exact_target.ok_or("No target window")?;
                     let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
                     if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-                    if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming.")){return Ok(());}
+                    if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming."))?{return Ok(());}
                     // Confirmation can change foreground: never send to an unrelated app.
                     if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
                     send_chord(&keys)
                 }
                 Action::Rpc{executable:program,args,method}=>{
-                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.")){return Ok(());}
+                    if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions."))?{return Ok(());}
                     let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable,&files)?;
                     show_result(&app,monitor,result)
                 }
@@ -97,7 +97,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
                     let preview=format!("Executable:\n{executable}\n\nArguments:\n{:?}",args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
-                    if !confirm(&app,&preview){return Ok(());}
+                    if !confirm(&app,&preview)?{return Ok(());}
                     std::process::Command::new(path).args(args).spawn().map(|_|()).map_err(|e|e.to_string())
                 }
                 _=>Err("Invalid action".into())
@@ -105,14 +105,14 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
         }).await.map_err(|e|e.to_string())?,
     }
 }
-fn confirm(app:&AppHandle,text:&str)->bool{app.dialog().message(text).title("OpenSill — custom action").buttons(MessageDialogButtons::YesNo).blocking_show()}
+fn confirm(app:&AppHandle,text:&str)->Result<bool,String>{crate::confirm_native(app,"OpenSill — custom action",text)}
 #[tauri::command]
 pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let Some(path)=app.dialog().file().add_filter("OpenSill plugin manifest",&["json"]).blocking_pick_file()else{return Ok(None);};
         let path=path.into_path().map_err(|e|e.to_string())?;
         if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>128*1024{return Err("Manifest too large".into());}
-        let raw=std::fs::read(path).map_err(|e|e.to_string())?;
+        let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(128*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>128*1024{return Err("Manifest too large".into());}data};
         let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate()?;
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
@@ -120,10 +120,9 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
 
 fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
+    let _lease=state.1.acquire()?;
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
-    let handle=app.clone();
-    tauri::async_runtime::spawn(async move{let _=crate::show_result_window(handle,monitor).await;});
-    Ok(())
+    crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
 }
 pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{crate::input::send(keys)}
 
@@ -138,7 +137,9 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         let Some(path)=app.dialog().file().set_file_name(format!("{}.json",manifest.id)).add_filter("OpenSill manifest",&["json"]).blocking_save_file()else{return Ok(false);};
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err("Choose a local file".into());}
-        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
-        file.write_all(&bytes).map_err(|e|e.to_string())?;Ok(true)
+        let parent=path.parent().ok_or("No output directory")?;
+        let mut file=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
+        file.write_all(&bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
+        file.persist_noclobber(path).map_err(|e|e.error.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
