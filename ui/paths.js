@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let items=[],busy=false;
+let items=[],busy=false,folder=null;
 async function run(fn){if(busy)return;busy=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function control(name,fn){const b=document.createElement("button");b.textContent=name;b.addEventListener("click",()=>run(fn));return b;}
 function render(){
@@ -18,4 +18,7 @@ function render(){
 }
 $("copy-all").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:items.map(x=>x.path).join("\n")});$("status").textContent="Paths copied";}));
 $("images").addEventListener("click",()=>run(()=>invoke("context_images",{paths:items.filter(x=>x.image).map(x=>x.path).slice(0,20)})));
-run(async()=>{items=await invoke("selected_paths");render();});
+$("folder-open").addEventListener("click",()=>run(()=>invoke("open_folder",{text:folder})));
+$("folder-terminal").addEventListener("click",()=>run(()=>invoke("terminal_here",{text:folder})));
+$("folder-copy").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:folder});$("status").textContent="Folder path copied";}));
+run(async()=>{[items,folder]=await Promise.all([invoke("selected_paths"),invoke("selected_folder")]);$("folder").hidden=!folder;$("folder-path").textContent=folder||"";render();});

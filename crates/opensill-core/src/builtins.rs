@@ -62,7 +62,13 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
         }
     }
     if c.kind!=ContextKind::Empty{
-        if c.kind==ContextKind::Json{add(Id::Transform,Group::Developer,"Format JSON","json");}
+        if c.kind==ContextKind::Json{
+            add(Id::Transform,Group::Developer,"Format JSON","json");
+            add(Id::Transform,Group::Developer,"Minify JSON","json_minify");
+        }
+        if c.kind==ContextKind::Json||matches!(c.text.trim().as_bytes().first(),Some(b'{')|Some(b'[')){
+            add(Id::Transform,Group::Developer,"Validate JSON","json_validate");
+        }
         for (name,id) in [("Base64 encode","base64_encode"),("Base64 decode","base64_decode"),("URL encode","url_encode"),("URL decode","url_decode"),("SHA-256","sha256")]{
             add(Id::Transform,Group::Developer,name,id);
         }
@@ -90,5 +96,14 @@ mod tests{
         let a=plan(Input{languages:&langs,..input("hello",ContextKind::Text)});
         assert_eq!(a.iter().filter(|a|a.id==Id::Translate).count(),2);
         let text="a".repeat(9000);assert!(!plan(Input{languages:&langs,..input(&text,ContextKind::Text)}).iter().any(|a|a.id==Id::Translate||a.id==Id::Terminal));
+    }
+}
+
+#[cfg(test)]
+mod json_action_tests{
+    use super::*;
+    #[test]fn invalid_json_still_offers_validation(){
+        let a=plan(Input{text:"{bad}",kind:ContextKind::Text,files:&[],image:false,executable:"",languages:&[],disabled:&[]});
+        assert!(a.iter().any(|a|a.value=="json_validate"));assert!(!a.iter().any(|a|a.value=="json"));
     }
 }

@@ -88,10 +88,12 @@ pub async fn recognize_images(app:AppHandle)->Result<String,String>{
 
 /// Query Explorer ShellWindows for the foreground HWND. No clipboard mutation or Ctrl+C.
 /// The script is fixed; the only interpolated value is a native integer window handle.
+#[derive(Default,serde::Deserialize)]
+struct ExplorerContext{#[serde(default)]folder:Option<PathBuf>,#[serde(default)]paths:Vec<PathBuf>}
 #[cfg(windows)]
-fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{
+fn explorer_context(hwnd:isize)->Result<ExplorerContext,String>{
     use std::{os::windows::process::CommandExt,process::{Command,Stdio},time::{Instant,Duration},io::Read};
-    let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '[]'; exit }}; $paths=@($w.Document.SelectedItems() | Select-Object -First 20 | ForEach-Object {{ $_.Path }}); ConvertTo-Json -InputObject $paths -Compress"#);
+    let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '{{"folder":null,"paths":[]}}'; exit }}; $paths=@($w.Document.SelectedItems() | Select-Object -First 20 | ForEach-Object {{ $_.Path }} | Where-Object {{ $_ }}); $folder=$w.Document.Folder.Self.Path; ConvertTo-Json -InputObject @{{folder=$folder;paths=$paths}} -Compress"#);
     let payload=opensill_core::powershell_payload(&script)?;
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
     let mut child=Command::new(PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
@@ -106,11 +108,14 @@ fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{
     };
     let bytes=reader.join().map_err(|_|"Explorer output reader failed")?.map_err(|e|e.to_string())?;
     if !status.success()||bytes.len()>256*1024{return Err("Explorer query failed".into());}
-    let paths:Vec<String>=serde_json::from_slice(&bytes).map_err(|_|"Cannot read selected Explorer files")?;
-    Ok(paths.into_iter().map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect())
+    let mut result:ExplorerContext=serde_json::from_slice(&bytes).map_err(|_|"Cannot read Explorer context")?;
+    result.paths.retain(|p|local(p)&&p.exists());result.folder=result.folder.filter(|p|local(p)&&p.is_dir());
+    Ok(result)
 }
 #[cfg(not(windows))]
-fn explorer_selected(_:isize)->Result<Vec<PathBuf>,String>{Err("Windows adapter only".into())}
+fn explorer_context(_:isize)->Result<ExplorerContext,String>{Err("Windows adapter only".into())}
+fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{Ok(explorer_context(hwnd)?.paths)}
+pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(explorer_context(hwnd)?.folder)}
 #[tauri::command]
 pub async fn explorer_images(app:AppHandle)->Result<(),String>{
     let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select images first")?;
@@ -176,17 +181,19 @@ pub async fn clipboard_image_tools(app:AppHandle)->Result<(),String>{
 }
 
 #[derive(Default)]
-pub struct SelectedPaths(Mutex<Vec<PathBuf>>);
-impl SelectedPaths{pub fn clear(&self){self.0.lock().unwrap_or_else(|e|e.into_inner()).clear();}}
+pub struct SelectedPaths(Mutex<ExplorerContext>);
+impl SelectedPaths{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=ExplorerContext::default();}}
 #[derive(Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool}
 #[tauri::command]
 pub fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Vec<PathItem>{
-    state.0.lock().unwrap_or_else(|e|e.into_inner()).iter().map(|p|PathItem{
+    state.0.lock().unwrap_or_else(|e|e.into_inner()).paths.iter().map(|p|PathItem{
         path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         directory:p.is_dir(),image:is_image(p)
     }).collect()
 }
+#[tauri::command]
+pub fn selected_folder(state:tauri::State<'_,SelectedPaths>)->Option<String>{state.0.lock().unwrap_or_else(|e|e.into_inner()).folder.as_ref().map(|p|p.to_string_lossy().into_owned())}
 async fn show_paths(app:AppHandle)->Result<(),String>{
     if let Some(w)=app.get_webview_window("utility-paths"){
         w.eval("window.location.reload()").map_err(|e|e.to_string())?;
@@ -202,10 +209,10 @@ pub async fn explorer_paths(app:AppHandle,target_token:String)->Result<(),String
     let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
-        let paths=explorer_selected(hwnd)?;
+        let context=explorer_context(hwnd)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
-        if paths.is_empty(){return Err("No existing local items selected".into());}
-        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=paths;Ok::<(),String>(())
+        if context.paths.is_empty()&&context.folder.is_none(){return Err("No local Explorer folder or selection".into());}
+        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=context;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_paths(app).await
 }
@@ -217,7 +224,7 @@ pub async fn clipboard_paths(app:AppHandle)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect();
         if paths.is_empty(){return Err("No existing local clipboard items".into());}
-        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=paths;Ok::<(),String>(())
+        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=ExplorerContext{folder:None,paths};Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_paths(app).await
 }

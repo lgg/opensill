@@ -78,7 +78,7 @@ function render() {
       open_document:()=>invoke("open_document",{text:path}),
       terminal_here:()=>invoke("terminal_here",{text:path}),
       transform:()=>change(a.value,text),
-      terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text})?"PowerShell launched":"Cancelled";}
+      terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text,targetToken:targetTokenAtRender})?"PowerShell launched":"Cancelled";}
     }[a.id];
     if(work)button(a.label,work);
   }
@@ -87,6 +87,7 @@ function render() {
 function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
 async function change(action,text) {
   const result = await invoke("transform_text",{action,text});
+  if(action==="json_validate"){$("status").textContent=result;return;}
   await invoke("copy_text",{text:result});
   $("status").textContent = "Result copied to clipboard";
 }

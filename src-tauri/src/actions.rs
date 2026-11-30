@@ -46,7 +46,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
     }else{None};
     match r.action{
         Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,text,instruction).await,
-        Action::PowerShell{template}=>crate::confirm_terminal(app,template).await.map(|_|()),
+        Action::PowerShell{template}=>crate::confirm_terminal(app,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             match action{
                 Action::Url{template}=>{

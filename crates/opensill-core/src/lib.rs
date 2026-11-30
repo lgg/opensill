@@ -51,6 +51,8 @@ pub fn transform(text: &str, action: &str) -> Result<String, String> {
     match action {
         "json" => serde_json::from_str::<serde_json::Value>(text)
             .and_then(|v| serde_json::to_string_pretty(&v)).map_err(|e| e.to_string()),
+        "json_validate"=>serde_json::from_str::<serde_json::Value>(text).map(|_|"Valid JSON".into()).map_err(|e|format!("Invalid JSON: {e}")),
+        "json_minify"=>serde_json::from_str::<serde_json::Value>(text).and_then(|v|serde_json::to_string(&v)).map_err(|e|e.to_string()),
         "base64_encode" => Ok(STANDARD.encode(text)),
         "base64_decode" => String::from_utf8(STANDARD.decode(text.trim()).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
         "url_encode" => Ok(percent_encoding::utf8_percent_encode(text,percent_encoding::NON_ALPHANUMERIC).to_string()),
@@ -148,3 +150,13 @@ pub mod actions;
 pub mod calls;
 
 pub mod builtins;
+
+#[cfg(test)]
+mod validation_tests{
+    use super::*;
+    #[test]fn validate_and_minify_json(){
+        assert_eq!(transform("{\"a\": 1}","json_validate").unwrap(),"Valid JSON");
+        assert!(transform("{oops}","json_validate").unwrap_err().starts_with("Invalid JSON"));
+        assert_eq!(transform("{\"a\": 1}","json_minify").unwrap(),"{\"a\":1}");
+    }
+}

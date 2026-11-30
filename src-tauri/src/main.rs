@@ -159,17 +159,25 @@ struct DialogGuard<'a>(&'a AtomicBool);
 impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
 #[tauri::command]
-async fn confirm_terminal(app: tauri::AppHandle, text: String) -> Result<bool, String> {
+async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Option<String>) -> Result<bool, String> {
     // A real native confirmation is mandatory; webview cannot pass a boolean to bypass it.
     if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
+    let explorer=target_token.as_deref().and_then(|token|panel_context::checked_target(&app,Some(token)).ok()).filter(|h|foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe"));
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
         let _guard = DialogGuard(&state.0);
         let configured=app.state::<settings::Preferences>().get().terminal_directory;
-        let cwd=if configured.is_empty(){app.path().home_dir().map_err(|e|e.to_string())?}else{std::path::PathBuf::from(configured)};
+        let cwd=if configured.is_empty(){
+            if let Some(hwnd)=explorer{
+                let pid=foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
+                let folder=files::explorer_folder(hwnd)?;
+                if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
+                match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
+            }else{app.path().home_dir().map_err(|e|e.to_string())?}
+        }else{std::path::PathBuf::from(configured)};
         if !cwd.is_absolute() || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
@@ -496,7 +504,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::selected_folder, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
