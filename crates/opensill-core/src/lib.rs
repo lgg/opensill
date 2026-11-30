@@ -38,6 +38,8 @@ pub fn translation_url(text: &str, target: &str) -> Result<String, String> {
 pub fn safe_http_url(s: &str) -> Result<String, String> {
     let s=s.trim();
     if s.len()>32*1024||s.chars().any(char::is_control){return Err("Invalid URL length or hidden control character".into());}
+    let (_,rest)=s.split_once("://").ok_or("URL needs an explicit HTTP(S) authority")?;
+    if rest.split(['/', '?', '#']).next().is_none_or(|a|a.is_empty())||s.contains('\\'){return Err("Invalid URL authority".into());}
     let url = Url::parse(s).map_err(|e| e.to_string())?;
     if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
         return Err("Only HTTP(S) URLs without credentials are supported".into());
@@ -45,25 +47,65 @@ pub fn safe_http_url(s: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+pub const MAX_COPY_TEXT:usize=512*1024;
+
+// Format only JSON whitespace, rather than reserializing a Value. This
+// preserves duplicate keys, key order, exact numbers and string escapes.
+// Validate first; quoted strings and their escapes are never rewritten.
+fn format_json(text:&str,pretty:bool)->Result<String,String>{
+    serde_json::from_str::<serde_json::Value>(text).map_err(|e|e.to_string())?;
+    let mut out=String::new();
+    let(mut depth,mut quoted,mut escaped,mut previous)=(0usize,false,false,None);
+    fn append(out:&mut String,s:&str)->Result<(),String>{
+        if s.len()>MAX_COPY_TEXT.saturating_sub(out.len()){return Err("Transformation output exceeds clipboard limit".into());}
+        out.push_str(s);Ok(())
+    }
+    fn indent(out:&mut String,depth:usize)->Result<(),String>{
+        append(out,"\n")?;
+        for _ in 0..depth{append(out,"  ")?;}Ok(())
+    }
+    for ch in text.chars(){
+        if quoted{
+            append(&mut out,ch.encode_utf8(&mut [0;4]))?;
+            if escaped{escaped=false;}else if ch=='\\'{escaped=true;}else if ch=='"'{quoted=false;previous=Some(ch);}
+            continue;
+        }
+        if matches!(ch,' '| '\t' | '\r' | '\n'){continue;}
+        let closing=matches!(ch,'}'|']');
+        if closing{depth=depth.checked_sub(1).ok_or("Invalid JSON depth")?;}
+        if pretty{
+            if matches!(previous,Some('{'|'['))&&!closing||previous==Some(',')||closing&&!matches!(previous,Some('{'|'[')){
+                indent(&mut out,depth)?;
+            }else if previous==Some(':'){append(&mut out," ")?;}
+        }
+        append(&mut out,ch.encode_utf8(&mut [0;4]))?;
+        if matches!(ch,'{'|'['){depth+=1;}
+        if ch=='"'{quoted=true;}
+        previous=Some(ch);
+    }
+    Ok(out)
+}
+
 pub fn transform(text: &str, action: &str) -> Result<String, String> {
     if text.len()>256*1024{return Err("Transformation input exceeds 256 KiB".into());}
-    match action {
+    let result=match action {
         "trim"=>Ok(text.trim().to_owned()),
         "uppercase"=>Ok(text.to_uppercase()),
         "lowercase"=>Ok(text.to_lowercase()),
         "single_line"=>Ok(text.split_whitespace().collect::<Vec<_>>().join(" ")),
         "normalize_lines"=>Ok(text.replace("\r\n","\n").replace('\r',"\n")),
-        "json" => serde_json::from_str::<serde_json::Value>(text)
-            .and_then(|v| serde_json::to_string_pretty(&v)).map_err(|e| e.to_string()),
+        "json" => format_json(text,true),
         "json_validate"=>serde_json::from_str::<serde_json::Value>(text).map(|_|"Valid JSON".into()).map_err(|e|format!("Invalid JSON: {e}")),
-        "json_minify"=>serde_json::from_str::<serde_json::Value>(text).and_then(|v|serde_json::to_string(&v)).map_err(|e|e.to_string()),
+        "json_minify"=>format_json(text,false),
         "base64_encode" => Ok(STANDARD.encode(text)),
         "base64_decode" => String::from_utf8(STANDARD.decode(text.trim()).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
         "url_encode" => Ok(percent_encoding::utf8_percent_encode(text,percent_encoding::NON_ALPHANUMERIC).to_string()),
         "url_decode" => percent_encoding::percent_decode_str(text).decode_utf8().map(|v|v.into_owned()).map_err(|e|e.to_string()),
         "sha256" => {use sha2::{Sha256,Digest};Ok(format!("{:x}",Sha256::digest(text.as_bytes())))},
         _ => Err("Unknown transformation".into())
-    }
+    }?;
+    if result.len()>MAX_COPY_TEXT||result.contains('\0'){return Err("Transformation result cannot be copied: oversized text or embedded NUL".into());}
+    Ok(result)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,5 +220,30 @@ mod local_text_tests{
         assert_eq!(transform(" A\r\nB\rC ","normalize_lines").unwrap()," A\nB\nC ");
         assert_eq!(transform("  x  ","trim").unwrap(),"x");
         assert!(transform(&"a".repeat(256*1024+1),"trim").is_err());
+    }
+}
+
+#[cfg(test)]
+mod lossless_transform_tests{
+    use super::*;
+    #[test]fn formatting_preserves_json_lexemes(){
+        let input=r#" { "z": 184467440737095516161, "z": 1.2300e+42, "a": ["\\", "\u0041", {}, []] } "#;
+        let compact=r#"{"z":184467440737095516161,"z":1.2300e+42,"a":["\\","\u0041",{},[]]}"#;
+        assert_eq!(transform(input,"json_minify").unwrap(),compact);
+        assert_eq!(transform(&transform(input,"json").unwrap(),"json_minify").unwrap(),compact);
+        assert_eq!(transform(r#"{"a":[1,{}]}"#,"json").unwrap(),"{\n  \"a\": [\n    1,\n    {}\n  ]\n}");
+    }
+    #[test]fn rejects_unusable_transform_output(){
+        assert!(transform("%00","url_decode").is_err());
+        assert!(transform("AA==","base64_decode").is_err());
+        assert!(transform(&"!".repeat(256*1024),"url_encode").is_err());
+        let nested=format!("{}[{}]{}","[".repeat(60),vec!["0";5000].join(","),"]".repeat(60));
+        assert!(transform(&nested,"json").is_err());
+    }
+    #[test]fn rejects_ambiguous_http_urls(){
+        for value in ["https:example.org","https:///example.org","https://example.org\\path"]{
+            assert!(safe_http_url(value).is_err());assert_ne!(classify(value),ContextKind::Url);
+        }
+        assert!(safe_http_url("HTTPS://example.org/a%20b").is_ok());
     }
 }

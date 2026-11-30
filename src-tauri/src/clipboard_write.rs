@@ -25,7 +25,7 @@ impl Writer{
     }
 }
 pub fn text(text:String)->Result<(),String>{
-    if text.len()>512*1024||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
+    if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
     bundle(Bundle::text(&text))
 }
 pub fn bundle(value:Bundle)->Result<(),String>{
