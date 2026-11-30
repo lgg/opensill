@@ -129,3 +129,7 @@ Baseline `60230bb`, source head `98c92c1`. Clear stale history detail and search
 ## AI configuration and desktop recovery checkpoint — 2026-11-30
 
 Baseline `d51cfb9`, source head `227d65b`. Preserve unsaved AI settings on cancelled switch, invalidate obsolete AI output, reject ambiguous endpoints, recover desktop polling after drag or errors, recheck executable after consent and restrict manifest export to .json. All 162 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust tests written but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Native clipboard revalidation and media identity checkpoint — 2026-11-30
+
+Baseline `1cc16e3`, source head `fb5cdc0`. Require successful privacy revalidation before fallback history persistence, validate media app identity, suppress unbound per-session controls, bound display metadata. All 165 reported UI mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Two Rust tests added but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).

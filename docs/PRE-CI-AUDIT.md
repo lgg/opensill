@@ -211,3 +211,15 @@ Baseline `d51cfb9`; corrected source head `227d65b`. No CI or Windows runner use
 | Custom actions | Recheck a local executable after confirmation and require a .json filename for manifest exports. The executable recheck reduces but does not eliminate filesystem races. |
 
 Verification: 162 reported mock UI checks passed (panel 33, races 19, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 391 literal DOM references. Nine additional mock assertions executed successfully. Added/extended Rust tests for ambiguous endpoint forms and NUL output, not executed. Confirmed cargo/rustc unavailable locally. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
+
+## Native clipboard revalidation and media identity audit — 2026-11-30
+
+Baseline `1cc16e3`; corrected source head `fb5cdc0`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Clipboard history | A failed rich read could fall back to earlier lightweight data even if the second privacy check itself had failed. Require a successful revalidation of the same sequence before retaining lightweight data. Intentionally omit a history entry when revalidation fails rather than risk persisting it. Lightweight panel capture remains independent; ordinary unsupported optional formats handled inside a successful read do not prevent text history. Count omitted candidates in diagnostics. |
+| Native media identity | Missing, invalid or oversized source app identity could expose playback actions without a binding to the displayed application. Validate full identity without truncation in the native adapter and request validator; suppress per-session controls when it is unavailable. Generic media-key behavior with no displayed session remains unchanged. |
+| Media metadata | Unbounded titles/artists could exceed native IPC budgets or flood the panel. Strip control characters and limit each display label to 512 Unicode scalar values. |
+
+Verification: 165 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 392 literal DOM references. Three new mock assertions executed successfully; two Rust regression tests added but not executed. Confirmed cargo/rustc unavailable locally. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
