@@ -7,14 +7,24 @@ use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use opensill_core::settings::HistoryPolicy;
 #[derive(Default)]
-struct Store{path:Option<PathBuf>,connection:Option<Connection>}
+struct Store{path:Option<PathBuf>,connection:Option<Connection>,applied_policy:Option<HistoryPolicy>}
 impl Store{
-    fn open(&mut self,policy:HistoryPolicy)->Result<&mut Connection,String>{
+    fn open(&mut self,policy:HistoryPolicy)->Result<(&mut Connection,bool),String>{
+        let mut changed=false;
         if self.connection.is_none(){
             let path=self.path.as_ref().ok_or("History unavailable")?;
             self.connection=Some(connect(path,policy)?);
+            self.applied_policy=Some(policy);
+            changed=true;
         }
-        self.connection.as_mut().ok_or("History unavailable".into())
+        let db=self.connection.as_mut().ok_or("History unavailable")?;
+        // A failed policy update must be retried before reads expose records
+        // or a new copy commits under the new retention configuration.
+        if self.applied_policy!=Some(policy){
+            changed=prune_transaction(db,policy)?>0||changed;
+            self.applied_policy=Some(policy);
+        }
+        Ok((db,changed))
     }
 }
 #[derive(Clone,Default)]
@@ -37,7 +47,7 @@ fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
         tx.execute("DROP TABLE history",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
-    prune(&db,policy)?;
+    prune_transaction(&mut db,policy)?;
     Ok(db)
 }
 // Read-only operations only check the indexed expiration predicate. The count
@@ -54,6 +64,12 @@ fn prune(db:&Connection,policy:HistoryPolicy)->Result<usize,String>{
     let bytes=db.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[policy.bytes()]).map_err(|e|e.to_string())?;
     Ok(expired+count+bytes)
 }
+fn prune_transaction(db:&mut Connection,policy:HistoryPolicy)->Result<usize,String>{
+    let tx=db.transaction().map_err(|e|e.to_string())?;
+    let count=prune(&tx,policy)?;
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(count)
+}
 fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     bundle.validate()?;
     let bytes=codec().serialize(bundle).map_err(|e|e.to_string())?;
@@ -66,7 +82,7 @@ fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
 impl History{
     pub fn init(&self,dir:PathBuf)->Result<(),String>{
         std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-        *self.inner.lock().map_err(|_|"History unavailable")?=Store{path:Some(dir.join("clipboard.sqlite3")),connection:None};
+        *self.inner.lock().map_err(|_|"History unavailable")?=Store{path:Some(dir.join("clipboard.sqlite3")),..Default::default()};
         self.available.store(true,Ordering::Release);
         Ok(())
     }
@@ -87,9 +103,10 @@ impl History{
             if !path.try_exists().map_err(|e|e.to_string())?{return Ok(());}
         }
         let policy=self.policy();
-        let was_closed=store.connection.is_none();
-        let db=store.open(policy)?;
-        if prune(db,policy)?>0||was_closed{self.changed();}
+        let needs_apply=store.connection.is_none()||store.applied_policy!=Some(policy);
+        let (db,changed)=store.open(policy)?;
+        if changed{self.changed();}
+        if !needs_apply&&prune_transaction(db,policy)?>0{self.changed();}
         Ok(())
     }
     pub fn policy(&self)->HistoryPolicy{*self.policy.lock().unwrap_or_else(|e|e.into_inner())}
@@ -116,7 +133,8 @@ impl History{
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
         let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
         let policy=self.policy();
-        let db=store.open(policy)?;
+        let (db,changed)=store.open(policy)?;
+        if changed{self.changed();}
         if expire(db,policy)?>0{self.changed();}
         op(db)
     }
@@ -301,5 +319,31 @@ mod unavailable_tests{
         assert!(h.entries().is_err());h.purge_existing().unwrap();
         let d=tempfile::tempdir().unwrap();h.init(d.path().into()).unwrap();
         assert!(h.available());h.set_enabled(true).unwrap();assert!(h.enabled());
+    }
+}
+
+#[cfg(test)]
+mod failed_retention_tests{
+    use super::*;
+    #[test]fn failed_cleanup_is_retried_before_history_is_exposed(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();
+        h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        for i in 0..15{h.record_bundle(&Bundle::text(&format!("value {i}"))).unwrap();}
+        {
+            let store=h.inner.lock().unwrap();
+            store.connection.as_ref().unwrap().execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON history_v2 BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        }
+        let policy=HistoryPolicy{max_items:10,..Default::default()};
+        assert!(h.apply_policy(policy).is_err());
+        assert_eq!(h.policy(),policy);assert!(h.entries().is_err());
+        {
+            let store=h.inner.lock().unwrap();
+            let db=store.connection.as_ref().unwrap();
+            let count:i64=db.query_row("SELECT COUNT(*) FROM history_v2",[],|row|row.get(0)).unwrap();
+            assert_eq!(count,15);
+            db.execute_batch("DROP TRIGGER reject_cleanup;").unwrap();
+        }
+        assert_eq!(h.entries().unwrap().len(),10);
+        assert_eq!(h.inner.lock().unwrap().applied_policy,Some(policy));
     }
 }
