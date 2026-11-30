@@ -18,7 +18,7 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
     TrayIconBuilder::with_id("opensill-tray").icon(icon).tooltip("OpenSill").menu(&menu)
         .on_menu_event(|app,event|{
             match event.id().as_ref(){
-                "settings"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{if let Err(e)=crate::show_settings(handle).await{eprintln!("Settings: {e}");}});}
+                "settings"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{if let Err(e)=crate::show_settings_at(handle,None).await{eprintln!("Settings: {e}");}});}
                 "focus"=>crate::displays::keyboard_focus(app),
                 "pause"=>{let state=app.state::<crate::clipboard::ClipboardState>();let enabled=!state.enabled();if !enabled{app.state::<crate::history::History>().cancel_pending();}state.set_enabled(enabled);}
                 "quit"=>crate::quit(app.clone()),

@@ -35,7 +35,8 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
     cache.1.iter().zip(&cache.2).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),files)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,target_token:Option<String>,files:Option<Vec<String>>)->Result<(),String>{
+pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,text:String,executable:String,target_token:Option<String>,files:Option<Vec<String>>)->Result<(),String>{
+    let monitor=crate::utility::anchor(&app,Some(&window));
     let files=files.unwrap_or_default();
     if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
@@ -48,7 +49,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
         Some(target)
     }else{None};
     match r.action{
-        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,text,instruction).await,
+        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction).await,
         Action::PowerShell{template}=>crate::confirm_terminal(app,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             match action{
@@ -73,7 +74,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
                     let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
                     if data.len()>256*1024{return Err("Response too large".into());}
-                    show_result(&app,String::from_utf8_lossy(&data).into_owned())
+                    show_result(&app,monitor,String::from_utf8_lossy(&data).into_owned())
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
@@ -88,7 +89,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,t
                 Action::Rpc{executable:program,args,method}=>{
                     if !confirm(&app,&format!("Run external plugin?\n{program}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.")){return Ok(());}
                     let result=crate::plugin_rpc::execute(&program,&args,&method,&text,&executable,&files)?;
-                    show_result(&app,result)
+                    show_result(&app,monitor,result)
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
@@ -117,11 +118,11 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
     }).await.map_err(|e|e.to_string())?
 }
 
-fn show_result(app:&AppHandle,text:String)->Result<(),String>{
+fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
     let handle=app.clone();
-    tauri::async_runtime::spawn(async move{let _=crate::show_result_window(handle).await;});
+    tauri::async_runtime::spawn(async move{let _=crate::show_result_window(handle,monitor).await;});
     Ok(())
 }
 pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{crate::input::send(keys)}

@@ -218,3 +218,23 @@ mod launcher_tests{
         a.executable="\\\\server\\app.exe".into();assert!(a.validate().is_err());
     }
 }
+
+/// Clamp and center a utility window inside the physical monitor work area.
+/// Width/height are outer dimensions, not webview logical dimensions.
+pub fn fit_window(work:Rect,width:u32,height:u32)->Option<Rect>{
+    if work.width==0||work.height==0||width==0||height==0{return None;}
+    let width=width.min(work.width);let height=height.min(work.height);
+    let x=i32::try_from(i64::from(work.x)+i64::from((work.width-width)/2)).ok()?;
+    let y=i32::try_from(i64::from(work.y)+i64::from((work.height-height)/2)).ok()?;
+    Some(Rect{x,y,width,height})
+}
+#[cfg(test)]
+mod utility_geometry_tests{
+    use super::*;
+    #[test]fn clamps_on_small_negative_monitor(){
+        let w=Rect{x:-800,y:-100,width:800,height:600};
+        assert_eq!(fit_window(w,1000,900),Some(w));
+        assert_eq!(fit_window(w,400,300),Some(Rect{x:-600,y:50,width:400,height:300}));
+        assert!(fit_window(w,0,100).is_none());
+    }
+}

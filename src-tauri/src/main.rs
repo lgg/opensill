@@ -30,6 +30,7 @@ mod system_clipboard;
 mod media_state;
 mod desktop;
 mod diagnostics;
+mod utility;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -192,27 +193,10 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Optio
 #[derive(Default)]
 struct QrPreview(Mutex<Option<String>>);
 #[tauri::command]
-async fn show_qr(app: tauri::AppHandle, window: tauri::WebviewWindow, text: String) -> Result<(), String> {
-    let svg = opensill_core::qr_svg(&text)?;
-    let current = window.current_monitor().map_err(|e|e.to_string())?;
-    let store = app.state::<QrPreview>();
-    *store.0.lock().map_err(|_| "QR state unavailable")? = Some(svg);
-    if let Some(w) = app.get_webview_window("utility-qr") {
-        w.eval("window.location.reload()").map_err(|e|e.to_string())?;
-        w.set_focus().map_err(|e|e.to_string())?;
-        return Ok(());
-    }
-    let w = tauri::WebviewWindowBuilder::new(&app,"utility-qr",tauri::WebviewUrl::App("qr.html".into()))
-        .title("OpenSill — QR").inner_size(300.,330.).resizable(true).visible(false).build().map_err(|e|e.to_string())?;
-    if let Some(m) = current {
-        let area = m.work_area();
-        let size = w.outer_size().map_err(|e|e.to_string())?;
-        let x = area.position.x.saturating_add((area.size.width.saturating_sub(size.width)/2) as i32);
-        let y = area.position.y.saturating_add((area.size.height.saturating_sub(size.height)/2) as i32);
-        w.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
-    }
-    w.show().map_err(|e|e.to_string())?;
-    w.set_focus().map_err(|e|e.to_string())
+async fn show_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    let svg=opensill_core::qr_svg(&text)?;
+    *app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?=Some(svg);
+    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-qr","qr.html","OpenSill — QR",300.,330.,true)
 }
 #[tauri::command]
 fn qr_data(state: tauri::State<'_, QrPreview>) -> Result<String,String> {
@@ -220,21 +204,8 @@ fn qr_data(state: tauri::State<'_, QrPreview>) -> Result<String,String> {
 }
 
 #[tauri::command]
-async fn show_history(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(),String> {
-    if let Some(w) = app.get_webview_window("utility-history") { return w.set_focus().map_err(|e|e.to_string()); }
-    let monitor = window.current_monitor().map_err(|e|e.to_string())?;
-    let w = tauri::WebviewWindowBuilder::new(&app,"utility-history",tauri::WebviewUrl::App("history.html".into()))
-        .title("OpenSill — Clipboard").inner_size(470.,520.).resizable(true).visible(false).build().map_err(|e|e.to_string())?;
-    if let Some(m) = monitor {
-        let area=m.work_area();
-        let size=w.outer_size().map_err(|e|e.to_string())?;
-        w.set_position(tauri::PhysicalPosition::new(
-            area.position.x.saturating_add((area.size.width.saturating_sub(size.width)/2) as i32),
-            area.position.y.saturating_add((area.size.height.saturating_sub(size.height)/2) as i32)
-        )).map_err(|e|e.to_string())?;
-    }
-    w.show().map_err(|e|e.to_string())?;
-    w.set_focus().map_err(|e|e.to_string())
+async fn show_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-history","history.html","OpenSill — Clipboard",470.,520.,false)
 }
 #[tauri::command]
 fn history_enabled(state: tauri::State<'_, history::History>) -> bool { state.enabled() }
@@ -347,9 +318,11 @@ fn panel_ids(app:tauri::AppHandle)->Vec<String>{app.state::<displays::DisplaySta
 #[tauri::command]
 fn display_info(state:tauri::State<'_,displays::DisplayState>)->Vec<displays::DisplayInfo>{state.list()}
 #[tauri::command]
-async fn show_settings(app:tauri::AppHandle)->Result<(),String>{
-    if let Some(w)=app.get_webview_window("utility-settings"){w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
-    tauri::WebviewWindowBuilder::new(&app,"utility-settings",tauri::WebviewUrl::App("settings.html".into())).title("OpenSill — Settings").inner_size(560.,660.).build().map(|_|()).map_err(|e|e.to_string())
+async fn show_settings(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    show_settings_at(app,Some(window)).await
+}
+async fn show_settings_at(app:tauri::AppHandle,window:Option<tauri::WebviewWindow>)->Result<(),String>{
+    utility::show(&app,utility::anchor(&app,window.as_ref()),"utility-settings","settings.html","OpenSill — Settings",560.,660.,false)
 }
 #[tauri::command]
 fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>,display:tauri::State<'_,displays::DisplayState>)->(opensill_core::settings::Profile,String){
@@ -358,9 +331,8 @@ fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Pref
 #[tauri::command]
 fn active_application()->String{foreground::executable()}
 #[tauri::command]
-async fn show_actions(app:tauri::AppHandle)->Result<(),String>{
-    if let Some(w)=app.get_webview_window("utility-actions"){return w.set_focus().map_err(|e|e.to_string());}
-    tauri::WebviewWindowBuilder::new(&app,"utility-actions",tauri::WebviewUrl::App("actions.html".into())).title("OpenSill — Custom actions").inner_size(620.,700.).build().map(|_|()).map_err(|e|e.to_string())
+async fn show_actions(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-actions","actions.html","OpenSill — Custom actions",620.,700.,false)
 }
 #[tauri::command]
 async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>)->Result<(),String>{
@@ -375,9 +347,8 @@ fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->desktop::Metrics{sta
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,id:String)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||desktop::launch_configured(&app,&id)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
-async fn show_desktop(app:tauri::AppHandle)->Result<(),String>{
-    if let Some(w)=app.get_webview_window("utility-desktop"){return w.set_focus().map_err(|e|e.to_string());}
-    tauri::WebviewWindowBuilder::new(&app,"utility-desktop",tauri::WebviewUrl::App("desktop.html".into())).title("OpenSill — Desktop").inner_size(450.,560.).build().map(|_|()).map_err(|e|e.to_string())
+async fn show_desktop(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-desktop","desktop.html","OpenSill — Desktop",450.,560.,false)
 }
 fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
     app.global_shortcut().on_shortcut(key,|handle,_,event|{
@@ -391,9 +362,8 @@ fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
 struct ActionResult(Mutex<String>);
 #[tauri::command]
 fn action_result(state:tauri::State<'_,ActionResult>)->String{state.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
-async fn show_result_window(app:tauri::AppHandle)->Result<(),String>{
-    if let Some(w)=app.get_webview_window("utility-result"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;w.show().map_err(|e|e.to_string())?;return w.set_focus().map_err(|e|e.to_string());}
-    tauri::WebviewWindowBuilder::new(&app,"utility-result",tauri::WebviewUrl::App("result.html".into())).title("OpenSill — Action result").inner_size(560.,420.).build().map(|_|()).map_err(|e|e.to_string())
+async fn show_result_window(app:tauri::AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),String>{
+    utility::show(&app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
 }
 #[tauri::command]
 async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
@@ -470,7 +440,7 @@ fn main() {
         // A second interactive launch focuses settings, never executes forwarded arguments.
         .plugin(tauri_plugin_single_instance::init(|app,_args,_cwd|{
             let handle=app.clone();
-            tauri::async_runtime::spawn(async move{if let Err(e)=show_settings(handle).await{eprintln!("Second launch: {e}");}});
+            tauri::async_runtime::spawn(async move{if let Err(e)=show_settings_at(handle,None).await{eprintln!("Second launch: {e}");}});
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -516,7 +486,7 @@ fn main() {
             displays::reconcile(app.handle())?;
             if app.state::<displays::DisplayState>().list().is_empty(){
                 let handle=app.handle().clone();
-                tauri::async_runtime::spawn(async move{let _=show_settings(handle).await;});
+                tauri::async_runtime::spawn(async move{let _=show_settings_at(handle,None).await;});
             }
             displays::start(app.handle().clone());
             let history = app.state::<history::History>();

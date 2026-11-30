@@ -225,6 +225,6 @@ pub fn keyboard_focus(app:&AppHandle){
         let _=panel.set_focusable(true);if panel.set_focus().is_err(){app.state::<crate::panel_context::KeyboardContext>().clear(&label);}
         let _=reconcile(app);
     }else{
-        let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings(handle).await;});
+        let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings_at(handle,None).await;});
     }
 }
