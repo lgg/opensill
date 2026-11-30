@@ -311,7 +311,33 @@ async function panelRaceSmoke(page){
  const selections=calls.filter(c=>c.cmd==="set_selection_enabled");ensure(selections.length===2&&!selections[0].args.enabled&&selections[1].args.enabled,"consecutive selection toggles used stale state");
  return 6;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke};
+async function aiSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true;
+ nodes.get("preset").value="Translate";
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+  if(cmd==="ai_seed")return {text:"selected text",instruction:""};
+  if(cmd==="get_ai_config"){
+   if(!args&&failInitial){failInitial=false;throw Error("initial load failed");}
+   if(args?.provider==="open_ai"&&failSwitch)throw Error("switch failed");
+   const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
+  }
+  if(cmd==="ai_run")return "answer";
+ }}},confirm:()=>true};
+ new Function("window","document",page.js)(window,document);await settle();
+ ensure(nodes.get("text").value==="selected text","initial config failure discarded seed");
+ ensure(nodes.get("run").disabled&&nodes.get("store").disabled,"unloaded provider left active");
+ await nodes.get("reload-provider").click();await settle();
+ ensure(!nodes.get("run").disabled&&nodes.get("provider").value==="ollama","retry did not restore provider");
+ nodes.get("key").value="secret";nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
+ ensure(nodes.get("provider").value==="ollama"&&nodes.get("key").value==="","failed switch kept wrong provider or credential");
+ await nodes.get("run").click();await settle();
+ ensure(calls.some(c=>c.cmd==="ai_run"&&c.args.config.provider==="ollama"&&c.args.text==="selected text"),"request dispatched with wrong provider");
+ failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
+ ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
+ await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
+ return 7;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -319,5 +345,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
