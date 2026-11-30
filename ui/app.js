@@ -35,6 +35,7 @@ function render() {
   button("Custom actions",()=>invoke("show_actions"));
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   button("Images / PDF",()=>invoke("show_files"));
+  if(activeApp.toLowerCase()==="explorer.exe")button("Selected Explorer images",()=>invoke("explorer_images"));
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
   button("Windows history (Win+V)", () => invoke("system_history"));

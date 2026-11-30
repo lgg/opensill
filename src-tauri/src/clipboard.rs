@@ -51,6 +51,7 @@ impl ClipboardState {
     }
     pub fn start(&self, history: crate::history::History) {
         let state = self.clone();
+        let events=crate::clipboard_listener::start();
         std::thread::spawn(move || {
             let mut last = None;
             let mut retry = 0;
@@ -92,7 +93,9 @@ impl ClipboardState {
                         }
                     }
                 } else { was_enabled = false; }
-                std::thread::sleep(Duration::from_millis(350));
+                // Notifications wake capture immediately; timeout handles retry and lost events.
+                let wait=Duration::from_millis(if retry>0{100}else{350});
+                if matches!(events.recv_timeout(wait),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)){std::thread::sleep(wait);}
             }
         });
     }

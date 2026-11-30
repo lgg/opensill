@@ -40,6 +40,7 @@ impl Settings {
             _ => self.profiles.get(id).unwrap_or(&self.default_profile) }
     }
     pub fn validate(&self)->Result<(),String> {
+        if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
             if !(64..=320).contains(&p.thickness) {return Err("Panel thickness must be 64–320 logical pixels".into());}

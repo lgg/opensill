@@ -81,3 +81,41 @@ pub async fn recognize_images(app:AppHandle)->Result<String,String>{
         }Ok(text)
     }).await.map_err(|e|e.to_string())?
 }
+
+/// Query Explorer ShellWindows for the foreground HWND. No clipboard mutation or Ctrl+C.
+/// The script is fixed; the only interpolated value is a native integer window handle.
+#[cfg(windows)]
+fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{
+    use std::{os::windows::process::CommandExt,process::{Command,Stdio},time::{Instant,Duration},io::Read};
+    let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '[]'; exit }}; $paths=@($w.Document.SelectedItems() | Select-Object -First 20 | ForEach-Object {{ $_.Path }}); ConvertTo-Json -InputObject $paths -Compress"#);
+    let payload=opensill_core::powershell_payload(&script)?;
+    let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
+    let mut child=Command::new(PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
+        .args(["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload]).creation_flags(0x08000000).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+    let mut stdout=child.stdout.take().ok_or("Explorer query unavailable")?;
+    let reader=std::thread::spawn(move||{let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map(|_|bytes)});
+    let start=Instant::now();
+    let status=loop{
+        if let Some(status)=child.try_wait().map_err(|e|e.to_string())?{break status;}
+        if start.elapsed()>Duration::from_secs(5){let _=child.kill();let _=child.wait();return Err("Explorer query timed out".into());}
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    let bytes=reader.join().map_err(|_|"Explorer output reader failed")?.map_err(|e|e.to_string())?;
+    if !status.success()||bytes.len()>256*1024{return Err("Explorer query failed".into());}
+    let paths:Vec<String>=serde_json::from_slice(&bytes).map_err(|_|"Cannot read selected Explorer files")?;
+    Ok(paths.into_iter().map(PathBuf::from).filter(|p|local(p)&&p.is_file()&&p.extension().is_some_and(|e|["png","jpg","jpeg","webp","bmp","gif","tif","tiff"].iter().any(|x|e.eq_ignore_ascii_case(x)))).collect())
+}
+#[cfg(not(windows))]
+fn explorer_selected(_:isize)->Result<Vec<PathBuf>,String>{Err("Windows adapter only".into())}
+#[tauri::command]
+pub async fn explorer_images(app:AppHandle)->Result<(),String>{
+    let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select images first")?;
+    let handle=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths=explorer_selected(hwnd)?;
+        if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
+        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=paths;Ok::<(),String>(())
+    }).await.map_err(|e|e.to_string())??;
+    if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
+    show_files(app).await
+}

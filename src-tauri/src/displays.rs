@@ -16,8 +16,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     monitors.sort_by_key(|m| (m.position().x, m.position().y));
     for monitor in monitors {
         // Name is a provisional display identity, not a persistent hardware identifier.
-        let name = monitor.name().map(|n| n.as_str()).unwrap_or("unknown");
-        let encoded: String = name.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+        let fallback=monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
+        let identity=hardware_identity(monitor.position().x,monitor.position().y).unwrap_or_else(||fallback.to_string());
+        use sha2::{Digest,Sha256};
+        let encoded=format!("{:x}",Sha256::digest(identity.as_bytes()));
         let count = seen.entry(encoded.clone()).or_default();
         let label = format!("panel-{encoded}-{count}");
         *count += 1;
@@ -79,3 +81,20 @@ fn foreground_center()->Option<(i32,i32)> {
 }
 #[cfg(not(windows))]
 fn foreground_center()->Option<(i32,i32)>{None}
+
+#[cfg(windows)]
+fn hardware_identity(x:i32,y:i32)->Option<String>{
+    use windows_sys::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL,GetMonitorInfoW,MONITORINFOEXW,MONITORINFO,EnumDisplayDevicesW,DISPLAY_DEVICEW,EDD_GET_DEVICE_INTERFACE_NAME}};
+    unsafe{
+        let monitor=MonitorFromPoint(POINT{x,y},MONITOR_DEFAULTTONULL);if monitor.is_null(){return None;}
+        let mut info:MONITORINFOEXW=std::mem::zeroed();
+        info.monitorInfo.cbSize=std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor,(&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>())==0{return None;}
+        let mut display:DISPLAY_DEVICEW=std::mem::zeroed();display.cb=std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        if EnumDisplayDevicesW(info.szDevice.as_ptr(),0,&mut display,EDD_GET_DEVICE_INTERFACE_NAME)==0{return None;}
+        let end=display.DeviceID.iter().position(|&c|c==0).unwrap_or(display.DeviceID.len());
+        let id=String::from_utf16_lossy(&display.DeviceID[..end]);if id.is_empty(){None}else{Some(id)}
+    }
+}
+#[cfg(not(windows))]
+fn hardware_identity(_:i32,_:i32)->Option<String>{None}

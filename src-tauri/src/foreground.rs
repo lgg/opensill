@@ -15,3 +15,11 @@ pub fn executable()->String{
 }
 #[cfg(not(windows))]
 pub fn executable()->String{String::new()}
+
+#[cfg(windows)]
+pub fn explorer_window()->Option<isize>{
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let w=unsafe{GetForegroundWindow()};if w.is_null()||!executable().eq_ignore_ascii_case("explorer.exe"){None}else{Some(w as isize)}
+}
+#[cfg(not(windows))]
+pub fn explorer_window()->Option<isize>{None}
