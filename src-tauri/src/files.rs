@@ -4,7 +4,7 @@ use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
-pub struct Files(Mutex<FileBatch>);
+pub struct Files(Mutex<FileBatch>,crate::utility::Busy);
 impl Files{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=FileBatch::default();}}
 #[derive(Clone,Default)]
 struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>}
@@ -15,7 +15,9 @@ fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.fil
 fn local(path:&Path)->bool{path.is_absolute()&&!path.to_string_lossy().starts_with("\\\\")}
 #[tauri::command]
 pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(Vec::new());};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
         if paths.len()>20||paths.iter().any(|p|!local(p)||!p.is_file()){return Err("Choose up to 20 local image files".into());}
@@ -26,7 +28,9 @@ pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
 pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()).paths)}
 #[tauri::command]
 pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<Vec<String>,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
@@ -62,6 +66,7 @@ fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>
 }
 #[tauri::command]
 pub async fn show_files(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    let _lease=app.state::<Files>().1.acquire()?;
     show_files_at(&app,crate::utility::anchor(&app,Some(&window)),false)
 }
 fn show_files_at(app:&AppHandle,monitor:Option<tauri::window::Monitor>,reload:bool)->Result<(),String>{
@@ -75,7 +80,9 @@ mod tests{
 
 #[tauri::command]
 pub async fn recognize_images(app:AppHandle)->Result<String,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         let mut text=String::new();
@@ -126,6 +133,7 @@ fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{Ok(explorer_contex
 pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(explorer_context(hwnd)?.folder)}
 #[tauri::command]
 pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    let _lease=app.state::<Files>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select images first")?;
     let handle=app.clone();
@@ -142,6 +150,7 @@ fn is_image(p:&Path)->bool{
 }
 #[tauri::command]
 pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>)->Result<(),String>{
+    let _lease=app.state::<Files>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
     let handle=app.clone();
@@ -173,6 +182,7 @@ pub async fn save_clipboard_image(app:AppHandle,expected_sequence:Option<u32>)->
 }
 #[tauri::command]
 pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
+    let _lease=app.state::<Files>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
@@ -188,7 +198,7 @@ pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,exp
 }
 
 #[derive(Default)]
-pub struct SelectedPaths(Mutex<ExplorerContext>);
+pub struct SelectedPaths(Mutex<ExplorerContext>,crate::utility::Busy);
 impl SelectedPaths{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=ExplorerContext::default();}}
 #[derive(Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool}
@@ -207,6 +217,7 @@ fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),
 }
 #[tauri::command]
 pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
+    let _lease=app.state::<SelectedPaths>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let hwnd=crate::panel_context::checked_target(&app,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select files or folders".into());}
@@ -222,6 +233,7 @@ pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_tok
 }
 #[tauri::command]
 pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
+    let _lease=app.state::<SelectedPaths>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let paths=app.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence)?.files;
     if paths.is_empty(){return Err("No current clipboard files".into());}

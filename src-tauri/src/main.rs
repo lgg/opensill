@@ -191,10 +191,11 @@ async fn confirm_terminal(app: tauri::AppHandle, text: String,target_token:Optio
 }
 
 #[derive(Default)]
-struct QrPreview(Mutex<Option<String>>);
+struct QrPreview(Mutex<Option<String>>,utility::Busy);
 #[tauri::command]
 async fn show_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
     let svg=opensill_core::qr_svg(&text)?;
+    let _lease=app.state::<QrPreview>().1.acquire()?;
     *app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?=Some(svg);
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-qr","qr.html","OpenSill — QR",300.,330.,true)
 }

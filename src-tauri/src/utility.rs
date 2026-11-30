@@ -46,3 +46,26 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
     if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
     w.set_focus().map_err(|e|e.to_string())
 }
+
+/// An owned lease is Send and survives async IPC until the native operation finishes.
+/// Reopening a utility cannot replace its in-flight input or reload its result page.
+#[derive(Clone,Default)]
+pub struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct Lease(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Busy{
+    pub fn acquire(&self)->Result<Lease,String>{
+        use std::sync::atomic::Ordering;
+        self.0.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire)
+            .map_err(|_|"This utility is already processing a request; retry when it finishes".to_owned())?;
+        Ok(Lease(self.0.clone()))
+    }
+}
+impl Drop for Lease{fn drop(&mut self){self.0.store(false,std::sync::atomic::Ordering::Release);}}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn lease_blocks_until_dropped(){
+        let busy=Busy::default();let copy=busy.clone();let lease=busy.acquire().unwrap();
+        assert!(copy.acquire().is_err());drop(lease);assert!(copy.acquire().is_ok());
+    }
+}

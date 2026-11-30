@@ -5,7 +5,7 @@ use std::{io::Read,sync::Mutex,time::Duration};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 #[derive(Default)]
-pub struct AiState(Mutex<(String,String)>);
+pub struct AiState(Mutex<(String,String)>,crate::utility::Busy);
 impl AiState{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=(String::new(),String::new());}}
 #[derive(Serialize)]
 pub struct Seed{pub text:String,pub instruction:String}
@@ -16,6 +16,7 @@ pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String)->Res
 }
 pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String)->Result<(),String>{
     if text.trim().is_empty()||text.len()>64*1024{return Err("Choose text up to 64 KB".into());}
+    let _lease=app.state::<AiState>().1.acquire()?;
     *app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?=(text,instruction);
     crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true)
 }
@@ -52,7 +53,9 @@ fn key(config:&AiConfig)->Result<Option<String>,String>{
 pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String)->Result<String,String>{
     let url=ai::endpoint(&config)?;
     let body=ai::request(&config,&instruction,&text)?;
+    let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         let state=app.state::<crate::DialogBusy>();
         if state.0.swap(true,std::sync::atomic::Ordering::AcqRel){return Err("A confirmation is already open".into());}
         let guard=crate::DialogGuard(&state.0);
