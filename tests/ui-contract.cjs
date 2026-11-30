@@ -134,14 +134,14 @@ async function actionSmoke(page){
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision")return revision;
    if(cmd==="history_entries"){if(hold)return new Promise(r=>pending=r);return rows;}
    if(cmd==="history_enabled")return enabled;
    if(cmd==="set_history_enabled"){enabled=args.enabled;hold=false;revision="5";}
    if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
-   if(cmd==="history_search")return rows.filter(r=>r.id===1);
+   if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
    if(cmd==="history_detail")return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
@@ -167,7 +167,15 @@ async function historySmoke(page){
  pending([{id:9,kind:"text",preview:"stale",copied_at:1}]);await delayed;await settle();
  ensure(nodes.get("entries").children.length===1&&nodes.get("entries").children[0].children[0].textContent.includes("first"),"obsolete history read replaced new data");
  ensure(!nodes.get("enabled").checked,"obsolete history read re-enabled recording indicator");
- return 13;
+ nodes.get("enabled").checked=true;await nodes.get("enabled").events.change();await settle();
+ holdSearch=true;nodes.get("search").value="long";const searching=nodes.get("full-search").click();await settle();
+ ensure(!nodes.get("enabled").disabled,"explicit search blocked opt-out");
+ nodes.get("enabled").checked=false;await nodes.get("enabled").events.change();await settle();
+ ensure(calls.filter(c=>c.cmd==="set_history_enabled").at(-1).args.enabled===false,"explicit search prevented opt-out");
+ holdSearch=false;pendingSearch([{id:9,kind:"text",preview:"stale",copied_at:1}]);await searching;await settle();
+ await intervals[0]();await settle();
+ ensure(!nodes.get("enabled").checked&&nodes.get("entries").children[0].children[0].textContent.includes("first"),"late search changed recording or history state");
+ return 16;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
