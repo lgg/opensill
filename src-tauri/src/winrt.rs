@@ -3,10 +3,10 @@ use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
 pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool}
 #[cfg(windows)]
-struct Com;
+pub(crate) struct Com;
 #[cfg(windows)]
 impl Com{
-    fn init()->Result<Self,String>{
+    pub(crate) fn init()->Result<Self,String>{
         use windows::Win32::System::Com::{CoInitializeEx,COINIT_MULTITHREADED};
         unsafe{CoInitializeEx(None,COINIT_MULTITHREADED).ok().map_err(|e|e.to_string())?;}Ok(Self)
     }

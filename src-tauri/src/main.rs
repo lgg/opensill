@@ -14,6 +14,8 @@ mod actions;
 mod plugin_rpc;
 mod foreground;
 mod winrt;
+mod system_clipboard;
+mod media_state;
 mod desktop;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
@@ -218,8 +220,10 @@ fn system_history() -> Result<(),String> {
 }
 
 #[tauri::command]
-async fn microphone(toggle: bool) -> Result<bool,String> {
-    tauri::async_runtime::spawn_blocking(move || audio::microphone(toggle)).await.map_err(|e|e.to_string())?
+async fn microphone(toggle: bool,state:tauri::State<'_,media_state::MediaState>) -> Result<bool,String> {
+    if !toggle{return state.get().microphone.ok_or("Microphone unavailable".into());}
+    let state=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||{let v=audio::microphone(true)?;state.set_mic(v);Ok(v)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.elapsed() }
@@ -297,9 +301,7 @@ async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn media_info()->Result<winrt::MediaInfo,String>{
-    tauri::async_runtime::spawn_blocking(winrt::media).await.map_err(|e|e.to_string())?
-}
+fn media_info(state:tauri::State<'_,media_state::MediaState>)->Result<winrt::MediaInfo,String>{state.get().media.ok_or("No active media session".into())}
 #[tauri::command]
 fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->desktop::Metrics{state.metrics()}
 #[tauri::command]
@@ -326,6 +328,34 @@ async fn show_result_window(app:tauri::AppHandle)->Result<(),String>{
     tauri::WebviewWindowBuilder::new(&app,"utility-result",tauri::WebviewUrl::App("result.html".into())).title("OpenSill — Action result").inner_size(560.,420.).build().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
+async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
+    tauri::async_runtime::spawn_blocking(system_clipboard::list).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn native_history_restore(id:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||system_clipboard::restore(&id)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
+    let text=safe_http_url(&text)?;
+    if text.len()>2000{return Err("URL too long".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        use std::{io::Read,time::Duration};
+        if !app.dialog().message(format!("Send this URL to the public is.gd shortening service?\n{text}")).title("OpenSill — external URL service").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
+        let mut url=url::Url::parse("https://is.gd/create.php").map_err(|e|e.to_string())?;
+        url.query_pairs_mut().append_pair("format","simple").append_pair("url",&text);
+        let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
+        let response=client.get(url).send().map_err(|_|"Shortening service unavailable")?;
+        if !response.status().is_success(){return Err(format!("Shortening service HTTP {}",response.status().as_u16()));}
+        let mut bytes=Vec::new();response.take(4097).read_to_end(&mut bytes).map_err(|_|"Cannot read response")?;
+        if bytes.len()>4096{return Err("Response too large".into());}
+        let value=String::from_utf8(bytes).map_err(|_|"Invalid service response")?;
+        let url=safe_http_url(value.trim())?;
+        if url::Url::parse(&url).ok().and_then(|u|u.host_str().map(str::to_owned)).as_deref()!=Some("is.gd"){return Err("Unexpected shortener response".into());}
+        Ok(url)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
@@ -340,10 +370,11 @@ fn main() {
         .manage(files::Files::default())
         .manage(ai::AiState::default())
         .manage(desktop::Desktop::default())
+        .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, action_result, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, action_result, native_history_entries, native_history_restore, shorten_url, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
         })
@@ -361,6 +392,7 @@ fn main() {
             app.state::<clipboard::ClipboardState>().start(history.inner().clone());
             app.state::<selection::SelectionState>().start();
             app.state::<desktop::Desktop>().start();
+            app.state::<media_state::MediaState>().start();
             Ok(())
         }).run(tauri::generate_context!()).expect("OpenSill startup failed");
 }

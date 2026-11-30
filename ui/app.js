@@ -58,6 +58,7 @@ function render() {
   if (snapshot.kind === "url") {
     button("Open URL", () => invoke("open_link", {text}));
     button("QR code", () => invoke("show_qr",{text}));
+    button("Shorten (is.gd)…",async()=>{const result=await invoke("shorten_url",{text});await invoke("copy_text",{text:result});$("status").textContent="Short URL copied";});
     try {
       const u = new URL(text.trim());
       const segments = u.pathname.split("/").filter(Boolean);

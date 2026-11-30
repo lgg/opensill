@@ -20,3 +20,10 @@ $("refresh").addEventListener("click",()=>run(load));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");await load();}));
 $("search").addEventListener("input",render);
 run(load);
+
+$("native-load").addEventListener("click",()=>run(async()=>{
+    $("native-items").replaceChildren();
+    const items=await invoke("native_history_entries");
+    for(const item of items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{await invoke("native_history_restore",{id:item.id});$("status").textContent="Restored Windows history item";}));li.append(span,b);$("native-items").append(li);}
+    $("status").textContent=items.length+" Windows history items";
+}));
