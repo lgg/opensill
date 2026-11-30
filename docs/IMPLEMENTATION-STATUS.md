@@ -33,6 +33,15 @@ This document records source implementation and validation separately. The requi
 - Explorer: bounded subprocess cleanup and exact-target checks. Custom file-extension rules support copied file lists and bounded non-recursive file placeholders, with disclosure confirmation for HTTP/RPC.
 - AI: fixed an out-of-scope provider variable in the response parser; distinct instruction and data roles; provider controls locked while an operation is pending.
 
+## Additional source hardening
+
+- Clipboard: configurable retained item count, age and payload budget, persisted independently of recording opt-in; explicit full-text/path search without an additional plaintext index. Capture snapshots are tagged by generation; stale native reads are cancelled when focus, clipboard sequence or capture settings change. Optional rich history capture has a shorter timeout than lightweight capture.
+- Panels: optional CPU/RAM and countdown widgets, Windows history shortcut hidden by default, profile inheritance/reset, optimistic settings editor token to reject concurrent edits. Matching custom actions are cached across panels without retaining raw selection text; background loops share immutable settings snapshots.
+- Native audio endpoint calls use their own supervised worker; media publication remains inside the worker serialization gate. All external action confirmations share one native dialog guard.
+- Text: local whitespace/case/line-ending actions, explicit AI spelling/rewrite presets; path and text operations run outside synchronous IPC. Multiline Windows paths no longer classify as a single path.
+- Plugin manifests: bounded imports and atomic non-overwriting exports; errors opening a plugin result utility are returned to the caller.
+- A local Windows verification script is available at `scripts/verify-windows.ps1`. It only invokes already-installed tools, never creates a workflow or launches the interactive application.
+
 ## Known limitations and outstanding work
 
 - Windows-native code has not been compiled or run in the current environment. Rust test code is present, but passing Rust tests and a working executable are not established. Resolve compiler and dependency errors and produce a lockfile from a successful local resolution.
@@ -45,7 +54,7 @@ This document records source implementation and validation separately. The requi
 
 ## Local validation
 
-1. Run `cargo test -p opensill-core`, `cargo check -p opensill-desktop`, `cargo test -p opensill-desktop` and `node tests/ui-contract.cjs`.
+1. From Windows PowerShell, run `powershell -NoProfile -File scripts/verify-windows.ps1` (or the individual commands in the README). The script checks existing tools, runs the UI contract, Rust tests/check and debug build; it does not install tools. After a successful dependency resolution, `-Locked` requires the existing lockfile.
 2. Run `cargo run -p opensill-desktop` on Windows 10 22H2 x64 with WebView2.
 3. Exercise all seven contexts, plus selected paths and confirmed command execution. Verify cancellation never executes a command or discloses text to a provider. Verify image output does not overwrite input.
 4. Test single and multiple displays, differing DPI, vertical screen, negative origin, all edges, overlay/AppBar, dock/reconnect, suspend/resume and all profile modes. Verify source focus and keyboard navigation, including overflow.
@@ -56,6 +65,6 @@ This document records source implementation and validation separately. The requi
 
 ## Evidence at the source-review checkpoint
 
-The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 106 literal command references and 257 literal DOM ID references matched 90 registered Rust handlers. Mock panel, plugin lifecycle and history scenarios passed (22, five and six reported checks). Dynamic command dispatch is additionally exercised by the mock scenarios. These are not a browser/WebView2 or Rust integration run.
+The dependency-free JavaScript contract was executed in the available JavaScript runtime against all ten UI pages: 110 literal command references and 292 literal DOM ID references matched 94 registered Rust handlers. Mock panel, plugin lifecycle, history and settings scenarios passed (29, five, nine and eight reported checks). Dynamic command dispatch is additionally exercised by the mock scenarios. These are not a browser/WebView2 or Rust integration run.
 
-Rust unit, HTTP mock and Windows worker timeout/restart tests were added but not executed: this environment lacks Cargo/Rust and cannot run Windows. No GitHub Actions workflows were created or executed. Do not request a runner until the owner approves the transition to build/acceptance.
+Rust unit, HTTP mock and Windows worker timeout/restart/cancellation tests were added but not executed: this environment lacks Cargo/Rust and cannot run Windows. No GitHub Actions workflows were created or executed. Do not request a runner until the owner approves the transition to build/acceptance.

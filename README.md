@@ -13,7 +13,7 @@ Windows 10 MVP source implementation is in progress, with all seven context fami
 - Per-display panels, profiles, focus routing, edge placement, overlay/AppBar, appearance presets, widget order, autohide, keyboard navigation, wheel overflow and monitor-aware utility windows.
 - Selection and clipboard context, configurable browser translation, optional external AI, URLs/QR, GitHub links, Explorer selection, file paths, image resize/convert/compress, local OCR and PDF output.
 - Developer transformations, confirmed terminal and custom actions, call timer and supported controls, native media controls, volume, desktop utilities and configurable pinned applications.
-- Optional local multi-format clipboard history with retention and privacy exclusions, optional Windows history integration, supervised native capture/selection/write helpers and local diagnostics.
+- Optional local multi-format clipboard history with configurable retention, full-text/path search and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
 - Built-in action groups, configurable rules, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
 
 Source coverage is not proof of working native behavior. See the acceptance document for limits and remaining checks.
@@ -29,6 +29,6 @@ cargo test -p opensill-desktop
 cargo run -p opensill-desktop
 ```
 
-With Node.js available, run `node tests/ui-contract.cjs` for dependency-free UI contract and mocked interaction tests. No Node build is required to run the application.
+With Node.js available, run `node tests/ui-contract.cjs` for dependency-free UI contract and mocked interaction tests. No Node build is required to run the application. To execute the local UI/Rust checks and debug build in one pass on Windows, run `powershell -NoProfile -File scripts/verify-windows.ps1`. The script uses existing tools and never creates or starts CI.
 
 **CI policy:** no workflow files or remote CI runs until the owner explicitly authorizes and provides a runner. No license granted yet; see licensing policy.
