@@ -1,10 +1,12 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
+let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
 $("enabled").disabled=true;
 function setStorageControls(available){
  storageAvailable=available;
- for(const id of ["search","full-search","clear","max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available;
+ if(!available)policyKnown=false;
+ for(const id of ["search","full-search","clear"])$(id).disabled=!available;
+ for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
 function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
@@ -59,7 +61,11 @@ async function refreshIfChanged(){
     if(epoch!==dataEpoch||busy||document.hidden)return;
     if(next!==revision)await load(epoch);else await updateCapture(epoch);
   }catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
-  finally{polling=false;}
+  finally{
+    try{if(epoch===dataEpoch&&!busy&&storageAvailable&&!policyKnown)await loadPolicy(epoch);}
+    catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
+    finally{polling=false;}
+  }
 }
 setInterval(refreshIfChanged,1000);
 // Opt-out must not wait for a full search, inspection or other DB operation.
@@ -76,7 +82,7 @@ $("enabled").addEventListener("change",async()=>{
   if(failure)$("status").textContent=String(failure);
  }
 });
-$("refresh").addEventListener("click",()=>run(load));
+$("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");closeDetail();await load();}));
 $("search").addEventListener("input",()=>{
  if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
@@ -97,15 +103,21 @@ $("native-load").addEventListener("click",()=>run(async()=>{
     $("status").textContent=items.length+" Windows history items";
 }));
 
-async function loadPolicy(){
+async function loadPolicy(epoch=dataEpoch){
  if(!storageAvailable)return;
+ policyKnown=false;setStorageControls(true);
  const p=await invoke("history_policy");
+ if(epoch!==dataEpoch||!storageAvailable)return;
  $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
+ policyKnown=true;setStorageControls(true);
 }
 $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
- if(!storageAvailable)return;
+ if(!storageAvailable||!policyKnown)return;
  if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
- await invoke("save_history_policy",{policy:{max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)}});
+ const policy={max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)};
+ policyKnown=false;setStorageControls(true);revision=null;
+ try{await invoke("save_history_policy",{policy});}
+ catch(e){try{await loadPolicy();}catch(_){}throw e;}
  await loadPolicy();await load();$("status").textContent="Retention settings saved";
 });});
 
