@@ -6,6 +6,15 @@ pub struct Preferences{
     path:Mutex<Option<PathBuf>>,
     writer:Mutex<()>,
 }
+/// Fingerprint only the fields edited by the general settings window. Saving AI,
+/// plugins, history or pinned apps in other windows cannot invalidate this editor.
+pub fn editor_token(s:&Settings)->String{
+    use sha2::{Sha256,Digest};
+    let fields=(&s.mode,&s.default_profile,&s.profiles,&s.translation_language,&s.browser,&s.terminal_directory,
+        &s.excluded_apps,&s.disabled_builtin_groups,&s.extra_translation_languages,&s.shortcut);
+    let bytes=serde_json::to_vec(&fields).expect("serializable panel preferences");
+    format!("{:x}",Sha256::digest(bytes))
+}
 impl Preferences{
     pub fn init(&self,dir:PathBuf)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
@@ -13,7 +22,8 @@ impl Preferences{
         let path=dir.join("settings.json");
         *self.path.lock().map_err(|_|"Settings unavailable")?=Some(path.clone());
         if path.exists(){
-            let bytes=std::fs::read(&path).map_err(|e|e.to_string())?;
+            use std::io::Read;
+            let mut bytes=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
             if bytes.len()>256*1024{return Err("Settings file too large".into());}
             let value:Settings=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
             value.validate()?;self.publish(value);
@@ -27,6 +37,12 @@ impl Preferences{
     pub fn update(&self,edit:impl FnOnce(&mut Settings))->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         let mut value=self.get();edit(&mut value);self.persist(value)
+    }
+    pub fn update_editor(&self,expected:&str,edit:impl FnOnce(&mut Settings))->Result<String,String>{
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        let mut value=self.get();
+        if editor_token(&value)!=expected{return Err("Panel settings changed elsewhere. Reload settings before saving.".into());}
+        edit(&mut value);let token=editor_token(&value);self.persist(value)?;Ok(token)
     }
     pub fn save(&self,value:Settings)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
@@ -64,5 +80,19 @@ mod tests{
         let revision=p.shared().1;
         assert!(p.update(|s|s.default_profile.thickness=0).is_err());
         assert_eq!(p.shared().1,revision);assert!(p.get().default_profile.thickness>0);
+    }
+}
+
+#[cfg(test)]
+mod editor_tests{
+    use super::*;
+    #[test]fn rejects_stale_display_edits_but_preserves_unrelated_changes(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let token=editor_token(&p.get());
+        p.update(|s|s.ai.model="local-model".into()).unwrap();
+        let new=p.update_editor(&token,|s|s.translation_language="de".into()).unwrap();
+        assert_ne!(new,token);assert_eq!(p.get().ai.model,"local-model");
+        assert!(p.update_editor(&token,|s|s.translation_language="en".into()).is_err());
+        assert_eq!(p.get().translation_language,"de");
     }
 }
