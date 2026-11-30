@@ -1,10 +1,50 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false;
+const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 async function run(fn){if(busy)return;busy=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
-function row(label,remove){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=label;b.textContent="Remove";b.addEventListener("click",remove);li.append(span,b);return li;}
-function render(){$("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,()=>{rules.splice(i,1);render();})));$("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · "+p.actions.length+" actions",()=>{plugins.splice(i,1);render();})));}
-$("form").addEventListener("submit",e=>{e.preventDefault();try{const type=$("trigger").value,c=$("condition").value,trigger={type};const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};if(fields[type])trigger[fields[type]]=c;const a=$("action").value,t=$("template").value;let action={type:a};if(a==="program"||a==="rpc"){action.executable=t;action.args=JSON.parse($("args").value);if(!Array.isArray(action.args)||action.args.some(x=>typeof x!=="string"))throw Error("Arguments must be an array of strings");if(a==="rpc")action.method=$("rpcmethod").value;}else if(a==="ai")action.instruction=t;else if(a==="http"){action.url=t;action.method=$("method").value;}else if(a==="shortcut")action.chord=t;else action.template=t;rules.push({id:"action-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8),name:$("name").value,trigger,action});render();$("status").textContent="Added; save to activate";}catch(e){$("status").textContent=String(e);}});
-$("import").addEventListener("click",()=>run(async()=>{const p=await invoke("import_manifest");if(!p)return;$("preview").textContent=JSON.stringify(p,null,2);if(!window.confirm("Import "+p.name+"? Review the manifest displayed after this dialog."))return;if(plugins.some(x=>x.id===p.id))throw Error("Plugin ID already installed");plugins.push(p);render();}));
-$("save").addEventListener("click",()=>run(async()=>{await invoke("save_extensions",{actions:rules,plugins});$("status").textContent="Saved";}));
-run(async()=>{const s=await invoke("get_settings");rules=s.actions;plugins=s.plugins;render();});
+function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",fn);return b;}
+function row(label,enabled,toggle,remove,extra){
+ const li=document.createElement("li"),span=document.createElement("span");
+ span.textContent=label+(enabled===false?" (disabled)":"");li.append(span,button(enabled===false?"Enable":"Disable",toggle),...extra,button("Remove",remove));return li;
+}
+function render(){
+ $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
+ $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
+}
+function reset(){editing=null;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").hidden=true;}
+function edit(r){
+ editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";
+ const a=r.action;$("action").value=a.type;$("template").value=a.template??a.executable??a.instruction??a.url??a.chord??"";
+ $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";
+ $("submit").textContent="Apply edit";$("cancel-edit").hidden=false;
+}
+$("cancel-edit").addEventListener("click",reset);
+$("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
+ if(!loaded)return;
+ const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;
+ const a=$("action").value,t=$("template").value,action={type:a};
+ if(a==="program"||a==="rpc"){action.executable=t;action.args=JSON.parse($("args").value);if(!Array.isArray(action.args)||action.args.some(x=>typeof x!=="string"))throw Error("Arguments must be an array of strings");if(a==="rpc")action.method=$("rpcmethod").value;}
+ else if(a==="ai")action.instruction=t;else if(a==="http"){action.url=t;action.method=$("method").value;}else if(a==="shortcut")action.chord=t;else action.template=t;
+ const old=rules.find(r=>r.id===editing);
+ const rule={id:old?.id??("action-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8)),name:$("name").value,enabled:old?.enabled!==false,trigger,action};
+ await invoke("validate_rule",{rule});
+ if(old)rules[rules.indexOf(old)]=rule;else rules.push(rule);
+ reset();render();$("status").textContent="Validated; save to activate";
+ });});
+$("import").addEventListener("click",()=>run(async()=>{
+ const p=await invoke("import_manifest");if(!p)return;
+ pendingImport=p;$("preview").textContent=JSON.stringify(p,null,2);$("accept-import").hidden=false;$("cancel-import").hidden=false;$("status").textContent="Review manifest below before importing";
+}));
+function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;}
+$("cancel-import").addEventListener("click",clearImport);
+$("accept-import").addEventListener("click",()=>run(async()=>{
+ if(!pendingImport)return;
+ const p=pendingImport;const old=plugins.find(x=>x.id===p.id);
+ if(old&&!window.confirm("Replace installed plugin "+old.name+" with version "+p.version+"?"))return;
+ p.enabled=false; // Import/update is inert until separately enabled and saved.
+ if(old)plugins[plugins.indexOf(old)]=p;else plugins.push(p);
+ clearImport();render();$("status").textContent="Imported disabled. Review, enable and save when ready.";
+}));
+$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;await invoke("save_extensions",{actions:rules,plugins});$("status").textContent="Saved";}));
+run(async()=>{const s=await invoke("get_settings");rules=s.actions;plugins=s.plugins;loaded=true;render();});

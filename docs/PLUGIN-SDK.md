@@ -29,3 +29,6 @@ Action type: rpc, fields executable (absolute .exe), args (literal array), metho
 The input params contain selection and application. The executable runs only after native consent, with user permissions; it is NOT sandboxed. A 10-second timeout and 256 KB output cap protect the host, not the OS. Do not install unknown executables. Text results are shown and copied only explicitly. See examples/plugins/rpc-example.py.
 
 Additional action types: http (url and method get/post; selection query parameter or JSON body, TLS/loopback only, confirmation), shortcut (chord such as Ctrl+Alt+M, confirmation, target app must still be active).
+
+## Lifecycle
+Rules and manifests may specify `enabled` (defaults to true for existing saved configurations). Imported and updated plugins enter the local catalog disabled; inspect, explicitly enable and save to activate. Installed manifests can be inspected, disabled, replaced or exported without running code. A user rule can be edited in place and validated before save. Export writes a new file without overwriting existing files.

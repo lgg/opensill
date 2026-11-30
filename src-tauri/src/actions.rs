@@ -7,24 +7,27 @@ use crate::settings::Preferences;
 pub struct Available{pub key:String,pub name:String}
 fn rules(app:&AppHandle)->Vec<(String,Rule)>{
     let settings=app.state::<Preferences>().get();
-    let mut out:Vec<_>=settings.actions.into_iter().map(|r|(format!("custom:{}",r.id),r)).collect();
-    for p in settings.plugins{for r in p.actions{out.push((format!("plugin:{}:{}",p.id,r.id),r));}}
+    let mut out:Vec<_>=settings.actions.into_iter().filter(|r|r.enabled).map(|r|(format!("custom:{}",r.id),r)).collect();
+    for p in settings.plugins.into_iter().filter(|p|p.enabled){for r in p.actions.into_iter().filter(|r|r.enabled){out.push((format!("plugin:{}:{}",p.id,r.id),r));}}
     out
 }
 #[tauri::command]
 pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Available>{
     matching_actions(&app,&text,&[],&executable)
 }
-pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
+#[derive(Default)]
+pub struct ActionCatalog(std::sync::Mutex<(Vec<(String,Rule)>,Vec<Option<opensill_core::actions::CompiledPattern>>)>);
+pub(crate) fn matching_actions(app:&AppHandle,text:&str,_files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
     let c=Context{text,kind:classify(text),executable};
-    rules(app).into_iter().filter(|(_,r)|{
-        if files.len()!=1{return r.matches(&c);}
-        match &r.trigger{
-            actions::Trigger::FileExtension{..}=>files.iter().all(|p|r.matches(&Context{text:p,kind:opensill_core::ContextKind::Path,executable})),
-            _=>r.matches(&c),
-        }
-    }).map(|(key,r)|Available{key,name:r.name}).collect()
+    let current=rules(app);
+    let catalog=app.state::<ActionCatalog>();
+    let mut cache=catalog.0.lock().unwrap_or_else(|e|e.into_inner());
+    if cache.0!=current{
+        let compiled=current.iter().map(|(_,r)|match &r.trigger{actions::Trigger::TextRegex{pattern}=>actions::compile_pattern(pattern).ok(),_=>None}).collect();
+        *cache=(current,compiled);
+    }
+    cache.0.iter().zip(&cache.1).filter(|((_,r),regex)|r.matches_compiled(&c,regex.as_ref())).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
 }
 #[tauri::command]
 pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)->Result<(),String>{
@@ -116,3 +119,19 @@ pub(crate) fn send_chord(keys:&[u16])->Result<(),String>{
 }
 #[cfg(not(windows))]
 pub(crate) fn send_chord(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
+
+#[tauri::command]
+pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate()}
+#[tauri::command]
+pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,String>{
+    manifest.validate()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        use std::io::Write;
+        let bytes=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;
+        let Some(path)=app.dialog().file().set_file_name(format!("{}.json",manifest.id)).add_filter("OpenSill manifest",&["json"]).blocking_save_file()else{return Ok(false);};
+        let path=path.into_path().map_err(|e|e.to_string())?;
+        if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err("Choose a local file".into());}
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
+        file.write_all(&bytes).map_err(|e|e.to_string())?;Ok(true)
+    }).await.map_err(|e|e.to_string())?
+}

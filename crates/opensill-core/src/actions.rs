@@ -1,6 +1,7 @@
 //! Declarative extension format. No filesystem, process or network authority in core.
 use serde::{Deserialize,Serialize};
-use regex::Regex;
+use regex::{Regex,RegexBuilder};
+pub type CompiledPattern=Regex;
 use crate::ContextKind;
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(tag="type",rename_all="snake_case")]
@@ -12,16 +13,21 @@ pub enum Action{Url{template:String},Program{executable:String,args:Vec<String>}
 #[serde(rename_all="snake_case")]
 pub enum HttpMethod{Get,Post}
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
-pub struct Rule{pub id:String,pub name:String,pub trigger:Trigger,pub action:Action}
+pub struct Rule{pub id:String,pub name:String,#[serde(default="enabled_by_default")] pub enabled:bool,pub trigger:Trigger,pub action:Action}
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
-pub struct Manifest{pub schema:u32,pub id:String,pub name:String,pub version:String,pub actions:Vec<Rule>}
+pub struct Manifest{pub schema:u32,pub id:String,pub name:String,pub version:String,#[serde(default="enabled_by_default")] pub enabled:bool,pub actions:Vec<Rule>}
+fn enabled_by_default()->bool{true}
+pub fn compile_pattern(pattern:&str)->Result<Regex,String>{
+    if pattern.len()>512{return Err("Regex too long".into());}
+    RegexBuilder::new(pattern).size_limit(256*1024).dfa_size_limit(128*1024).build().map_err(|e|e.to_string())
+}
 pub struct Context<'a>{pub text:&'a str,pub kind:ContextKind,pub executable:&'a str}
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=64&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))}
 impl Rule{
     pub fn validate(&self)->Result<(),String>{
         if !valid_id(&self.id)||self.name.trim().is_empty()||self.name.len()>80{return Err("Invalid action ID or name".into());}
         match &self.trigger{
-            Trigger::TextRegex{pattern}=>{if pattern.len()>512{return Err("Regex too long".into());}Regex::new(pattern).map_err(|e|e.to_string())?;},
+            Trigger::TextRegex{pattern}=>{compile_pattern(pattern)?;},
             Trigger::Application{executable}=>if executable.is_empty()||executable.len()>260{return Err("Invalid application".into());},
             Trigger::FileExtension{extension}=>if extension.is_empty()||extension.len()>16||!extension.bytes().all(|b|b.is_ascii_alphanumeric()){return Err("Invalid extension (without dot)".into());},
             _=>{}
@@ -37,11 +43,16 @@ impl Rule{
         } Ok(())
     }
     pub fn matches(&self,c:&Context<'_>)->bool{
+        let compiled=match &self.trigger{Trigger::TextRegex{pattern}=>compile_pattern(pattern).ok(),_=>None};
+        self.matches_compiled(c,compiled.as_ref())
+    }
+    pub fn matches_compiled(&self,c:&Context<'_>,compiled:Option<&Regex>)->bool{
+        if !self.enabled{return false;}
         match &self.trigger{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
-            Trigger::TextRegex{pattern}=>!c.text.is_empty()&&Regex::new(pattern).is_ok_and(|r|r.is_match(c.text)),
+            Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
             Trigger::Application{executable}=>!c.executable.is_empty()&&executable.eq_ignore_ascii_case(c.executable),
-            Trigger::FileExtension{extension}=>c.kind==ContextKind::Path&&c.text.trim().rsplit_once('.').is_some_and(|(_,ext)|ext.eq_ignore_ascii_case(extension))
+            Trigger::FileExtension{extension}=>c.kind==ContextKind::Path&&crate::unquote_path(c.text).rsplit_once('.').is_some_and(|(_,ext)|ext.eq_ignore_ascii_case(extension))
         }
     }
 }
@@ -65,8 +76,8 @@ pub fn substitute(template:&str,text:&str)->Result<String,String>{
 mod tests{
     use super::*;
     #[test]fn url_escapes_injection(){let s=render_url("https://example.org/?q={selection}","a&x=2").unwrap();assert_eq!(url::Url::parse(&s).unwrap().query_pairs().count(),1);}
-    #[test]fn fixed_shell_only(){let mut r=Rule{id:"r".into(),name:"test".into(),trigger:Trigger::Always,action:Action::PowerShell{template:"echo {selection}".into()}};assert!(r.validate().is_err());r.action=Action::PowerShell{template:"Get-Date".into()};assert!(r.validate().is_ok());}
-    #[test]fn regex_match(){let r=Rule{id:"r".into(),name:"test".into(),trigger:Trigger::TextRegex{pattern:"^https:".into()},action:Action::Copy{template:"{selection}".into()}};assert!(r.matches(&Context{text:"https://example.org",kind:ContextKind::Url,executable:"chrome.exe"}));}
+    #[test]fn fixed_shell_only(){let mut r=Rule{id:"r".into(),name:"test".into(),enabled:true,trigger:Trigger::Always,action:Action::PowerShell{template:"echo {selection}".into()}};assert!(r.validate().is_err());r.action=Action::PowerShell{template:"Get-Date".into()};assert!(r.validate().is_ok());}
+    #[test]fn regex_match(){let r=Rule{id:"r".into(),name:"test".into(),enabled:true,trigger:Trigger::TextRegex{pattern:"^https:".into()},action:Action::Copy{template:"{selection}".into()}};assert!(r.matches(&Context{text:"https://example.org",kind:ContextKind::Url,executable:"chrome.exe"}));}
 }
 
 pub fn http_url(value:&str)->Result<url::Url,String>{
@@ -95,4 +106,18 @@ mod extra_tests{
     use super::*;
     #[test]fn key_parser(){assert_eq!(parse_chord("Ctrl+Alt+M").unwrap(),vec![0x11,0x12,0x4d]);assert!(parse_chord("Ctrl+Ctrl+M").is_err());assert!(parse_chord("M").is_err());}
     #[test]fn http_tls(){assert!(http_url("https://example.org").is_ok());assert!(http_url("http://192.168.1.1").is_err());assert!(http_url("http://localhost:9000").is_ok());}
+}
+
+#[cfg(test)]
+mod lifecycle_tests{
+    use super::*;
+    #[test]fn legacy_rules_enabled_by_default(){
+        let r:Rule=serde_json::from_str(r#"{"id":"x","name":"X","trigger":{"type":"always"},"action":{"type":"copy","template":"{selection}"}}"#).unwrap();
+        assert!(r.enabled);assert!(r.matches(&Context{text:"a",kind:ContextKind::Text,executable:""}));
+        let r=Rule{enabled:false,..r};assert!(!r.matches(&Context{text:"a",kind:ContextKind::Text,executable:""}));
+    }
+    #[test]fn quoted_file_extensions(){
+        let r=Rule{id:"x".into(),name:"X".into(),enabled:true,trigger:Trigger::FileExtension{extension:"png".into()},action:Action::Copy{template:"{selection}".into()}};
+        assert!(r.matches(&Context{text:r#""C:\My File.PNG""#,kind:ContextKind::Path,executable:"explorer.exe"}));
+    }
 }
