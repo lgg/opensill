@@ -26,9 +26,10 @@ impl SelectionState {
             .filter(|(at,captured,_)| at.elapsed() < Duration::from_secs(2)&&*captured==target)
             .map(|(_,_,s)| s.clone())
     }
-    fn publish(&self, value: Option<Snapshot>) {
+    fn publish(&self, value: Option<Snapshot>) { self.publish_for(crate::foreground::target(),value); }
+    fn publish_for(&self,target:Option<isize>,value:Option<Snapshot>){
         let mut slot = self.value.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = if self.enabled() { value.map(|s|(Instant::now(),crate::foreground::target(),s)) } else { None };
+        *slot = if self.enabled() { value.map(|s|(Instant::now(),target,s)) } else { None };
     }
     #[cfg(windows)]
     pub fn start(&self,app:tauri::AppHandle) {
@@ -59,7 +60,7 @@ impl SelectionState {
                         if text.trim().is_empty() || text.chars().count() > 8192 { return None; }
                         Some(Snapshot { kind: classify(&text), text, status: "ready", source: "selection",files:Vec::new(),image_available:false,sequence:None })
                     });
-                    if target==crate::foreground::target(){state.publish(captured);}else{state.publish(None);}
+                    if target==crate::foreground::target(){state.publish_for(target,captured);}else{state.publish(None);}
                 }
                 std::thread::sleep(Duration::from_millis(450));
             }

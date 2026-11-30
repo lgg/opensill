@@ -35,7 +35,7 @@ function render() {
   if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
   if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));
-  if(activeApp.toLowerCase()==="explorer.exe")button("Selected Explorer images",()=>invoke("explorer_images"));
+  if(profile.show_context&&activeApp.toLowerCase()==="explorer.exe")button("Explorer selection…",()=>invoke("explorer_paths"));
   if(profile.show_call!==false&&callControl){const executable=activeApp;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable})?"Shortcut sent to "+executable:"Cancelled";});}
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
@@ -55,6 +55,7 @@ function render() {
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   if(snapshot.files?.length){
     const paths=snapshot.files;
+    button("Copied files…",()=>invoke("clipboard_paths"));
     button("Copy file paths",()=>invoke("copy_text",{text:paths.join("\n")}));
     if(paths.every(p=>/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(p)))button("Process copied images",()=>invoke("context_images",{paths}));
   }

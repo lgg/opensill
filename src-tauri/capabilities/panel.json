@@ -10,7 +10,8 @@
     "utility-ai",
     "utility-actions",
     "utility-desktop",
-    "utility-result"
+    "utility-result",
+    "utility-paths"
   ],
   "permissions": [
     "core:default"

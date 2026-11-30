@@ -107,7 +107,7 @@ impl ClipboardState {
                             }
                             Err(()) => {
                                 retry += 1;
-                                if retry >= 3 { state.publish(Snapshot::empty("busy")); }
+                                if retry >= 3 { let mut value=Snapshot::empty("busy");value.sequence=seq;state.publish(value); }
                             }
                         }
                     }

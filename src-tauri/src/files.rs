@@ -107,7 +107,7 @@ fn explorer_selected(hwnd:isize)->Result<Vec<PathBuf>,String>{
     let bytes=reader.join().map_err(|_|"Explorer output reader failed")?.map_err(|e|e.to_string())?;
     if !status.success()||bytes.len()>256*1024{return Err("Explorer query failed".into());}
     let paths:Vec<String>=serde_json::from_slice(&bytes).map_err(|_|"Cannot read selected Explorer files")?;
-    Ok(paths.into_iter().map(PathBuf::from).filter(|p|local(p)&&p.is_file()&&p.extension().is_some_and(|e|["png","jpg","jpeg","webp","bmp","gif","tif","tiff"].iter().any(|x|e.eq_ignore_ascii_case(x)))).collect())
+    Ok(paths.into_iter().map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect())
 }
 #[cfg(not(windows))]
 fn explorer_selected(_:isize)->Result<Vec<PathBuf>,String>{Err("Windows adapter only".into())}
@@ -116,7 +116,7 @@ pub async fn explorer_images(app:AppHandle)->Result<(),String>{
     let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select images first")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
-        let paths=explorer_selected(hwnd)?;
+        let paths:Vec<_>=explorer_selected(hwnd)?.into_iter().filter(|p|is_image(p)).collect();
         if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
         *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
@@ -141,7 +141,7 @@ pub async fn context_images(app:AppHandle,paths:Vec<String>)->Result<(),String>{
 }
 fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
-    if !state.enabled()||!state.snapshot().image_available{return Err("No allowed clipboard image detected".into());}
+    if !state.enabled()||!state.current().image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=crate::clipboard::sequence();
     if !crate::clipboard::image_allowed_now(&app.state::<crate::settings::Preferences>().get().excluded_apps){return Err("Clipboard image unavailable or private".into());}
     let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
@@ -174,4 +174,48 @@ pub async fn clipboard_image_tools(app:AppHandle)->Result<(),String>{
     }).await.map_err(|e|e.to_string())??;
     if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     show_files(app).await
+}
+
+#[derive(Default)]
+pub struct SelectedPaths(Mutex<Vec<PathBuf>>);
+#[derive(Serialize)]
+pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool}
+#[tauri::command]
+pub fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Vec<PathItem>{
+    state.0.lock().unwrap_or_else(|e|e.into_inner()).iter().map(|p|PathItem{
+        path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        directory:p.is_dir(),image:is_image(p)
+    }).collect()
+}
+async fn show_paths(app:AppHandle)->Result<(),String>{
+    if let Some(w)=app.get_webview_window("utility-paths"){
+        w.eval("window.location.reload()").map_err(|e|e.to_string())?;
+        w.show().map_err(|e|e.to_string())?;
+        return w.set_focus().map_err(|e|e.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(&app,"utility-paths",tauri::WebviewUrl::App("paths.html".into())).title("OpenSill — Selected files").inner_size(640.,510.).build().map(|_|()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub async fn explorer_paths(app:AppHandle)->Result<(),String>{
+    let hwnd=crate::foreground::explorer_window().ok_or("Focus File Explorer and select files or folders")?;
+    let handle=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths=explorer_selected(hwnd)?;
+        if crate::foreground::target()!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
+        if paths.is_empty(){return Err("No existing local items selected".into());}
+        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=paths;Ok::<(),String>(())
+    }).await.map_err(|e|e.to_string())??;
+    show_paths(app).await
+}
+#[tauri::command]
+pub async fn clipboard_paths(app:AppHandle)->Result<(),String>{
+    let paths=app.state::<crate::clipboard::ClipboardState>().current().files;
+    if paths.is_empty(){return Err("No current clipboard files".into());}
+    let handle=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect();
+        if paths.is_empty(){return Err("No existing local clipboard items".into());}
+        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=paths;Ok::<(),String>(())
+    }).await.map_err(|e|e.to_string())??;
+    show_paths(app).await
 }

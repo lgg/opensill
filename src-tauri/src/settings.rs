@@ -32,6 +32,7 @@ impl Preferences {
         let dir=path.parent().ok_or("No settings parent")?;
         let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
         let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
+        if bytes.len()>256*1024{return Err("Settings exceed 256 KB; remove unused extensions".into());}
         tmp.write_all(&bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
         tmp.persist(path).map_err(|e|e.to_string())?;
         state.1=value;Ok(())
