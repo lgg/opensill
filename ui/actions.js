@@ -46,7 +46,7 @@ $("accept-import").addEventListener("click",()=>run(async()=>{
  if(old)plugins[plugins.indexOf(old)]=p;else plugins.push(p);
  clearImport();render();$("status").textContent="Imported disabled. Review, enable and save when ready.";
 }));
-$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;token=await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins)),expectedToken:token});$("status").textContent="Saved";}));
+$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;if(editing!==null||$("name").value.trim()||$("template").value.trim())throw Error("Apply or cancel the action draft before saving");if(pendingImport!==null)throw Error("Accept or cancel the pending manifest before saving");token=await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins)),expectedToken:token});$("status").textContent="Saved";}));
 async function load(){const s=await invoke("get_extensions_editor");rules=s.actions;plugins=s.plugins;token=s.token;loaded=true;clearImport();reset();render();}
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 run(load);

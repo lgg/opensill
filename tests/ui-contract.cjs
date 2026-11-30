@@ -202,7 +202,17 @@ async function actionSmoke(page){
  ensure(nodes.get("accept-import").hidden&&nodes.get("cancel-import").hidden,"inspection left a different pending import actionable");
  await nodes.get("accept-import").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2,"inspection unexpectedly saved an import");
- return 10;
+ await nodes.get("rules").children[0].children.find(b=>b.textContent==="Edit").click();
+ await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("action draft"),"saving silently ignored an unapplied rule edit");
+ await nodes.get("cancel-edit").click();
+ // The mock form reset does not clear individual fields; simulate the browser reset.
+ nodes.get("name").value="";nodes.get("template").value="";
+ await nodes.get("import").click();await settle();await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("pending manifest"),"saving silently ignored pending manifest");
+ await nodes.get("cancel-import").click();await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===3,"saving did not recover after cancelling draft");
+ return 13;
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];

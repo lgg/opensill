@@ -144,7 +144,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         })();
         if applied.is_err(){
             // Shell reservation is useful only when the panel actually occupies
-            // its assigned position. Do not retain an invisible dead strip.
+            // its assigned position. Do not retain an invisible dead strip or
+            // a previously frozen keyboard target after failed positioning.
+            app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+            let _=panel.set_focusable(false);
             #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
             let _=panel.hide();
         }
@@ -170,6 +173,8 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             // Disabled panels suppress context while waiting.
             for (label,panel) in app.webview_windows(){
                 if label.starts_with("panel-"){
+                    app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                    let _=panel.set_focusable(false);
                     #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
                     let _=panel.hide();desired.insert(label);
                 }

@@ -63,12 +63,27 @@ impl Manifest{
         let mut ids=std::collections::HashSet::new();for r in &self.actions{r.validate()?;if !ids.insert(&r.id){return Err("Duplicate action ID".into());}}Ok(())
     }
 }
+// WHATWG URL parsing collapses literal and percent-encoded dot segments.
+// In a URL template that can silently change the intended endpoint path.
+fn reject_dot_segments(value:&str)->Result<(),String>{
+    let (_,rest)=value.split_once("://").ok_or("Missing URL authority")?;
+    let before_query=rest.split(['?','#']).next().unwrap_or("");
+    if let Some((_,path))=before_query.split_once('/'){
+        if path.split('/').any(|segment|{
+            let decoded=percent_encoding::percent_decode_str(segment).collect::<Vec<_>>();
+            decoded==b"."||decoded==b".."
+        }){return Err("URL action cannot contain a dot path segment; use a query parameter for arbitrary text".into());}
+    }
+    Ok(())
+}
 fn validate_url_template(template:&str)->Result<url::Origin,String>{
     if template.len()>4096||template.chars().any(char::is_control){return Err("Invalid URL template".into());}
     let (_,rest)=template.split_once("://").ok_or("URL template needs an explicit HTTP(S) scheme")?;
     let authority=rest.split(['/','?','#']).next().unwrap_or("");
     if authority.is_empty()||authority.contains(['{','}','\\']){return Err("URL template must have a fixed host and port".into());}
-    let probe=crate::safe_http_url(&template.replace("{selection}","example").replace("{file}","example").replace("{files}","example"))?;
+    let probe=template.replace("{selection}","example").replace("{file}","example").replace("{files}","example");
+    reject_dot_segments(&probe)?;
+    let probe=crate::safe_http_url(&probe)?;
     Ok(url::Url::parse(&probe).map_err(|e|e.to_string())?.origin())
 }
 pub fn render_url(template:&str,text:&str)->Result<String,String>{
@@ -80,7 +95,9 @@ pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,
     let encode=|s:&str|percent_encoding::utf8_percent_encode(s,percent_encoding::NON_ALPHANUMERIC).to_string();
     if text.len()>8000||text.contains('\0')||files.len()>100||files.iter().any(|s|s.contains('\0'))||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
     let encoded=encode(text);let files:Vec<_>=files.iter().map(|s|encode(s)).collect();
-    let rendered=crate::safe_http_url(&expand(template,&encoded,&files,32768)?.replace('\n',"%0A"))?;
+    let expanded=expand(template,&encoded,&files,32768)?.replace('\n',"%0A");
+    reject_dot_segments(&expanded)?;
+    let rendered=crate::safe_http_url(&expanded)?;
     if url::Url::parse(&rendered).map_err(|e|e.to_string())?.origin()!=origin{return Err("Rendered URL changed its destination".into());}
     Ok(rendered)
 }
@@ -189,6 +206,15 @@ mod url_audit_tests{
 #[cfg(test)]
 mod authority_tests{
     use super::*;
+    #[test]fn dynamic_dot_segments_cannot_change_url_route(){
+        for value in [".",".."]{
+            assert!(render_url("https://example.org/items/{selection}/details",value).is_err());
+            let rendered=render_url("https://example.org/items?q={selection}",value).unwrap();
+            assert_eq!(url::Url::parse(&rendered).unwrap().query_pairs().next().unwrap().1,value);
+        }
+        assert!(render_url("https://example.org/items/%2E./details","x").is_err());
+        assert!(render_url("https://example.org/items/{selection}","a..b").is_ok());
+    }
     #[test]fn no_dynamic_authority_even_with_whatwg_slash_normalization(){
         for template in ["https:///{selection}","https:///{file}","https://{selection}/","https://example.org\\@{selection}"]{
             assert!(validate_url_template(template).is_err(),"{template}");

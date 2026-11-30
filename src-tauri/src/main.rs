@@ -82,7 +82,7 @@ async fn open_folder(text:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let p=existing_local_path(&text)?;
         // Open a directory or its parent, never execute a selected file.
-        let dir=if p.is_dir(){p}else if p.is_file(){p.parent().ok_or("No parent directory")?.to_owned()}else{return Err("Path is not a file or directory".into());};
+        let dir=local_directory_for(&p)?;
         open::that_detached(dir).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
@@ -92,18 +92,26 @@ fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
     if !local_path::existing(&path)||text.chars().any(char::is_control){return Err("Choose an existing local absolute path".into());}
     Ok(path)
 }
+/// Revalidate the actual directory we will open, not only the selected
+/// file: a reparse point can lead from a different parent back to a local file.
+fn local_directory_for(path:&std::path::Path)->Result<std::path::PathBuf,String>{
+    let directory=if path.is_dir(){path}else if path.is_file(){path.parent().ok_or("No parent directory")?}else{return Err("Path is not a file or directory".into());};
+    if !local_path::existing(directory)||!directory.is_dir(){return Err("Directory no longer available locally".into());}
+    Ok(directory.to_owned())
+}
 #[tauri::command]
 async fn reveal_path(text:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||reveal_local(&text)).await.map_err(|e|e.to_string())?
 }
 fn reveal_local(text:&str)->Result<(),String>{
     let path=existing_local_path(&text)?;
-    if path.is_dir(){return open::that_detached(path).map_err(|e|e.to_string());}
+    let directory=local_directory_for(&path)?;
+    if path.is_dir(){return open::that_detached(directory).map_err(|e|e.to_string());}
     #[cfg(windows)]{
         let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
         std::process::Command::new(std::path::PathBuf::from(root).join("explorer.exe")).arg("/select,").arg(path).spawn().map(|_|()).map_err(|e|e.to_string())
     }
-    #[cfg(not(windows))]{open::that_detached(path.parent().ok_or("No parent directory")?).map_err(|e|e.to_string())}
+    #[cfg(not(windows))]{open::that_detached(directory).map_err(|e|e.to_string())}
 }
 #[tauri::command]
 async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
@@ -123,7 +131,7 @@ async fn terminal_here(text:String)->Result<(),String>{
 }
 fn terminal_here_local(text:&str)->Result<(),String>{
     let path=existing_local_path(&text)?;
-    let cwd=if path.is_dir(){path}else{path.parent().ok_or("No parent directory")?.to_owned()};
+    let cwd=local_directory_for(&path)?;
     // Start a normal interactive shell, without executing selected content.
     #[cfg(windows)]{
         use std::os::windows::process::CommandExt;
@@ -629,5 +637,17 @@ mod shortcut_tests {
         assert!(!shortcut_changed("Ctrl+Alt+Space","Alt+Ctrl+Space").unwrap());
         assert!(shortcut_changed("Ctrl+Alt+Space","Ctrl+Shift+Space").unwrap());
         assert!(shortcut_changed("Ctrl+Alt+Space","not-a-shortcut").is_err());
+    }
+}
+
+#[cfg(test)]
+mod local_directory_tests{
+    use super::*;
+    #[test]fn actual_parent_must_be_an_existing_directory(){
+        let dir=tempfile::tempdir().unwrap();let file=dir.path().join("test.txt");
+        std::fs::write(&file,b"test").unwrap();
+        assert_eq!(local_directory_for(&file).unwrap(),dir.path());
+        assert_eq!(local_directory_for(dir.path()).unwrap(),dir.path());
+        assert!(local_directory_for(&dir.path().join("missing.txt")).is_err());
     }
 }
