@@ -223,3 +223,16 @@ Baseline `1cc16e3`; corrected source head `fb5cdc0`. No CI or Windows runner use
 | Media metadata | Unbounded titles/artists could exceed native IPC budgets or flood the panel. Strip control characters and limit each display label to 512 Unicode scalar values. |
 
 Verification: 165 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 392 literal DOM references. Three new mock assertions executed successfully; two Rust regression tests added but not executed. Confirmed cargo/rustc unavailable locally. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
+
+## Image output budget and window lifecycle audit — 2026-11-30
+
+Baseline `6aad38e`; corrected source head `3f41021`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Image encoding | Output buffer growth was not bounded. Reject zero/oversized pixel dimensions and use a writer that rejects writes/seeks beyond a 256 MiB encoded-output limit. The limit is for encoded length, not total process RSS or encoder scratch memory. |
+| PDF | Size was checked only after appending a page, excluding the final cross-reference table; JPEG bytes were also duplicated in an intermediate stream. Check object size before writing and enforce the 128 MiB limit on every write, including the trailer. Write JPEG bytes directly from their buffer. |
+| File picker lifecycle | A native picker completing after the utility window was destroyed could restore cleared file state. Bind the picker result to the original batch revision and reject late results. |
+| Display recovery | A hidden settings window could prevent recovery when no tray or usable panel was available. Retry opening it if it is not visible. Clear frozen keyboard context when a panel is hidden by focus, has invalid work area, or is destroyed. |
+
+Verification: 165 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 392 literal DOM references. Four Rust regression tests added (bounded writer, empty image, PDF cross-reference offsets, late picker) but not executed. Confirmed locally that node is present and cargo/rustc are absent. Reviewed Tauri configuration and Windows verification script; native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.

@@ -133,3 +133,7 @@ Baseline `d51cfb9`, source head `227d65b`. Preserve unsaved AI settings on cance
 ## Native clipboard revalidation and media identity checkpoint — 2026-11-30
 
 Baseline `1cc16e3`, source head `fb5cdc0`. Require successful privacy revalidation before fallback history persistence, validate media app identity, suppress unbound per-session controls, bound display metadata. All 165 reported UI mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Two Rust tests added but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## Image output budget and window lifecycle checkpoint — 2026-11-30
+
+Baseline `6aad38e`, source head `3f41021`. Bound encoded output writes and seeks, enforce PDF budget through trailer and avoid duplicate JPEG stream, reject late picker results and restore hidden settings recovery, clear frozen context on panel hide/destroy. All 165 reported UI mock checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Four Rust tests added but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
