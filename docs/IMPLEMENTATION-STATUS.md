@@ -150,3 +150,8 @@ Baseline `f874851`, source head `890cf67`. Observe broken RPC input promptly, en
 ## Explorer, clipboard Unicode and launcher recovery checkpoint — 2026-11-30
 
 Baseline `52b4bbb`, source head `c8482e4`. Harden Explorer output supervision, revalidate image batch after picker, retain valid OCR results, recover diagnostics and quick-app UI, reject ambiguous custom URL routes and unfinished editor drafts, revalidate actual local directory, clear stale panel focus state, reject malformed clipboard Unicode independently of other formats, and enforce atomic launcher mutation preconditions. All 188 reported UI mock checks and five checker self-tests passed; 96 registered command definitions, 108 literal IPC argument lists, 109 literal IPC names and 414 DOM references verified. Rust tests written but not executed. No CI or runner used, no Windows acceptance asserted. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Selection consistency, history recovery and native deadlines checkpoint — 2026-11-30
+
+Baseline `f9ec57c`, source head `3215eb7`. Revalidate UIA selection text and ancestry, invalidate stale history after IPC failure while preserving known opt-out, distinguish null media session from broker failure, recover from initial display enumeration errors, publish only initialized valid metrics, and enforce remaining OCR time budget with cancellation on utility closure. All 194 reported UI mock checks and five checker self-tests passed on the UI source at `7fcda16`, unchanged by the subsequent OCR/IPC commit; 96 registered command definitions and 108 literal argument lists verified. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
