@@ -9,6 +9,7 @@ let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
 let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
+let interactionEpoch=0;
 let polling = false;
 let capture = true;
 let selection = true;
@@ -19,13 +20,22 @@ let micBusy = false;
 let timerBusy = false;
 async function run(work) {
   if (busy) return;
-  busy = true;
+  busy = true;interactionEpoch++;
   try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
 }
 let group="widgets";
+function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];signature="";statusKey="";}
 function button(name, fn) {
   const b = document.createElement("button");
-  b.textContent = name;b.dataset.actionKey=group+":"+name; b.addEventListener("click", () => run(fn)); $(group).append(b);
+  b.textContent = name;b.dataset.actionKey=group+":"+name;
+  const expected=group==="actions"?signature:null;
+  b.addEventListener("click", () => run(async()=>{
+    if(expected!==null){
+      try{await invoke("validate_panel_context",{expected});}
+      catch(e){clearContext();render();throw e;}
+    }
+    await fn();
+  })); $(group).append(b);
 }
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
@@ -117,10 +127,10 @@ function applyProfile(p){
 }
 async function poll(){
   if(polling||busy||speakerDragging||Date.now()<pointerUntil||document.hidden)return;
-  polling=true;
+  polling=true;const epoch=interactionEpoch;
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
-    if(busy||speakerDragging||Date.now()<pointerUntil)return;
+    if(epoch!==interactionEpoch||busy||speakerDragging||Date.now()<pointerUntil||document.hidden)return;
     let redraw=applyProfile(data.profile);
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
@@ -148,10 +158,10 @@ async function poll(){
       if(preferSelection&&snapshot.source!=="selection"&&/timed out|unavailable/.test(data.selection_status||""))status+=" · "+data.selection_status;
       $("status").textContent=status;
     }
-  }catch(e){$("status").textContent=String(e);}
+  }catch(e){if(epoch===interactionEpoch){clearContext();targetToken=null;callControl=null;render();$("status").textContent=String(e);}}
   finally{polling=false;}
 }
-$("refresh").addEventListener("click", () => run(() => invoke("refresh_context")));
+$("refresh").addEventListener("click", () => run(async()=>{clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
   await invoke("set_clipboard_enabled",{enabled:!capture});
   snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = "";statusKey=""; render();
@@ -171,7 +181,7 @@ function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {ho
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerUntil=Date.now()+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
-window.addEventListener("blur",()=>{pointerUntil=0;signature="";poll();});
+window.addEventListener("blur",()=>{pointerUntil=0;interactionEpoch++;signature="";poll();});
 function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));

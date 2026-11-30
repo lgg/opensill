@@ -45,8 +45,8 @@ async function panelSmoke(page){
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
- const responses={panel_context:context,transform_text:"digest"};
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});return responses[cmd];}}},addEventListener(){}};
+ const responses={panel_context:context,transform_text:"digest"};let rejectContext=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
  const click=async name=>{const el=nodes.get("actions").children.find(b=>b.textContent===name);ensure(el,"missing action "+name);await el.click();await settle();};
@@ -96,7 +96,14 @@ async function panelSmoke(page){
  ensure(widget.some(b=>b.textContent==="1:05"),"countdown widget missing");
  responses.panel_context={...responses.panel_context,context:null,countdown:{remaining:64,expired:false}};
  await api.poll();ensure(nodes.get("widgets").children===widget,"countdown update replaced widget list");ensure(widget.some(b=>b.textContent==="1:04"),"countdown not updated");
- return 29;
+ responses.panel_context={...context,context_stamp:"old",context:{...context.context,builtins:[{id:"copy",label:"Copy",value:""}]}};
+ await api.poll();rejectContext=true;
+ const copyCount=calls.filter(c=>c.cmd==="copy_text").length;
+ await click("Copy");
+ ensure(calls.some(c=>c.cmd==="validate_panel_context"&&c.args.expected==="old"),"context guard not dispatched");
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount,"stale context action executed");
+ ensure(nodes.get("actions").children.length===0,"stale action buttons remain visible");
+ return 32;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
