@@ -89,23 +89,60 @@ mod tests{
     #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
 }
 
+#[derive(Default,Serialize)]
+pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>}
+const OCR_LIMIT:usize=256*1024;
+fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,String>)->OcrOutput{
+    let mut output=OcrOutput::default();
+    for path in paths{
+        let result=recognize(path).and_then(|recognized|{
+            if recognized.trim().is_empty(){return Ok(None);}
+            let section=if paths.len()==1{recognized}else{format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized)};
+            if section.len()>OCR_LIMIT.saturating_sub(output.text.len()){return Err("Combined OCR output exceeds limit".into());}
+            Ok(Some(section))
+        });
+        match result{
+            Ok(Some(section))=>{output.text.push_str(&section);output.recognized+=1;}
+            Ok(None)=>output.empty+=1,
+            Err(error)=>output.failed.push(FileFailure{file:path.to_string_lossy().into(),error}),
+        }
+    }
+    output
+}
 #[tauri::command]
-pub async fn recognize_images(app:AppHandle)->Result<String,String>{
+pub async fn recognize_images(app:AppHandle)->Result<OcrOutput,String>{
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
-        let mut text=String::new();
         let mut worker=crate::winrt_worker::Worker::default();
-        for path in paths{
+        let start=std::time::Instant::now();
+        Ok(ocr_batch(paths,|path|{
+            if start.elapsed()>std::time::Duration::from_secs(90){return Err("OCR batch time budget exceeded; process remaining images separately".into());}
             if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
-            if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
-            let recognized=worker.ocr(path)?;
-            text.push_str(&format!("{}\n{}\n\n",path.file_name().unwrap_or_default().to_string_lossy(),recognized));
-            if text.len()>256*1024{return Err("OCR output exceeds limit".into());}
-        }Ok(text)
+            if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
+            worker.ocr(path)
+        }))
     }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod ocr_tests{
+    use super::*;
+    #[test]fn retains_successes_when_other_images_fail_or_are_empty(){
+        let paths=["ok.png","error.png","empty.png","last.png"].map(PathBuf::from);
+        let output=ocr_batch(&paths,|path|match path.to_str().unwrap(){
+            "ok.png"=>Ok("first".into()),"last.png"=>Ok("last".into()),"empty.png"=>Ok("  ".into()),_=>Err("decode failed".into())
+        });
+        assert_eq!((output.recognized,output.empty,output.failed.len()),(2,1,1));
+        assert!(output.text.contains("first")&&output.text.contains("last"));
+        assert!(!output.text.contains("error.png")&&!output.text.contains("empty.png"));
+    }
+    #[test]fn oversized_result_does_not_discard_earlier_text(){
+        let paths=["one.png","two.png"].map(PathBuf::from);
+        let output=ocr_batch(&paths,|p|if p==Path::new("one.png"){Ok("small".into())}else{Ok("x".repeat(OCR_LIMIT))});
+        assert_eq!(output.recognized,1);assert_eq!(output.failed.len(),1);assert!(output.text.contains("small"));
+    }
 }
 
 /// Query Explorer ShellWindows for the foreground HWND. No clipboard mutation or Ctrl+C.

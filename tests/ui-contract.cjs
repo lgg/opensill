@@ -252,7 +252,27 @@ async function pathsSmoke(page){
  ensure(!failedCalls.includes("copy_text"),"failed selection overwrote clipboard");
  return 8;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke};
+async function filesSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[];
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+ if(cmd==="image_files")return [{path:"a.png"},{path:"b.png"}];
+ if(cmd==="recognize_images")return {text:"recognized text",recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
+ if(cmd==="choose_images")return [{path:"new.png"}];
+ }}}};
+ new Function("window","document",page.js)(window,document);await settle();
+ await nodes.get("ocr").click();await settle();
+ ensure(nodes.get("ocr-result").value==="recognized text","partial OCR result lost");
+ ensure(nodes.get("ocr-errors").children[0].textContent.includes("decode failed"),"OCR failure not reported");
+ ensure(nodes.get("status").textContent==="1 recognized · 0 no text · 1 failed","OCR counts wrong");
+ await nodes.get("copy-ocr").click();await settle();
+ ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="recognized text"),"OCR copy dispatched incorrectly");
+ await nodes.get("choose").click();await settle();
+ ensure(nodes.get("ocr-result").value===""&&nodes.get("ocr-errors").children.length===0,"old OCR result survived new batch");
+ await nodes.get("copy-ocr").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===1,"empty OCR overwrote clipboard");
+ return 6;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -260,5 +280,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
