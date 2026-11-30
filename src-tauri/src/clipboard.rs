@@ -251,7 +251,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         }}
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
-        if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
+        if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
         for (format,id) in formats{
@@ -330,12 +330,26 @@ impl ClipboardState{
     }
 }
 
+// If a non-null owner cannot be identified, do not bypass the configured
+// application exclusions. A null owner (e.g. closed source) has no identity
+// to check; native privacy markers are still applied above.
+fn excluded_owner(owner:isize,name:&str,excluded:&[String])->bool{
+    !excluded.is_empty()&&((owner!=0&&name.is_empty())||excluded.iter().any(|v|v.eq_ignore_ascii_case(name)))
+}
 fn privacy_marker_allows(data:&[u8])->bool{
     data.get(..4).is_some_and(|v|v==[1,0,0,0])
 }
 #[cfg(test)]
 mod privacy_tests{
     use super::*;
+    #[test]fn unreadable_owner_does_not_bypass_exclusions(){
+        let exclusions=vec!["keepass.exe".into()];
+        assert!(excluded_owner(1,"",&exclusions));
+        assert!(excluded_owner(1,"KeePass.EXE",&exclusions));
+        assert!(!excluded_owner(1,"notepad.exe",&exclusions));
+        assert!(!excluded_owner(0,"",&exclusions));
+        assert!(!excluded_owner(1,"",&[]));
+    }
     #[test]fn fail_closed_marker(){
         assert!(privacy_marker_allows(&[1,0,0,0]));
         for data in [&[][..],&[0,0,0,0],&[2,0,0,0],&[1,0,0]]{assert!(!privacy_marker_allows(data));}

@@ -548,7 +548,16 @@ fn main() {
             }
         })
         .setup(|app| {
-            if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
+            let settings_result=app.path().app_local_data_dir().map_err(|e|e.to_string())
+                .and_then(|dir|app.state::<settings::Preferences>().init(dir));
+            if let Err(e)=settings_result{
+                eprintln!("Settings load: {e}");
+                // Defaults cannot establish the user's previous privacy policy.
+                // Keep capture paused until the user explicitly resumes it or
+                // repairs settings and restarts. History is already opt-in.
+                app.state::<clipboard::ClipboardState>().set_enabled(false);
+                app.state::<selection::SelectionState>().set_enabled(false);
+            }
             let shortcut=app.state::<settings::Preferences>().get().shortcut;
             let shortcut_lease=app.state::<SettingsSave>().0.acquire().map_err(std::io::Error::other)?;
             let handle=app.handle().clone();

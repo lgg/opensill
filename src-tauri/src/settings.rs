@@ -50,6 +50,7 @@ impl Preferences{
         self.state.read().unwrap_or_else(|e|e.into_inner()).clone()
     }
     pub fn get(&self)->Settings{(*self.shared().0).clone()}
+    pub fn persistence_available(&self)->bool{self.path.lock().map(|p|p.is_some()).unwrap_or(false)}
     pub fn update(&self,edit:impl FnOnce(&mut Settings))->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         let mut value=self.get();edit(&mut value);self.persist(value)

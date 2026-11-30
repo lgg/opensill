@@ -6,7 +6,7 @@ use tauri::{AppHandle,Manager};
 pub struct Monitor{width:u32,height:u32,scale:f64,focused:bool,status:String}
 #[derive(Serialize)]
 pub struct Report{
-    version:&'static str,platform:&'static str,monitors:Vec<Monitor>,
+    version:&'static str,platform:&'static str,monitors:Vec<Monitor>,settings_available:bool,
     clipboard:crate::clipboard::CaptureDiagnostics,selection_enabled:bool,
     selection_status:&'static str,history_enabled:bool,metrics:crate::desktop::Metrics,
 }
@@ -18,7 +18,7 @@ pub fn diagnostics(app:AppHandle)->Report{
         status:if d.panel_status.starts_with("error:"){"error".into()}else{d.panel_status}
     }).collect();
     Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
-        monitors,clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(app.state::<crate::settings::Preferences>().shared().0.capture_policy()),
+        monitors,settings_available:app.state::<crate::settings::Preferences>().persistence_available(),clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(app.state::<crate::settings::Preferences>().shared().0.capture_policy()),
         selection_enabled:selection.enabled(),selection_status:selection.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),
         metrics:app.state::<crate::desktop::Desktop>().metrics()}

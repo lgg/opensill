@@ -14,7 +14,7 @@ impl Bundle{
         if self.parts.is_empty()||self.parts.len()>7||self.parts.iter().any(|p|p.bytes.is_empty())||self.parts.iter().map(|p|p.bytes.len()).sum::<usize>()>MAX_PAYLOAD{return Err("Invalid clipboard payload size".into());}
         for (i,p) in self.parts.iter().enumerate(){
             if self.parts[..i].iter().any(|x|x.format==p.format){return Err("Duplicate clipboard format".into());}
-            if p.format==Format::Text&&(p.bytes.len()%2!=0||!p.bytes.ends_with(&[0,0])){return Err("Invalid Unicode clipboard text".into());}
+            if p.format==Format::Text&&!valid_text(&p.bytes){return Err("Invalid Unicode clipboard text".into());}
             if p.format==Format::Files&&parse_drop(&p.bytes).is_empty(){return Err("Unsupported file drop format".into());}
         }Ok(())
     }
@@ -34,6 +34,12 @@ impl Bundle{
         let rich=self.parts.iter().any(|p|matches!(p.format,Format::Html|Format::Rtf));
         (if rich{"rich text"}else{"text"}.into(),self.plain_text().unwrap_or_else(||"Formatted text".into()).chars().take(180).collect())
     }
+}
+fn valid_text(bytes:&[u8])->bool{
+    if bytes.len()<2||bytes.len()%2!=0||!bytes.ends_with(&[0,0]){return false;}
+    // A native Unicode string has one final terminator; do not restore hidden
+    // suffixes from a corrupt or externally modified history record.
+    !bytes[..bytes.len()-2].chunks_exact(2).any(|unit|unit==[0,0])
 }
 pub fn parse_drop(data:&[u8])->Vec<PathBuf>{
     // DROPFILES: pFiles DWORD, POINT, fNC BOOL, fWide BOOL.
@@ -105,6 +111,11 @@ mod malformed_tests{
     #[test]fn file_list_requires_double_terminator(){
         assert!(parse_drop(&drop_bytes("C:\\a.txt\0")).is_empty());
         assert_eq!(parse_drop(&drop_bytes("C:\\a.txt\0\0")).len(),1);
+    }
+    #[test]fn rejects_embedded_nul_and_unterminated_text(){
+        assert!(!valid_text(&[]));assert!(!valid_text(&[1,0]));
+        assert!(valid_text(&[0,0]));assert!(valid_text(&[65,0,0,0]));
+        assert!(Bundle::text("a\0b").validate().is_err());
     }
     #[test]fn payload_validation(){
         let mut b=Bundle::text("value");b.parts.push(b.parts[0].clone());assert!(b.validate().is_err());
