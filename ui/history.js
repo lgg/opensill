@@ -1,7 +1,12 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
+let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
 $("enabled").disabled=true;
+function setStorageControls(available){
+ storageAvailable=available;
+ for(const id of ["search","full-search","clear","max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available;
+}
+setStorageControls(false);
 function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
@@ -25,11 +30,22 @@ async function load(epoch=dataEpoch){
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   const rev=await invoke("history_revision");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  const available=await invoke("history_available");
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  setStorageControls(available===true);
+  if(!storageAvailable){
+    recordingKnown=false;$("enabled").checked=false;$("enabled").disabled=true;
+    entries=[];closeDetail();render();revision=rev;
+    $("status").textContent="Local history unavailable — repair settings/data directory and restart. Windows history is independent.";
+    return;
+  }
   const enabled=await invoke("history_enabled");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   if(!recordingBusy){$("enabled").checked=enabled;recordingKnown=true;$("enabled").disabled=false;}
   // Recording control is available even if querying the SQLite store fails.
-  const rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));
+  let rows;
+  try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
+  catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery){entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   entries=rows;revision=rev;
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
@@ -48,7 +64,7 @@ async function refreshIfChanged(){
 setInterval(refreshIfChanged,1000);
 // Opt-out must not wait for a full search, inspection or other DB operation.
 $("enabled").addEventListener("change",async()=>{
- if(!recordingKnown||recordingBusy)return;
+ if(!storageAvailable||!recordingKnown||recordingBusy)return;
  recordingBusy=true;$("enabled").disabled=true;dataEpoch++;
  const desired=$("enabled").checked;let failure=null;
  try{await invoke("set_history_enabled",{enabled:desired});}
@@ -81,10 +97,12 @@ $("native-load").addEventListener("click",()=>run(async()=>{
 }));
 
 async function loadPolicy(){
+ if(!storageAvailable)return;
  const p=await invoke("history_policy");
  $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
 }
 $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
+ if(!storageAvailable)return;
  if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
  await invoke("save_history_policy",{policy:{max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)}});
  await loadPolicy();await load();$("status").textContent="Retention settings saved";

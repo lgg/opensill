@@ -210,6 +210,7 @@ async function historySmoke(page){
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision")return revision;
    if(cmd==="history_entries"){if(hold)return new Promise(r=>pending=r);return rows;}
+   if(cmd==="history_available")return true;
    if(cmd==="history_enabled")return enabled;
    if(cmd==="set_history_enabled"){enabled=args.enabled;hold=false;revision="5";}
    if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
@@ -249,6 +250,7 @@ async function historySmoke(page){
  ensure(!nodes.get("enabled").checked&&nodes.get("entries").children[0].children[0].textContent.includes("first"),"late search changed recording or history state");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
+  if(cmd==="history_available")return true;
   if(cmd==="history_enabled")return true;
   if(cmd==="history_entries")throw Error("database inaccessible");
   if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
@@ -258,7 +260,18 @@ async function historySmoke(page){
  ensure(String(broken.nodes.get("max-items").value)==="100","database error prevented retention settings load");
  broken.nodes.get("enabled").checked=false;await broken.nodes.get("enabled").events.change();await settle();
  ensure(brokenCalls.some(c=>c.cmd==="set_history_enabled"&&!c.args.enabled),"database error blocked recording command");
- return 19;
+ const unavailable=mockDom(page.html),unavailableCalls=[];
+ const unavailableWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{unavailableCalls.push({cmd,args});
+  if(cmd==="history_available")return false;
+  if(cmd==="history_revision")return "0";
+  if(cmd==="native_history_entries")return [{id:"windows",preview:"independent"}];
+ }}},confirm:()=>true};
+ new Function("window","document","setInterval",page.js)(unavailableWindow,unavailable.document,()=>0);await settle();
+ ensure(unavailable.nodes.get("enabled").disabled&&unavailable.nodes.get("save-limits").disabled,"unavailable store left mutation controls active");
+ ensure(!unavailableCalls.some(c=>c.cmd==="history_entries"||c.cmd==="history_policy"),"unavailable store was queried");
+ await unavailable.nodes.get("native-load").click();await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
+ return 22;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
