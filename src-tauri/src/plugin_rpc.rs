@@ -17,10 +17,24 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str,fil
         (Some(input),Some(output))=>(input,output),_=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin pipes unavailable".into());}
     };
     // No deadlock if the plugin writes output before reading stdin.
-    let writer=std::thread::spawn(move||{input.write_all(&payload)?;input.write_all(b"\n")});
-    let reader=std::thread::spawn(move||{let mut data=Vec::new();output.by_ref().take(LIMIT+1).read_to_end(&mut data).map(|_|data)});
+    let writer=match std::thread::Builder::new().name("plugin-input".into()).spawn(move||{input.write_all(&payload)?;input.write_all(b"\n")}){
+        Ok(thread)=>thread,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+    };
+    let reader=match std::thread::Builder::new().name("plugin-output".into()).spawn(move||read_output(&mut output)){
+        Ok(thread)=>thread,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+    };
+    let mut reader=Some(reader);
+    let mut completed_output=None;
     let start=Instant::now();
     let status=loop{
+        // An oversized or broken output pipe is terminal even if the plugin
+        // keeps running. Do not retain the child until the full timeout.
+        if reader.as_ref().is_some_and(|thread|thread.is_finished()){
+            match finish_output(reader.take().unwrap()){
+                Ok(bytes)=>completed_output=Some(bytes),
+                Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
+            }
+        }
         match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
         if start.elapsed()>Duration::from_secs(10){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin timed out".into());}
         std::thread::sleep(Duration::from_millis(25));
@@ -28,12 +42,21 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str,fil
     // Close the job after the root process exits, terminating descendants holding pipes.
     drop(job);
     // Never block the caller indefinitely on reader join.
-    while (!reader.is_finished()||!writer.is_finished())&&start.elapsed()<Duration::from_secs(10){std::thread::sleep(Duration::from_millis(20));}
-    if !reader.is_finished()||!writer.is_finished(){return Err("Plugin pipe timed out".into());}
+    while (reader.as_ref().is_some_and(|thread|!thread.is_finished())||!writer.is_finished())&&start.elapsed()<Duration::from_secs(10){std::thread::sleep(Duration::from_millis(20));}
+    if reader.as_ref().is_some_and(|thread|!thread.is_finished())||!writer.is_finished(){return Err("Plugin pipe timed out".into());}
+    let bytes=match reader{Some(thread)=>finish_output(thread)?,None=>completed_output.ok_or("Plugin output unavailable")?};
     writer.join().map_err(|_|"Plugin input thread failed")?.map_err(|e|e.to_string())?;
-    let bytes=reader.join().map_err(|_|"Plugin output thread failed")?.map_err(|e|e.to_string())?;
-    if !status.success()||bytes.len() as u64>LIMIT{return Err("Plugin exited with an error or oversized output".into());}
+    if !status.success(){return Err("Plugin exited with an error".into());}
     parse_response(&bytes)
+}
+fn read_output(output:&mut impl Read)->Result<Vec<u8>,String>{
+    let mut data=Vec::new();
+    output.take(LIMIT+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+    if data.len() as u64>LIMIT{return Err("Plugin output exceeds 256 KB".into());}
+    Ok(data)
+}
+fn finish_output(thread:std::thread::JoinHandle<Result<Vec<u8>,String>>)->Result<Vec<u8>,String>{
+    thread.join().map_err(|_|"Plugin output thread failed".to_owned())?
 }
 fn parse_response(bytes:&[u8])->Result<String,String>{
     let v:Value=serde_json::from_slice(bytes).map_err(|_|"Invalid plugin JSON-RPC response")?;
@@ -43,3 +66,14 @@ fn parse_response(bytes:&[u8])->Result<String,String>{
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn validates_response(){assert_eq!(parse_response(br#"{"jsonrpc":"2.0","id":1,"result":{"text":"ok"}}"#).unwrap(),"ok");assert!(parse_response(br#"{"jsonrpc":"2.0","id":2,"result":{"text":"ok"}}"#).is_err());}}
+
+#[cfg(test)]
+mod output_tests{
+    use super::*;
+    #[test]fn rejects_oversized_output_without_waiting_for_eof(){
+        let mut infinite=std::io::repeat(b'x');
+        assert!(read_output(&mut infinite).unwrap_err().contains("exceeds"));
+        let bytes=vec![b'x';LIMIT as usize];
+        assert_eq!(read_output(&mut bytes.as_slice()).unwrap().len(),LIMIT as usize);
+    }
+}
