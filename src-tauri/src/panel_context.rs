@@ -90,9 +90,11 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let mut profile=prefs.profile(window.label()).clone();
     if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
+    let selection_epoch=selected.generation();
     let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
         match &frozen{Some(s)if s.selection_epoch==selected.generation()=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target)}
     }else{None};
+    let selection=selection.filter(|_|selected.enabled()&&selected.generation()==selection_epoch);
     let same=live==crate::foreground::target()&&target.and_then(token)==identity&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
     let target_token=if same{identity}else{executable.clear();None};
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}

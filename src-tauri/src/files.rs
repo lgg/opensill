@@ -236,12 +236,14 @@ pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_tok
 pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
     let _lease=app.state::<SelectedPaths>().1.acquire()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let paths=app.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence)?.files;
+    let clipboard=app.state::<crate::clipboard::ClipboardState>();
+    let paths=clipboard.checked_current(expected_sequence)?.files;
     if paths.is_empty(){return Err("No current clipboard files".into());}
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|local(p)&&p.exists()).collect();
         if paths.is_empty(){return Err("No existing local clipboard items".into());}
+        handle.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence)?;
         *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=ExplorerContext{folder:None,paths};Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     show_paths(&app,monitor)
