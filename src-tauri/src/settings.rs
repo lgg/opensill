@@ -52,8 +52,12 @@ impl Preferences{
     pub fn get(&self)->Settings{(*self.shared().0).clone()}
     pub fn persistence_available(&self)->bool{self.path.lock().map(|p|p.is_some()).unwrap_or(false)}
     pub fn update(&self,edit:impl FnOnce(&mut Settings))->Result<(),String>{
+        self.try_update(|value|{edit(value);Ok(())})
+    }
+    /// Validate mutation preconditions under the same writer lock as persistence.
+    pub fn try_update(&self,edit:impl FnOnce(&mut Settings)->Result<(),String>)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
-        let mut value=self.get();edit(&mut value);self.persist(value)
+        let mut value=self.get();edit(&mut value)?;self.persist(value)
     }
     pub fn update_editor(&self,expected:&str,edit:impl FnOnce(&mut Settings))->Result<String,String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
@@ -91,6 +95,13 @@ mod tests{
         let mut s=p.get();s.translation_language="de".into();p.save(s.clone()).unwrap();
         assert_ne!(p.shared().1,revision);assert_ne!(old.translation_language,"de");
         let q=Preferences::default();q.init(d.path().into()).unwrap();assert_eq!(q.get(),s);
+    }
+    #[test]fn rejected_precondition_never_persists_partial_mutation(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        p.save(p.get()).unwrap();let revision=p.shared().1;
+        let before=std::fs::read(d.path().join("settings.json")).unwrap();
+        assert!(p.try_update(|s|{s.translation_language="de".into();Err("stale edit".into())}).is_err());
+        assert_eq!(p.shared().1,revision);assert_eq!(std::fs::read(d.path().join("settings.json")).unwrap(),before);
     }
     #[test]fn rejected_update_does_not_publish(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();

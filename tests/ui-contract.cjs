@@ -370,7 +370,7 @@ async function settingsSmoke(page){
 }
 async function desktopSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false,removed=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
@@ -384,7 +384,8 @@ async function desktopSmoke(page){
      return {remaining:null,expired:false};
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
-   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return [{id:"app-example",name:"Example",executable:"C:/example.exe"}];}
+   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe"}];}
+   if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
@@ -419,9 +420,12 @@ async function desktopSmoke(page){
  ensure(nodes.get("pinned").children.length===0&&nodes.get("pin-app").disabled,"failed pin load left stale actions");
  failPins=false;await nodes.get("reload-pins").click();
  ensure(nodes.get("pinned").children.length===1&&!nodes.get("pin-app").disabled,"pin reload did not recover");
+ await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
+ ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
+ ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 21;
+ return 23;
 }
 async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

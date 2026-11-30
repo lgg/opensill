@@ -109,14 +109,18 @@ async function pinRun(fn){
  finally{pinBusy=false;$("reload-pins").disabled=$("pick-app").disabled=false;$("pin-app").disabled=!pinReady;}
 }
 function pinButton(name,fn){const b=document.createElement("button");b.textContent=name;b.addEventListener("click",()=>pinRun(fn));return b;}
+async function editPins(fn){
+ try{await fn();}catch(e){try{await loadPins();}catch(_){}throw e;}
+ await loadPins();
+}
 async function loadPins(){
  pinReady=false;$("pinned").replaceChildren();
  const items=await invoke("quick_apps");
  for(const [i,item] of items.entries()){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=item.name+"\n"+item.executable;li.append(label);
-  const up=pinButton("Up",async()=>{await invoke("move_quick_app",{id:item.id,direction:-1});await loadPins();});up.disabled=i===0;
-  const down=pinButton("Down",async()=>{await invoke("move_quick_app",{id:item.id,direction:1});await loadPins();});down.disabled=i===items.length-1;
-  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id})),up,down,pinButton("Remove",async()=>{await invoke("remove_quick_app",{id:item.id});await loadPins();}));$("pinned").append(li);
+  const up=pinButton("Up",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:-1})));up.disabled=i===0;
+  const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1})));down.disabled=i===items.length-1;
+  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id})),up,down,pinButton("Remove",()=>editPins(()=>invoke("remove_quick_app",{id:item.id}))));$("pinned").append(li);
  }
  pinReady=true;
 }

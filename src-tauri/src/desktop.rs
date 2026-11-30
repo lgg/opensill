@@ -69,17 +69,36 @@ pub async fn add_quick_app(app:AppHandle,name:String,executable:String)->Result<
 }
 #[tauri::command]
 pub async fn remove_quick_app(app:AppHandle,id:String)->Result<(),String>{
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.quick_apps.retain(|a|a.id!=id))).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{
+        let i=s.quick_apps.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+        s.quick_apps.remove(i);Ok(())
+    })).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub async fn move_quick_app(app:AppHandle,id:String,direction:i8)->Result<(),String>{
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|{
-        if let Some(i)=s.quick_apps.iter().position(|a|a.id==id){
-            let j=i as isize+isize::from(direction);
-            if j>=0&&(j as usize)<s.quick_apps.len(){s.quick_apps.swap(i,j as usize);}
-        }
-    })).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|move_pin(&mut s.quick_apps,&id,direction))).await.map_err(|e|e.to_string())?
+}
+fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
+    if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
+    let i=items.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+    let j=i.checked_add_signed(isize::from(direction)).filter(|&j|j<items.len()).ok_or("Pinned app is already at the list boundary")?;
+    items.swap(i,j);Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn move_pin_rejects_stale_or_invalid_moves(){
+        let make=|id:&str|QuickApp{id:id.into(),name:id.into(),executable:"C:/app.exe".into()};
+        let mut items=[make("a"),make("b")];
+        assert!(move_pin(&mut items,"a",-1).is_err());
+        assert!(move_pin(&mut items,"b",1).is_err());
+        assert!(move_pin(&mut items,"missing",1).is_err());
+        assert!(move_pin(&mut items,"a",0).is_err());
+        assert_eq!(items[0].id,"a");
+        move_pin(&mut items,"a",1).unwrap();assert_eq!(items[0].id,"b");
+        move_pin(&mut items,"a",-1).unwrap();assert_eq!(items[0].id,"a");
+    }
 }
 pub fn launch_configured(app:&AppHandle,id:&str)->Result<(),String>{
     if !id.starts_with("app-"){return launch(id);}
