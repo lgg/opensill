@@ -45,6 +45,7 @@ pub struct Settings {
     pub translation_language: String,
     pub browser: String,
     pub terminal_directory: String,
+    pub history_policy:HistoryPolicy,
     pub actions: Vec<crate::actions::Rule>,
     pub quick_apps:Vec<QuickApp>,
     pub plugins: Vec<crate::actions::Manifest>,
@@ -56,7 +57,7 @@ pub struct Settings {
     pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),history_policy:HistoryPolicy::default(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -74,6 +75,7 @@ impl Settings {
     pub fn save_ai(&mut self,config:crate::ai::AiConfig){self.ai_profiles.insert(self.ai.provider,self.ai.clone());self.ai_profiles.insert(config.provider,config.clone());self.ai=config;}
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
+        self.history_policy.validate()?;
         if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.is_empty()||s.len()>260||s.contains(['\\','/','\0'])){return Err("Use executable basenames for capture exclusions".into());}
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80{return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
@@ -236,5 +238,29 @@ mod utility_geometry_tests{
         assert_eq!(fit_window(w,1000,900),Some(w));
         assert_eq!(fit_window(w,400,300),Some(Rect{x:-600,y:50,width:400,height:300}));
         assert!(fit_window(w,0,100).is_none());
+    }
+}
+
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(default)]
+pub struct HistoryPolicy{pub max_items:u32,pub retention_days:u32,pub max_megabytes:u32}
+impl Default for HistoryPolicy{
+    fn default()->Self{Self{max_items:100,retention_days:7,max_megabytes:64}}
+}
+impl HistoryPolicy{
+    pub fn validate(&self)->Result<(),String>{
+        if !(10..=500).contains(&self.max_items)||!(1..=30).contains(&self.retention_days)||!(8..=128).contains(&self.max_megabytes){return Err("History limits: 10–500 items, 1–30 days, 8–128 MiB".into());}
+        Ok(())
+    }
+    pub fn ttl_seconds(self)->i64{i64::from(self.retention_days)*86400}
+    pub fn bytes(self)->i64{i64::from(self.max_megabytes)*1024*1024}
+}
+#[cfg(test)]
+mod history_policy_tests{
+    use super::*;
+    #[test]fn safe_limits_and_legacy_defaults(){
+        let mut p:HistoryPolicy=serde_json::from_str("{}").unwrap();
+        assert_eq!(p,HistoryPolicy::default());assert!(p.validate().is_ok());
+        p.retention_days=0;assert!(p.validate().is_err());
     }
 }

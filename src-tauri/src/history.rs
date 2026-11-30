@@ -5,31 +5,35 @@ use sha2::{Digest,Sha256};
 use bincode::Options;
 use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
-const MAX_ITEMS:i64=100;
-const TTL:i64=7*24*60*60;
-const MAX_DB_BYTES:i64=64*1024*1024;
+use opensill_core::settings::HistoryPolicy;
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>}
+pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
 fn codec()->impl Options{bincode::DefaultOptions::new().with_fixint_encoding().with_limit((MAX_PAYLOAD+4096) as u64).reject_trailing_bytes()}
-fn connect(path:&Path)->Result<Connection,String>{
+fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
     let mut db=Connection::open(path).map_err(|e|e.to_string())?;
     db.busy_timeout(std::time::Duration::from_millis(250)).map_err(|e|e.to_string())?;
     db.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS history_v2(id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL, payload BLOB NOT NULL, preview TEXT NOT NULL, kind TEXT NOT NULL, copied_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS history_v2_time ON history_v2(copied_at);").map_err(|e|e.to_string())?;
     let legacy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if legacy{
         let tx=db.transaction().map_err(|e|e.to_string())?;
-        let old={let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE copied_at>=?1 AND length(CAST(text AS BLOB))<=262144 ORDER BY copied_at DESC,id DESC LIMIT 100").map_err(|e|e.to_string())?;
-            let rows=stmt.query_map([now()-TTL],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
+        let old={let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE copied_at>=?1 AND length(CAST(text AS BLOB))<=262144 ORDER BY copied_at DESC,id DESC LIMIT ?2").map_err(|e|e.to_string())?;
+            let rows=stmt.query_map([now()-policy.ttl_seconds(),i64::from(policy.max_items)],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
         for(text,at)in old.into_iter().rev(){if !text.contains('\0'){insert(&tx,&Bundle::text(&text),at)?;}}
         tx.execute("DROP TABLE history",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
-    db.execute("DELETE FROM history_v2 WHERE copied_at<?1",[now()-TTL]).map_err(|e|e.to_string())?;
+    prune(&db,policy)?;
     Ok(db)
+}
+fn prune(db:&Connection,policy:HistoryPolicy)->Result<(),String>{
+    db.execute("DELETE FROM history_v2 WHERE copied_at<?1",[now()-policy.ttl_seconds()]).map_err(|e|e.to_string())?;
+    db.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[i64::from(policy.max_items)]).map_err(|e|e.to_string())?;
+    db.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[policy.bytes()]).map_err(|e|e.to_string())?;
+    Ok(())
 }
 fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     bundle.validate()?;
@@ -51,14 +55,20 @@ impl History{
     }
     fn purge_existing(&self)->Result<(),String>{
         let guard=self.inner.lock().map_err(|_|"History unavailable")?;
-        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path)?;self.changed();}}
+        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path,self.policy())?;self.changed();}}
         Ok(())
+    }
+    pub fn policy(&self)->HistoryPolicy{*self.policy.lock().unwrap_or_else(|e|e.into_inner())}
+    pub fn apply_policy(&self,policy:HistoryPolicy)->Result<(),String>{
+        policy.validate()?;
+        *self.policy.lock().unwrap_or_else(|e|e.into_inner())=policy;
+        self.changed();self.purge_existing()
     }
     pub fn revision(&self)->u64{self.revision.load(Ordering::Acquire)}
     fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
     pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}Ok(())}
-    fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?)?;op(&mut db)}
+    fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?,self.policy())?;op(&mut db)}
     pub fn cancel_pending(&self){self.generation.fetch_add(1,Ordering::AcqRel);}
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
@@ -68,9 +78,7 @@ impl History{
             if !self.enabled()||self.generation()!=generation{return Ok(());}
             let tx=db.transaction().map_err(|e|e.to_string())?;
             insert(&tx,bundle,now())?;
-            tx.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[MAX_ITEMS]).map_err(|e|e.to_string())?;
-            // Keep the newest contiguous set whose combined payload fits the budget.
-            tx.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[MAX_DB_BYTES]).map_err(|e|e.to_string())?;
+            prune(&tx,self.policy())?;
             if !self.enabled()||self.generation()!=generation{return Ok(());}
             tx.commit().map_err(|e|e.to_string())?;self.changed();Ok(())
         })
@@ -105,7 +113,7 @@ mod retention_tests{
         let db=Connection::open(d.path().join("clipboard.sqlite3")).unwrap();
         db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,text TEXT NOT NULL UNIQUE,copied_at INTEGER NOT NULL);").unwrap();
         db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["fresh",now()]).unwrap();
-        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["expired",now()-TTL-1]).unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["expired",now()-HistoryPolicy::default().ttl_seconds()-1]).unwrap();
         drop(db);
         let h=History::default();h.init(d.path().into()).unwrap();
         let rows=h.entries().unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0].preview,"fresh");
@@ -119,5 +127,20 @@ mod retention_tests{
         bundle.parts.push(Part{format:Format::Html,bytes:b"<b>bold</b>".to_vec()});
         h.record_bundle(&bundle).unwrap();
         let row=h.entries().unwrap().remove(0);assert_eq!(row.kind,"rich text");assert_eq!(h.get(row.id).unwrap(),bundle);
+    }
+}
+
+#[cfg(test)]
+mod configurable_tests{
+    use super::*;
+    #[test]fn reducing_policy_prunes_existing_records(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();
+        for i in 0..15{h.record_bundle(&Bundle::text(&format!("item {i}"))).unwrap();}
+        let p=HistoryPolicy{max_items:10,..Default::default()};h.apply_policy(p).unwrap();
+        assert_eq!(h.entries().unwrap().len(),10);
+        assert_eq!(h.entries().unwrap()[0].preview,"item 14");
+        assert!(h.apply_policy(HistoryPolicy{max_items:0,..p}).is_err());
+        assert_eq!(h.policy(),p);
     }
 }

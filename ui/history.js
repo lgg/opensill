@@ -42,3 +42,14 @@ $("native-load").addEventListener("click",()=>run(async()=>{
     for(const item of items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{await invoke("native_history_restore",{id:item.id});$("status").textContent="Restored Windows history item";}));li.append(span,b);$("native-items").append(li);}
     $("status").textContent=items.length+" Windows history items";
 }));
+
+async function loadPolicy(){
+ const p=await invoke("history_policy");
+ $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
+}
+$("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
+ if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
+ await invoke("save_history_policy",{policy:{max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)}});
+ await loadPolicy();await load();$("status").textContent="Retention settings saved";
+});});
+loadPolicy().catch(e=>$("status").textContent=String(e));
