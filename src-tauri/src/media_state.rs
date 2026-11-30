@@ -3,7 +3,7 @@ use crate::winrt::MediaInfo;
 use std::{sync::{Arc,Mutex},time::Duration};
 use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
-pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<bool>}
+pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<bool>,pub speaker:Option<crate::audio::Speaker>}
 #[derive(Clone,Default)]
 pub struct MediaState(Arc<Mutex<Status>>);
 impl MediaState{
@@ -12,7 +12,8 @@ impl MediaState{
         let audio=self.clone();
         std::thread::spawn(move||loop{
             let muted=crate::audio::microphone(false).ok();
-            audio.0.lock().unwrap_or_else(|e|e.into_inner()).microphone=muted;
+            let speaker=crate::audio::speaker(None,false).ok();
+            {let mut s=audio.0.lock().unwrap_or_else(|e|e.into_inner());s.microphone=muted;s.speaker=speaker;}
             std::thread::sleep(Duration::from_secs(2));
         });
         let media=self.clone();
@@ -22,5 +23,6 @@ impl MediaState{
             std::thread::sleep(Duration::from_secs(3));
         });
     }
+    pub fn set_speaker(&self,value:crate::audio::Speaker){self.0.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value);}
     pub fn set_mic(&self,value:bool){self.0.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value);}
 }

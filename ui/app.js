@@ -6,7 +6,7 @@ let targetLanguage="ru";
 let configKey="";
 let activeApp="";
 let customActions=[],builtinActions=[];let callControl=null;
-let mediaTitle="";let mediaPolling=false;
+let mediaTitle="";let mediaPolling=false;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -42,7 +42,18 @@ function render() {
     media:()=>{if(profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       button("Previous",()=>invoke("media_key",{action:"previous"}));button("Play / pause",()=>invoke("media_key",{action:"play_pause"}));button("Next",()=>invoke("media_key",{action:"next"}));
-      button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));button("Speaker mute",()=>invoke("media_key",{action:"mute"}));
+      button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));
+      if(speaker){
+        const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
+        label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
+        range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
+        range.addEventListener("pointerdown",()=>{speakerDragging=true;});
+        range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
+        range.addEventListener("change",()=>{speakerDragging=false;run(async()=>{speaker=await invoke("speaker_volume",{volume:Number(range.value),toggle:false});render();});});
+        range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;});
+        label.append(value,range);$("widgets").append(label);
+      }
+      button(speaker?.muted?"Unmute speaker":"Speaker mute",async()=>{if(speaker){speaker=await invoke("speaker_volume",{volume:null,toggle:true});render();}else await invoke("media_key",{action:"mute"});});
     }}
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media"])widgets[key]?.();
@@ -75,19 +86,19 @@ function render() {
   }
   restoreFocus(focusKey,strip,offset);
 }
-function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("button[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
+function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
 async function change(action,text) {
   const result = await invoke("transform_text",{action,text});
   await invoke("copy_text",{text:result});
   $("status").textContent = "Result copied to clipboard";
 }
 async function poll() {
-  if (polling || busy || Date.now() < pointerUntil || document.hidden) return;
+  if (polling || busy || speakerDragging || Date.now() < pointerUntil || document.hidden) return;
   polling = true;
   try {
     const data=await invoke("panel_context");
     const {snapshot:next,clipboard_enabled:enabled,selection_enabled:selectionEnabled,executable,actions,builtins,call_control:control,history_enabled:historyEnabled}=data;
-    if (busy || Date.now() < pointerUntil) return;
+    if (busy || speakerDragging || Date.now() < pointerUntil) return;
     preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
@@ -117,7 +128,7 @@ $("source").addEventListener("click",()=>run(async()=>{
   snapshot={text:"",kind:"empty"};builtinActions=[];customActions=[];render();
 }));
 $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
-async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.accent=p.accent||"blue";document.body.dataset.density=p.density||"comfortable";document.body.dataset.surface=p.surface||"glass";document.body.dataset.edge=p.edge;document.body.dataset.contextFirst=String(p.context_first!==false);$("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;render();}catch(e){$("status").textContent=String(e);}}
+async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||speakerDragging||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.accent=p.accent||"blue";document.body.dataset.density=p.density||"comfortable";document.body.dataset.surface=p.surface||"glass";document.body.dataset.edge=p.edge;document.body.dataset.contextFirst=String(p.context_first!==false);$("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;render();}catch(e){$("status").textContent=String(e);}}
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
@@ -132,6 +143,6 @@ async function pollTimer(){if(timerPolling||timerBusy)return;timerPolling=true;t
 $("timer").addEventListener("click",async()=>{if(timerBusy||timerPolling)return;timerBusy=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{timerBusy=false;}});
 render(); clock(); setInterval(clock,1000); poll(); setInterval(poll,500);
 loadConfig();setInterval(loadConfig,2000);
-async function pollMedia(){if(mediaPolling||busy||!profile.show_media)return;mediaPolling=true;try{const v=await invoke("media_info");const title=[v.title,v.artist].filter(Boolean).join(" — ");if(title!==mediaTitle&&Date.now()>=pointerUntil){mediaTitle=title;render();}}catch(_){if(mediaTitle&&Date.now()>=pointerUntil){mediaTitle="";render();}}finally{mediaPolling=false;}}
+async function pollMedia(){if(mediaPolling||busy||speakerDragging||!profile.show_media||document.hidden)return;mediaPolling=true;try{const [v,s]=await Promise.all([invoke("media_info").catch(()=>null),invoke("speaker_volume",{volume:null,toggle:false}).catch(()=>null)]);const title=v?[v.title,v.artist].filter(Boolean).join(" — "):"";if((title!==mediaTitle||JSON.stringify(s)!==JSON.stringify(speaker))&&Date.now()>=pointerUntil&&!speakerDragging&&!busy){mediaTitle=title;speaker=s;render();}}catch(_){if(mediaTitle&&Date.now()>=pointerUntil){mediaTitle="";render();}}finally{mediaPolling=false;}}
 pollMedia();setInterval(pollMedia,4000);
 pollMic();setInterval(pollMic,2500);pollTimer();setInterval(pollTimer,1000);

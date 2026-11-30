@@ -31,3 +31,5 @@ body[data-density="compact"] .top,body[data-density="compact"] .actions,body[dat
 #status{min-height:13px;flex-shrink:0}.action-strip{overscroll-behavior-x:contain}
 @media (max-height:70px){body main{padding:3px 6px;gap:2px}body .top,body .actions,body .action-strip{min-height:21px}body button{padding:2px 6px;font-size:12px}body #status{min-height:11px;font-size:10px}}
 body[data-edge="left"] .media-title,body[data-edge="right"] .media-title{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+
+.volume-control{display:flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;color:var(--ink)}.volume-control input{width:74px;min-width:40px;accent-color:var(--accent);margin:0}body[data-edge="left"] .volume-control,body[data-edge="right"] .volume-control{flex-direction:column;align-items:stretch}body[data-edge="left"] .volume-control input,body[data-edge="right"] .volume-control input{width:100%}

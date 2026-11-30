@@ -13,3 +13,14 @@ $("start").addEventListener("click",async()=>{try{await invoke("countdown_start"
 $("stop").addEventListener("click",async()=>{try{await invoke("countdown_stop");tick();}catch(e){$("status").textContent=String(e);}});
 let polling=false;async function metrics(){if(polling)return;polling=true;try{const m=await invoke("system_metrics");$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(e){$("status").textContent=String(e);}finally{polling=false;}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
+
+let volumeBusy=false,volumeDragging=false;
+function showSpeaker(s){$("volume").disabled=false;$("speaker-mute").disabled=false;$("volume").value=String(s.volume);$("volume-value").textContent=s.volume+"%";$("speaker-mute").textContent=s.muted?"Unmute":"Mute";}
+async function refreshSpeaker(){if(volumeBusy||volumeDragging)return;volumeBusy=true;try{const s=await invoke("speaker_volume",{volume:null,toggle:false});if(!volumeDragging)showSpeaker(s);}catch(_){$("volume").disabled=true;$("speaker-mute").disabled=true;$("volume-value").textContent="Unavailable";}finally{volumeBusy=false;}}
+$("volume").addEventListener("pointerdown",()=>{volumeDragging=true;});
+$("volume").addEventListener("pointercancel",()=>{volumeDragging=false;});
+$("volume").addEventListener("pointerup",()=>{volumeDragging=false;});
+$("volume").addEventListener("input",()=>{$("volume-value").textContent=$("volume").value+"%";});
+$("volume").addEventListener("change",async()=>{volumeDragging=false;volumeBusy=true;try{showSpeaker(await invoke("speaker_volume",{volume:Number($("volume").value),toggle:false}));}catch(e){$("status").textContent=String(e);}finally{volumeBusy=false;}});
+$("speaker-mute").addEventListener("click",async()=>{if(volumeBusy)return;volumeBusy=true;try{showSpeaker(await invoke("speaker_volume",{volume:null,toggle:true}));}catch(e){$("status").textContent=String(e);}finally{volumeBusy=false;}});
+refreshSpeaker();setInterval(refreshSpeaker,2000);
