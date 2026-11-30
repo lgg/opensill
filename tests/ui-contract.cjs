@@ -485,7 +485,13 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"||b.textContent==="Unmute speaker"),"stale speaker action still available");
  failSpeaker=false;await api.poll();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"speaker recovery missing");
- return 19;
+ context.media.media={title:"Unknown player",artist:"",app:"",playing:true,can_toggle:true,can_next:true,can_previous:true};
+ await api.poll();
+ ensure(!nodes.get("widgets").children.some(b=>["Pause","Next","Previous"].includes(b.textContent)),"unidentified media exposed unbound session actions");
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"unidentified session not explained");
+ context.media.media={...context.media.media,app:"player.exe"};
+ await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
+ return 22;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true;

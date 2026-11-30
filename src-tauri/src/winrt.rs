@@ -13,6 +13,12 @@ impl Com{
 }
 #[cfg(windows)]
 impl Drop for Com{fn drop(&mut self){unsafe{windows::Win32::System::WinRT::RoUninitialize()}}}
+fn bounded_media_label(value:String)->String{
+    value.chars().filter(|c|!c.is_control()).take(512).collect()
+}
+pub(crate) fn valid_media_app(value:&str)->bool{
+    !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)
+}
 #[cfg(windows)]
 pub fn media()->Result<MediaInfo,String>{
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
@@ -25,7 +31,9 @@ pub fn media()->Result<MediaInfo,String>{
     let controls=playback.Controls().map_err(|e|e.to_string())?;
     let can_toggle=controls.IsPlayPauseToggleEnabled().unwrap_or(false);
     let can_next=controls.IsNextEnabled().unwrap_or(false);let can_previous=controls.IsPreviousEnabled().unwrap_or(false);
-    Ok(MediaInfo{title:info.Title().map(|v|v.to_string_lossy()).unwrap_or_default(),artist:info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default(),app:session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default(),playing,can_toggle,can_next,can_previous})
+    let app=session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default();
+    let identified=valid_media_app(&app);
+    Ok(MediaInfo{title:bounded_media_label(info.Title().map(|v|v.to_string_lossy()).unwrap_or_default()),artist:bounded_media_label(info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default()),app:if identified{app}else{String::new()},playing,can_toggle:identified&&can_toggle,can_next:identified&&can_next,can_previous:identified&&can_previous})
 }
 #[cfg(not(windows))]
 pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
@@ -58,7 +66,7 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let Ok(session)=manager.GetCurrentSession()else{return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)}};
     let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
-    if expected_app.is_some_and(|app|app!=actual.as_str()){return Err("Media session changed; retry".into());}
+    if !valid_media_app(&actual)||expected_app.is_some_and(|app|app!=actual.as_str()){return Err("Media session identity unavailable or changed; retry".into());}
     let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;
     let supported=match action{"play_pause"=>controls.IsPlayPauseToggleEnabled(),"next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),_=>return Err("Unknown media action".into())}.map_err(|e|e.to_string())?;
     if !supported{return Ok(Some(false));}
@@ -72,3 +80,14 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
 }
 #[cfg(not(windows))]
 pub fn media_control(_: &str,_:Option<&str>)->Result<Option<bool>,String>{Err("Windows adapter only".into())}
+
+#[cfg(test)]
+mod metadata_tests{
+    use super::*;
+    #[test]fn bounds_metadata_without_truncating_identity(){
+        assert_eq!(bounded_media_label("😀".repeat(513)).chars().count(),512);
+        assert_eq!(bounded_media_label("a\0b".into()),"ab");
+        assert!(valid_media_app("player.exe"));
+        assert!(!valid_media_app(" "));assert!(!valid_media_app("a\0b"));assert!(!valid_media_app(&"x".repeat(1025)));
+    }
+}

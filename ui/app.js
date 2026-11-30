@@ -63,8 +63,9 @@ function render() {
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
+      if(mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaPlaying===null?"Play / pause":mediaPlaying?"Pause":"Play","play_pause",mediaSession?.can_toggle],["Next","next",mediaSession?.can_next]]){
-        if(!mediaSession||allowed!==false)button(label,()=>invoke("media_key",{action,expectedApp}));
+        if(!mediaSession||(expectedApp&&allowed!==false))button(label,()=>invoke("media_key",{action,expectedApp}));
       }
       button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));
       if(speaker){

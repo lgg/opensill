@@ -15,7 +15,7 @@ fn valid(r:&Request)->bool{
     match r{
         Request::Media|Request::History|Request::AudioStatus|Request::MicrophoneToggle=>true,
         Request::Speaker(volume,toggle)=>volume.is_none_or(|v|v<=100)&&(volume.is_some()||*toggle),
-        Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|!a.is_empty()&&a.len()<=1024),
+        Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|crate::winrt::valid_media_app(a)),
         Request::Ocr(s)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0'),
         Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
     }

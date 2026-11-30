@@ -164,11 +164,10 @@ impl ClipboardState {
                                     previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
-                                        let candidate=match rich{
-                                            Ok((status,_)) if status.sequence!=captured||matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>Bundle::default(),
-                                            Ok((_,data)) if !data.parts.is_empty()=>data,
-                                            _=>bundle,
-                                        };
+                                        let candidate=history_candidate(rich,captured,bundle);
+                                        if different&&candidate.parts.is_empty(){
+                                            state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
+                                        }
                                         if different&&!candidate.parts.is_empty()&&!stale()&&sequence()==captured
                                             &&state.generation.load(Ordering::Acquire)==capture_generation
                                             &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
@@ -218,6 +217,17 @@ impl ClipboardState {
 
 // None preserves the decision (and its generation) for a retry of the
 // same observed clipboard state. Notifications alone must not opt in retroactively.
+// A transport/read error can mean the privacy marker itself could not be
+// read. Do not persist the earlier lightweight snapshot without successful
+// revalidation. A successful empty rich response may retain lightweight data.
+fn history_candidate(rich:Result<(Snapshot,Bundle),crate::clipboard_worker::ReadError>,captured:Option<u32>,light:Bundle)->Bundle{
+    match rich{
+        Ok((status,data)) if captured.is_some()&&status.sequence==captured&&!matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>{
+            if data.parts.is_empty(){light}else{data}
+        }
+        _=>Bundle::default(),
+    }
+}
 fn recording_decision(reset:bool,changed:bool,observed:bool,sequence:Option<u32>,enabled:bool)->Option<bool>{
     if reset{Some(false)}else if changed{Some(observed&&sequence.is_some()&&enabled)}else{None}
 }
@@ -305,6 +315,18 @@ pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]fn history_fallback_requires_successful_privacy_revalidation(){
+        use crate::clipboard_worker::ReadError;
+        let light=Bundle::text("earlier");let seq=Some(42);
+        for error in [ReadError::Busy,ReadError::Timeout,ReadError::Unavailable,ReadError::Cancelled]{
+            assert!(history_candidate(Err(error),seq,light.clone()).parts.is_empty());
+        }
+        for status in ["private clipboard","excluded application","invalid clipboard format"]{
+            assert!(history_candidate(Ok((with_sequence(Snapshot::empty(status),seq),Bundle::default())),seq,light.clone()).parts.is_empty());
+        }
+        assert!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),Some(43)),Bundle::default())),seq,light.clone()).parts.is_empty());
+        assert_eq!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),seq),Bundle::default())),seq,light.clone()),light);
+    }
     #[test]fn notification_only_does_not_create_new_history_eligibility(){
         assert_eq!(recording_decision(false,false,true,Some(12),true),None);
         assert_eq!(recording_decision(false,true,false,Some(12),true),Some(false));
