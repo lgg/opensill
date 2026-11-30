@@ -9,8 +9,8 @@ Initial implementation; not yet a verified build or release. The complete MVP is
 
 - [MVP](docs/MVP.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
 - Rust core + Tauri 2 host + replaceable local web UI.
-- Current first slice: clipboard text inspection on demand, URL/path/JSON detection, browser translation, safe path/URL opening, JSON/Base64 transformations, panel geometry and initial multi-display windows, and fixed Windows media/volume keys. QR encoding and PowerShell payload planning are implemented in core; no command execution is exposed until preview and confirmation UI exists.
-- Remaining acceptance items are not implemented or verified yet.
+- Current first slice: shared automatic clipboard text inspection with pause/refresh and privacy markers, URL/path/JSON detection, browser translation, safe path/URL opening, JSON/Base64 transformations, panel geometry and multi-display windows with periodic topology reconciliation, and fixed Windows media/volume keys. QR encoding and PowerShell payload planning are implemented in core; no command execution is exposed until preview and confirmation UI exists.
+- Current capture is text only, no persistent history; display identity is provisional and selection capture is not implemented. Remaining acceptance items are not implemented or verified yet.
 
 ## Local development (Windows 10 22H2 x64)
 Install Rust MSVC toolchain, Visual Studio C++ Build Tools and WebView2 manually if absent. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). With Tauri CLI v2 installed, run `cargo tauri dev` from repository root; alternatively `cargo run -p opensill-desktop` uses the static UI. Core tests: `cargo test -p opensill-core`. No Node build is necessary for the first slice.

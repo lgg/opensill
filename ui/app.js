@@ -3,6 +3,9 @@ const invoke = window.__TAURI__.core.invoke;
 const $ = id => document.getElementById(id);
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
+let polling = false;
+let capture = true;
+let signature = "";
 async function run(work) {
   if (busy) return;
   busy = true;
@@ -37,10 +40,28 @@ async function change(action,text) {
   await invoke("copy_text",{text:result});
   $("status").textContent = "Result copied to clipboard";
 }
-$("refresh").addEventListener("click", () => run(async () => {
-  snapshot = {text:"",kind:"empty"}; render();
-  snapshot = await invoke("read_context"); render(); $("status").textContent = "Clipboard inspected locally";
+async function poll() {
+  if (polling || busy) return;
+  polling = true;
+  try {
+    const [next, enabled] = await Promise.all([invoke("read_context"),invoke("clipboard_enabled")]);
+    if (busy) return;
+    capture = enabled;
+    $("capture").textContent = capture ? "Pause capture" : "Resume capture";
+    const key = JSON.stringify(next);
+    if (key !== signature) {
+      signature = key;
+      snapshot = next; render();
+      $("status").textContent = next.status === "ready" ? "Current clipboard · local only · no history" : next.status;
+    }
+  } catch (e) { $("status").textContent = String(e); }
+  finally { polling = false; }
+}
+$("refresh").addEventListener("click", () => run(() => invoke("refresh_context")));
+$("capture").addEventListener("click", () => run(async () => {
+  await invoke("set_clipboard_enabled",{enabled:!capture});
+  snapshot = {text:"",kind:"empty"}; signature = ""; render();
 }));
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
-render(); clock(); setInterval(clock,1000);
+render(); clock(); setInterval(clock,1000); poll(); setInterval(poll,500);

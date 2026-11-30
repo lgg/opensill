@@ -1,20 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use opensill_core::{classify, panel_rect, safe_http_url, translation_url, transform, ContextKind, Rect};
-use serde::Serialize;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
-
-#[derive(Serialize)]
-struct Snapshot { text: String, kind: ContextKind }
+mod clipboard;
+mod displays;
+use opensill_core::{safe_http_url, translation_url, transform};
+use tauri::Manager;
 
 #[tauri::command]
-async fn read_context() -> Result<Snapshot, String> {
-    // On-demand read, not a history engine. No clipboard write during capture.
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        let text = clipboard.get_text().map_err(|e| e.to_string())?;
-        if text.len() > 256 * 1024 { return Err("Clipboard text too large".into()); }
-        Ok(Snapshot { kind: classify(&text), text })
-    }).await.map_err(|e| e.to_string())?
+fn read_context(state: tauri::State<'_, clipboard::ClipboardState>) -> clipboard::Snapshot {
+    state.snapshot()
+}
+#[tauri::command]
+fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>) { state.refresh(); }
+#[tauri::command]
+fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool { state.enabled() }
+#[tauri::command]
+fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>, enabled: bool) {
+    state.set_enabled(enabled);
 }
 
 #[tauri::command]
@@ -93,18 +93,12 @@ fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![read_context, open_link, translate, open_folder, transform_text, copy_text, make_qr, media_key, quit])
+        .manage(clipboard::ClipboardState::default())
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, media_key, quit])
         .setup(|app| {
-            for (i, monitor) in app.available_monitors()?.iter().enumerate() {
-                let area = monitor.work_area();
-                let Some(r) = panel_rect(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},monitor.scale_factor(),92) else { continue; };
-                let panel = WebviewWindowBuilder::new(app, format!("panel-{i}"), WebviewUrl::App("index.html".into()))
-                    .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
-                    .always_on_top(true).focused(false).visible(false).transparent(true).build()?;
-                panel.set_position(PhysicalPosition::new(r.x,r.y))?;
-                panel.set_size(PhysicalSize::new(r.width,r.height))?;
-                panel.show()?;
-            }
+            displays::reconcile(app.handle())?;
+            displays::start(app.handle().clone());
+            app.state::<clipboard::ClipboardState>().start();
             Ok(())
         }).run(tauri::generate_context!()).expect("OpenSill startup failed");
 }
