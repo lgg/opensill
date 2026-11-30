@@ -55,10 +55,26 @@ pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String
     tauri::async_runtime::spawn_blocking(move||{
         let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url);
         if !app.dialog().message(prompt).title("OpenSill — AI request").buttons(MessageDialogButtons::YesNo).blocking_show(){return Err("Cancelled".into());}
-        let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
-        let mut request=client.post(url).json(&body);
         let token=key(&config)?;
-        if config.provider==Provider::Anthropic{
+        call_provider(config.provider,url,body,token)
+
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->AiConfig{let s=state.get();provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai)}
+#[tauri::command]
+pub async fn save_ai_config(app:AppHandle,config:AiConfig)->Result<(),String>{
+    ai::endpoint(&config)?;
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.save_ai(config))).await.map_err(|e|e.to_string())?
+}
+
+fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>)->Result<String,String>{
+        let loopback=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
+        let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none());
+        let client=if loopback{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
+        let mut request=client.post(url).json(&body);
+        if provider==Provider::Anthropic{
             let token=token.ok_or("Store an Anthropic API key first")?;
             request=request.header("x-api-key",token).header("anthropic-version","2023-06-01");
         }else if let Some(token)=token{request=request.bearer_auth(token);}
@@ -68,13 +84,41 @@ pub async fn ai_run(app:AppHandle,config:AiConfig,instruction:String,text:String
         if bytes.len()>1024*1024{return Err("AI response exceeds limit".into());}
         let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid AI response")?;
         ai::response(config.provider,&value)
-    }).await.map_err(|e|e.to_string())?
 }
 
-#[tauri::command]
-pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>)->AiConfig{state.get().ai}
-#[tauri::command]
-pub async fn save_ai_config(app:AppHandle,config:AiConfig)->Result<(),String>{
-    ai::endpoint(&config)?;
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.ai=config)).await.map_err(|e|e.to_string())?
+#[cfg(test)]
+mod http_tests{
+    use super::*;
+    use std::{io::{BufRead,BufReader,Write},net::TcpListener};
+    fn mock(status:u16,body:&'static str,headers:&'static str)->(url::Url,std::thread::JoinHandle<String>){
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let address=listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let thread=std::thread::spawn(move||{
+            let deadline=std::time::Instant::now()+Duration::from_secs(8);
+            let mut socket=loop{match listener.accept(){Ok((s,_))=>break s,Err(e)if e.kind()==std::io::ErrorKind::WouldBlock&&std::time::Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(10)),Err(e)=>panic!("mock accept: {e}")}};
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader=BufReader::new(&mut socket);let mut head=String::new();
+            loop{let mut line=String::new();reader.read_line(&mut line).unwrap();if line=="\r\n"||line.is_empty(){break;}head.push_str(&line);}
+            let size=head.lines().find_map(|s|s.split_once(':').filter(|(k,_)|k.eq_ignore_ascii_case("content-length")).and_then(|(_,v)|v.trim().parse::<usize>().ok())).unwrap_or(0);
+            let mut payload=vec![0;size];reader.read_exact(&mut payload).unwrap();drop(reader);
+            write!(socket,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",body.len()).unwrap();
+            head+&String::from_utf8_lossy(&payload)
+        });
+        (url::Url::parse(&format!("http://{address}/v1/chat/completions")).unwrap(),thread)
+    }
+    #[test]fn openai_compatible_request(){
+        let (url,server)=mock(200,r#"{"choices":[{"message":{"content":"ok"}}]}"#,"");
+        let body=serde_json::json!({"model":"example","messages":[{"role":"user","content":"hello"}]});
+        assert_eq!(call_provider(Provider::Compatible,url,body,Some("dummy-key".into())).unwrap(),"ok");
+        let request=server.join().unwrap();assert!(request.starts_with("POST /v1/chat/completions"));assert!(request.to_ascii_lowercase().contains("authorization: bearer dummy-key"));assert!(request.contains("hello"));
+    }
+    #[test]fn anthropic_headers(){
+        let (url,server)=mock(200,r#"{"content":[{"type":"text","text":"ok"}]}"#,"");
+        assert_eq!(call_provider(Provider::Anthropic,url,serde_json::json!({}),Some("dummy-key".into())).unwrap(),"ok");
+        let request=server.join().unwrap().to_ascii_lowercase();assert!(request.contains("x-api-key: dummy-key"));assert!(request.contains("anthropic-version: 2023-06-01"));
+    }
+    #[test]fn redirect_is_not_followed(){
+        let (url,server)=mock(302,"{}","Location: https://example.invalid/never\r\n");
+        assert!(call_provider(Provider::Compatible,url,serde_json::json!({}),None).unwrap_err().contains("302"));server.join().unwrap();
+    }
 }

@@ -48,13 +48,14 @@ pub struct Settings {
     pub actions: Vec<crate::actions::Rule>,
     pub plugins: Vec<crate::actions::Manifest>,
     pub ai:crate::ai::AiConfig,
+    pub ai_profiles:BTreeMap<crate::ai::Provider,crate::ai::AiConfig>,
     pub shortcut:String,
     pub excluded_apps:Vec<String>,
     pub disabled_builtin_groups:Vec<crate::builtins::Group>,
     pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -65,12 +66,19 @@ impl Settings {
         match self.mode{Mode::Mirrored|Mode::FollowFocus=>self.default_profile.prefer_selection=prefer_selection,
             _=>{let default=self.default_profile.clone();self.profiles.entry(id.to_owned()).or_insert(default).prefer_selection=prefer_selection;}}
     }
+    pub fn ai_profile(&self,provider:crate::ai::Provider)->crate::ai::AiConfig{
+        if self.ai.provider==provider{return self.ai.clone();}
+        self.ai_profiles.get(&provider).cloned().unwrap_or_else(||crate::ai::AiConfig{provider,endpoint:crate::ai::default_endpoint(provider).into(),model:String::new()})
+    }
+    pub fn save_ai(&mut self,config:crate::ai::AiConfig){self.ai_profiles.insert(self.ai.provider,self.ai.clone());self.ai_profiles.insert(config.provider,config.clone());self.ai=config;}
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
         if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.is_empty()||s.len()>260||s.contains(['\\','/','\0'])){return Err("Use executable basenames for capture exclusions".into());}
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80{return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
         if self.ai.model.len()>256{return Err("AI model name too long".into());}
+        if self.ai_profiles.len()>12{return Err("Too many AI provider profiles".into());}
+        for (provider,config) in &self.ai_profiles{if *provider!=config.provider||config.model.len()>256{return Err("Invalid AI profile".into());}if !config.endpoint.is_empty(){crate::ai::endpoint(config)?;}}
         if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
@@ -134,4 +142,17 @@ mod profile_tests{
         assert!(s.profile("panel-a").prefer_selection);assert!(!s.profile("panel-b").prefer_selection);
     }
     #[test]fn rejects_duplicate_widget_groups(){let mut s=Settings::default();s.default_profile.widget_order[0]=Widget::Media;assert!(s.validate().is_err());}
+}
+
+#[cfg(test)]
+mod ai_profile_tests{
+    use super::*;
+    #[test]fn retains_each_provider(){
+        use crate::ai::{AiConfig,Provider};
+        let mut s=Settings::default();
+        let ollama=AiConfig{model:"local".into(),..Default::default()};s.save_ai(ollama.clone());
+        let openai=AiConfig{provider:Provider::OpenAi,endpoint:"https://api.openai.com/v1".into(),model:"example".into()};
+        s.save_ai(openai.clone());assert_eq!(s.ai_profile(Provider::Ollama),ollama);assert_eq!(s.ai_profile(Provider::OpenAi),openai);
+        assert!(s.validate().is_ok());
+    }
 }

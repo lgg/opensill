@@ -3,7 +3,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use url::Url;
 
-#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Default)]
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,PartialOrd,Ord,Default)]
 #[serde(rename_all="snake_case")]
 pub enum Provider { #[default] Ollama, LlamaCpp, LmStudio, LocalAi, OpenAi, Gemini, Anthropic, OpenRouter, DeepSeek, Groq, Mistral, Compatible }
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
@@ -23,6 +23,7 @@ pub fn default_endpoint(p:Provider)->&'static str{
     }
 }
 pub fn endpoint(config:&AiConfig)->Result<Url,String>{
+    if config.endpoint.len()>2048{return Err("Endpoint too long".into());}
     let mut url=Url::parse(config.endpoint.trim()).map_err(|e|e.to_string())?;
     let host=url.host_str().ok_or("Endpoint needs a hostname")?;
     let loopback=matches!(host,"localhost"|"127.0.0.1"|"[::1]"|"::1");
@@ -30,7 +31,8 @@ pub fn endpoint(config:&AiConfig)->Result<Url,String>{
         return Err("Use HTTPS or loopback HTTP; no credentials, query or fragment in endpoint".into());
     }
     let suffix=if config.provider==Provider::Anthropic{"messages"}else{"chat/completions"};
-    let path=format!("{}/{}",url.path().trim_end_matches('/'),suffix);url.set_path(&path);Ok(url)
+    let base=url.path().trim_end_matches('/');
+    if !base.ends_with(&format!("/{suffix}")){let path=format!("{base}/{suffix}");url.set_path(&path);}Ok(url)
 }
 pub fn request(config:&AiConfig,instruction:&str,text:&str)->Result<Value,String>{
     endpoint(config)?;
