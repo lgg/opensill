@@ -32,10 +32,10 @@ pub struct Profile {
     pub autohide:bool,
     pub reserve_space:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
-    pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool,
+    pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool, pub show_quick_apps:bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,accent:Default::default(),density:Default::default(),surface:Default::default(),widget_order:DEFAULT_WIDGETS.to_vec(),prefer_selection:true,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,accent:Default::default(),density:Default::default(),surface:Default::default(),widget_order:DEFAULT_WIDGETS.to_vec(),prefer_selection:true,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true,show_quick_apps:false } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -46,6 +46,7 @@ pub struct Settings {
     pub browser: String,
     pub terminal_directory: String,
     pub actions: Vec<crate::actions::Rule>,
+    pub quick_apps:Vec<QuickApp>,
     pub plugins: Vec<crate::actions::Manifest>,
     pub ai:crate::ai::AiConfig,
     pub ai_profiles:BTreeMap<crate::ai::Provider,crate::ai::AiConfig>,
@@ -55,7 +56,7 @@ pub struct Settings {
     pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -91,6 +92,8 @@ impl Settings {
         for lang in &self.extra_translation_languages{crate::translation_url("test",lang)?;}
         if self.disabled_builtin_groups.len()>5{return Err("Invalid built-in plugin groups".into());}
         if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
+        if self.quick_apps.len()>30{return Err("Too many quick launch apps".into());}
+        let mut quick_ids=std::collections::HashSet::new();for app in &self.quick_apps{app.validate()?;if !quick_ids.insert(&app.id){return Err("Duplicate quick launch ID".into());}}
         if self.actions.len()>100||self.plugins.len()>30{return Err("Too many extensions".into());}
         let mut ids=std::collections::HashSet::new();
         for a in &self.actions{a.validate()?;if !ids.insert(&a.id){return Err("Duplicate custom action ID".into());}}
@@ -191,5 +194,27 @@ mod autohide_tests{
             assert_eq!(autohide_geometry(full,strip,true,false,Some((100,100))),(strip,false));
             assert_eq!(autohide_geometry(full,strip,false,true,None),(full,true));
         }
+    }
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
+pub struct QuickApp{pub id:String,pub name:String,pub executable:String}
+impl QuickApp{
+    pub fn validate(&self)->Result<(),String>{
+        if !self.id.starts_with("app-")||self.id.len()>68||!self.id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return Err("Invalid quick app ID".into());}
+        if self.name.trim().is_empty()||self.name.len()>80||self.name.chars().any(char::is_control){return Err("Invalid quick app label".into());}
+        if self.executable.len()>1024||self.executable.contains('\0')||self.executable.starts_with("\\\\")||crate::classify(&self.executable)!=crate::ContextKind::Path||!self.executable.to_ascii_lowercase().ends_with(".exe"){
+            return Err("Choose a local absolute Windows executable".into());
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod launcher_tests{
+    use super::*;
+    #[test]fn validates_app(){
+        let mut a=QuickApp{id:"app-test".into(),name:"Editor".into(),executable:"C:\\Tools\\editor.exe".into()};
+        assert!(a.validate().is_ok());a.executable="cmd.exe".into();assert!(a.validate().is_err());
+        a.executable="\\\\server\\app.exe".into();assert!(a.validate().is_err());
     }
 }

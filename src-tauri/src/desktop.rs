@@ -27,3 +27,63 @@ pub fn launch(id:&str)->Result<(),String>{
 }
 #[cfg(not(windows))]
 pub fn launch(_: &str)->Result<(),String>{Err("Windows adapter only".into())}
+
+use opensill_core::settings::QuickApp;
+use tauri::{AppHandle,Manager};
+use tauri_plugin_dialog::DialogExt;
+#[derive(Clone,Serialize)]
+pub struct LaunchLabel{pub id:String,pub name:String}
+pub fn labels(settings:&opensill_core::settings::Settings)->Vec<LaunchLabel>{
+    settings.quick_apps.iter().map(|a|LaunchLabel{id:a.id.clone(),name:a.name.clone()}).collect()
+}
+fn local_exe(path:&std::path::Path)->bool{
+    path.is_absolute()&&!path.to_string_lossy().starts_with("\\\\")&&path.is_file()&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"))
+}
+#[tauri::command]
+pub fn quick_apps(app:AppHandle)->Vec<QuickApp>{app.state::<crate::settings::Preferences>().get().quick_apps}
+#[tauri::command]
+pub async fn choose_quick_app(app:AppHandle)->Result<Option<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let Some(p)=app.dialog().file().add_filter("Windows executable",&["exe"]).blocking_pick_file()else{return Ok(None);};
+        let path=p.into_path().map_err(|e|e.to_string())?;
+        if !local_exe(&path){return Err("Choose a local executable".into());}
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn add_quick_app(app:AppHandle,name:String,executable:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        use sha2::{Sha256,Digest};
+        if !local_exe(std::path::Path::new(&executable)){return Err("Executable not found or unsupported".into());}
+        let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
+        let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};item.validate()?;
+        app.state::<crate::settings::Preferences>().update(|s|{
+            if let Some(old)=s.quick_apps.iter_mut().find(|a|a.id==item.id){*old=item;}else{s.quick_apps.push(item);}
+        })
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn remove_quick_app(app:AppHandle,id:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.quick_apps.retain(|a|a.id!=id))).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn move_quick_app(app:AppHandle,id:String,direction:i8)->Result<(),String>{
+    if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|{
+        if let Some(i)=s.quick_apps.iter().position(|a|a.id==id){
+            let j=i as isize+isize::from(direction);
+            if j>=0&&(j as usize)<s.quick_apps.len(){s.quick_apps.swap(i,j as usize);}
+        }
+    })).await.map_err(|e|e.to_string())?
+}
+pub fn launch_configured(app:&AppHandle,id:&str)->Result<(),String>{
+    if !id.starts_with("app-"){return launch(id);}
+    let prefs=app.state::<crate::settings::Preferences>().shared().0;
+    let item=prefs.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+    item.validate()?;
+    let path=std::path::Path::new(&item.executable);
+    if !local_exe(path){return Err("Pinned executable moved or is unavailable".into());}
+    let mut command=std::process::Command::new(path);
+    if let Some(parent)=path.parent(){command.current_dir(parent);}
+    command.spawn().map(|_|()).map_err(|e|e.to_string())
+}

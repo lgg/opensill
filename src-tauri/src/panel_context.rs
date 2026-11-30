@@ -53,6 +53,7 @@ pub struct ContextData{
     pub actions:Vec<Available>,
     pub builtins:Vec<opensill_core::builtins::Item>,
     pub call_control:Option<String>,
+    pub quick_apps:Vec<crate::desktop::LaunchLabel>,
 }
 #[derive(Serialize)]
 pub struct PanelContext{
@@ -100,7 +101,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         let call_control=if target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
-        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control})
+        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})
     };
     PanelContext{context_stamp,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),

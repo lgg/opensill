@@ -5,7 +5,7 @@ let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom"
 let configKey="",statusKey="",mediaKey="";
 let targetToken=null;
 let activeApp="";
-let customActions=[],builtinActions=[];let callControl=null;
+let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
 let mediaTitle="";let mediaPlaying=null;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
@@ -32,7 +32,7 @@ function render() {
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   const widgets={
-    desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));},
+    desktop:()=>{if(profile.show_desktop!==false){button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id}));}},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},
@@ -109,7 +109,7 @@ async function poll(){
     let redraw=applyProfile(data.profile);
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
-      targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;
+      targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
       redraw=true;
     }
     preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
