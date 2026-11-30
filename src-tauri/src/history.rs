@@ -42,6 +42,18 @@ fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
 }
 impl History{
     pub fn init(&self,dir:PathBuf)->Result<(),String>{std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;*self.inner.lock().map_err(|_|"History unavailable")?=Some(dir.join("clipboard.sqlite3"));Ok(())}
+    pub fn start_maintenance(&self){
+        let h=self.clone();
+        std::thread::spawn(move||loop{
+            if let Err(e)=h.purge_existing(){eprintln!("Clipboard history maintenance: {e}");}
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        });
+    }
+    fn purge_existing(&self)->Result<(),String>{
+        let guard=self.inner.lock().map_err(|_|"History unavailable")?;
+        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path)?;}}
+        Ok(())
+    }
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
     pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}Ok(())}
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?)?;op(&mut db)}

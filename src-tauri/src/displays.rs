@@ -2,17 +2,27 @@
 use opensill_core::{Rect,settings::{edge_rect,Mode}};
 use crate::settings::Preferences;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
-use std::sync::Mutex;
+use std::{sync::Mutex,time::Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>}
+pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
-    pub fn focused(&self,id:&str)->bool{self.list().iter().any(|d|d.id==id&&d.focused)}
+    pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
+    fn invalidate_identities(&self){self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();}
+    fn identity(&self,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
+        let key=(name.to_owned(),x,y,w,h);
+        let mut ids=self.identities.lock().unwrap_or_else(|e|e.into_inner());
+        if let Some((at,id))=ids.get(&key){if at.elapsed()<Duration::from_secs(8){return id.clone();}}
+        ids.retain(|_,(at,_)|at.elapsed()<Duration::from_secs(30));
+        if ids.len()>128{ids.clear();}
+        let id=hardware_identity(x,y).unwrap_or_else(||name.to_owned());
+        ids.insert(key,(Instant::now(),id.clone()));id
+    }
     fn focus(&self)->Option<(i32,i32)>{
         let mut last=self.last_focus.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(p)=foreground_center(){*last=Some(p);}
@@ -33,9 +43,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     let mut monitors = monitors;
     monitors.sort_by_key(|m| (m.position().x, m.position().y));
     for monitor in monitors {
-        // Name is a provisional display identity, not a persistent hardware identifier.
+        // Hardware device interface when available; fallback name disambiguated by position.
         let fallback=monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
-        let identity=hardware_identity(monitor.position().x,monitor.position().y).unwrap_or_else(||fallback.to_string());
+        let identity=state.identity(fallback,monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height);
         use sha2::{Digest,Sha256};
         let encoded=format!("{:x}",Sha256::digest(identity.as_bytes()));
         let count = seen.entry(encoded.clone()).or_default();
@@ -100,10 +110,16 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
 pub fn start(app: AppHandle) {
     // Fallback periodic reconciliation; at most one pending UI callback.
     let pending = Arc::new(AtomicBool::new(false));
+    let events=crate::display_listener::start();
     std::thread::spawn(move || loop {
         let prefs=app.state::<Preferences>().get();
         let fast=matches!(prefs.mode,Mode::FollowFocus|Mode::Hybrid)||prefs.default_profile.autohide||prefs.profiles.values().any(|p|p.autohide);
-        std::thread::sleep(Duration::from_millis(if fast{250}else{1500}));
+        let wait=Duration::from_millis(if fast{250}else{1500});
+        match events.recv_timeout(wait){
+            Ok(())=>app.state::<DisplayState>().invalidate_identities(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{},
+        }
         if pending.swap(true, Ordering::AcqRel) { continue; }
         let handle = app.clone();
         let guard = pending.clone();

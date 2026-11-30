@@ -5,6 +5,7 @@ mod clipboard_formats;
 mod clipboard_write;
 mod clipboard_listener;
 mod displays;
+mod display_listener;
 mod appbar;
 mod tray;
 mod selection;
@@ -514,6 +515,7 @@ fn main() {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 if let Err(e) = history.init(dir) { eprintln!("History initialization failed: {e}"); }
             }
+            history.start_maintenance();
             app.state::<clipboard::ClipboardState>().start(history.inner().clone(),app.handle().clone());
             app.state::<selection::SelectionState>().start(app.handle().clone());
             app.state::<desktop::Desktop>().start();

@@ -27,6 +27,7 @@ pub struct ClipboardState {
     snapshot: Arc<Mutex<Snapshot>>,
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
+    reading_since:Arc<Mutex<Option<std::time::Instant>>>,
 }
 impl Default for ClipboardState {
     fn default() -> Self {
@@ -34,6 +35,7 @@ impl Default for ClipboardState {
             snapshot: Arc::new(Mutex::new(Snapshot::empty("waiting"))),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
+            reading_since:Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -45,6 +47,7 @@ impl ClipboardState {
     pub(crate) fn current(&self)->Snapshot {
         let s=self.snapshot();
         if !self.enabled(){return Snapshot::empty("paused");}
+        if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty("Clipboard owner is delayed; waiting for Windows");}
         if self.refresh.load(Ordering::Acquire)||s.sequence!=sequence(){return Snapshot::empty("reading");}
         s
     }
@@ -86,6 +89,7 @@ impl ClipboardState {
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
                         state.publish(Snapshot::empty("reading"));
+                        *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now());
                         last = seq;
                         retry = 0;
                     }
@@ -101,13 +105,14 @@ impl ClipboardState {
                                     }
                                     record_change = false;
                                     retry=0;
+                                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     value.sequence=seq;
                                     state.publish(value);
                                 } else { state.refresh(); }
                             }
                             Err(()) => {
                                 retry += 1;
-                                if retry >= 3 { let mut value=Snapshot::empty("busy");value.sequence=seq;state.publish(value); }
+                                if retry >= 3 { *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;let mut value=Snapshot::empty("busy");value.sequence=seq;state.publish(value); }
                             }
                         }
                     }
