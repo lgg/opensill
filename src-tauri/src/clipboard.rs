@@ -92,15 +92,20 @@ impl ClipboardState {
             let mut record_change = false;
             let mut generation=history.generation();
             let mut capture_generation=state.generation.load(Ordering::Acquire);
+            let mut retry_at:Option<std::time::Instant>=None;
+            let mut recovery_attempts=0u32;
             loop {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; }
                     was_enabled = true;
                     let seq = sequence();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
-                    if force || seq != last {
+                    let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
+                    if force || seq != last || recovery {
                         if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); generation=history.generation(); }
                         else if force { record_change = false; }
+                        if force||seq!=last{recovery_attempts=0;}
+                        retry_at=None;
                         capture_generation=state.generation.load(Ordering::Acquire);
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
@@ -123,7 +128,7 @@ impl ClipboardState {
                                         if record_tx.try_send((bundle,generation)).is_err(){state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");}
                                     }
                                     record_change = false;
-                                    retry=0;
+                                    retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     value.sequence=seq;
                                     state.publish(value);
@@ -138,11 +143,21 @@ impl ClipboardState {
                                     // Do not repeatedly start a new process for an unresponsive owner of this sequence.
                                     retry=3;
                                 }
-                                if retry >= 3 { *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;let mut value=Snapshot::empty(error.status());value.sequence=seq;state.publish(value); }
+                                if retry>=3{
+                                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
+                                    let mut value=Snapshot::empty(error.status());value.sequence=seq;state.publish(value);
+                                    // A transient lock held by another clipboard manager must not
+                                    // permanently hide otherwise unchanged clipboard content.
+                                    // Slow owners and broken helpers are retried at bounded backoff.
+                                    if recovery_attempts<4{
+                                        retry_at=Some(std::time::Instant::now()+Duration::from_secs(2u64<<recovery_attempts));
+                                        recovery_attempts+=1;
+                                    }
+                                }
                             }
                         }
                     }
-                } else { was_enabled = false; }
+                } else { was_enabled=false;retry_at=None;recovery_attempts=0; }
                 // Notifications wake capture immediately; timeout handles retry and lost events.
                 let wait=Duration::from_millis(if retry>0&&retry<3{100}else{350});
                 if matches!(events.recv_timeout(wait),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)){std::thread::sleep(wait);}

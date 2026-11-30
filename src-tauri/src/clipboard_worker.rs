@@ -13,8 +13,8 @@ pub enum ReadError{Busy,Timeout,Unavailable}
 impl ReadError{
     pub fn status(self)->&'static str{match self{
         Self::Busy=>"busy",
-        Self::Timeout=>"Clipboard owner timed out; reader restarted. Refresh to retry.",
-        Self::Unavailable=>"Clipboard reader unavailable; refresh to retry.",
+        Self::Timeout=>"Clipboard owner timed out; recovering with backoff. Refresh to retry.",
+        Self::Unavailable=>"Clipboard reader unavailable; recovering with backoff.",
     }}
 }
 fn valid_request(r:&Request)->bool{

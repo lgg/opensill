@@ -9,7 +9,7 @@ const MAX_ITEMS:i64=100;
 const TTL:i64=7*24*60*60;
 const MAX_DB_BYTES:i64=64*1024*1024;
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>}
+pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -51,11 +51,13 @@ impl History{
     }
     fn purge_existing(&self)->Result<(),String>{
         let guard=self.inner.lock().map_err(|_|"History unavailable")?;
-        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path)?;}}
+        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path)?;self.changed();}}
         Ok(())
     }
+    pub fn revision(&self)->u64{self.revision.load(Ordering::Acquire)}
+    fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
-    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}Ok(())}
+    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}Ok(())}
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?)?;op(&mut db)}
     pub fn cancel_pending(&self){self.generation.fetch_add(1,Ordering::AcqRel);}
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
@@ -70,7 +72,7 @@ impl History{
             // Keep the newest contiguous set whose combined payload fits the budget.
             tx.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[MAX_DB_BYTES]).map_err(|e|e.to_string())?;
             if !self.enabled()||self.generation()!=generation{return Ok(());}
-            tx.commit().map_err(|e|e.to_string())
+            tx.commit().map_err(|e|e.to_string())?;self.changed();Ok(())
         })
     }
     pub fn entries(&self)->Result<Vec<Entry>,String>{self.with_db(|db|{
@@ -79,8 +81,8 @@ impl History{
         rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
     })}
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
-    pub fn remove(&self,id:i64)->Result<(),String>{self.with_db(|db|db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map(|_|()).map_err(|e|e.to_string()))}
-    pub fn clear(&self)->Result<(),String>{self.with_db(|db|{self.generation.fetch_add(1,Ordering::AcqRel);db.execute("DELETE FROM history_v2",[]).map(|_|()).map_err(|e|e.to_string())})}
+    pub fn remove(&self,id:i64)->Result<(),String>{self.with_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
+    pub fn clear(&self)->Result<(),String>{self.with_db(|db|{self.generation.fetch_add(1,Ordering::AcqRel);db.execute("DELETE FROM history_v2",[]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
 }
 #[cfg(test)]
 mod tests{

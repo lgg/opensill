@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,inspected=null;
+let entries=[],busy=false,inspected=null,revision=null;
 function closeDetail(){inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){const d=await invoke("history_detail",{id});inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
@@ -18,8 +18,19 @@ function render(){
     $("entries").append(li);
   }
 }
-async function load(){const [enabled,rows]=await Promise.all([invoke("history_enabled"),invoke("history_entries")]);$("enabled").checked=enabled;entries=rows;render();$("status").textContent=entries.length+" items · "+(enabled?"Recording future copies":"Recording disabled");}
-$("enabled").addEventListener("change",()=>run(async()=>{await invoke("set_history_enabled",{enabled:$("enabled").checked});await load();}));
+async function load(){
+  const rev=await invoke("history_revision");
+  const [enabled,rows]=await Promise.all([invoke("history_enabled"),invoke("history_entries")]);
+  $("enabled").checked=enabled;entries=rows;revision=rev;
+  if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
+  render();$("status").textContent=entries.length+" items · "+(enabled?"Recording future copies":"Recording disabled");
+}
+async function refreshIfChanged(){
+  if(document.hidden||busy)return;
+  await run(async()=>{if(await invoke("history_revision")!==revision)await load();});
+}
+setInterval(refreshIfChanged,1000);
+$("enabled").addEventListener("change",()=>run(async()=>{try{await invoke("set_history_enabled",{enabled:$("enabled").checked});}finally{await load();}}));
 $("refresh").addEventListener("click",()=>run(load));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");closeDetail();await load();}));
 $("search").addEventListener("input",render);
