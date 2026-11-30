@@ -129,3 +129,5 @@ pub mod settings;
 pub mod images;
 
 pub mod ai;
+
+pub mod actions;

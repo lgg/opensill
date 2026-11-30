@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "web-tools",
+  "name": "Web tools",
+  "version": "1.0.0",
+  "actions": [
+    {
+      "id": "search",
+      "name": "Search selection",
+      "trigger": {
+        "type": "text_regex",
+        "pattern": ".+"
+      },
+      "action": {
+        "type": "url",
+        "template": "https://www.google.com/search?q={selection}"
+      }
+    }
+  ]
+}

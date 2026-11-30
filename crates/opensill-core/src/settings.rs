@@ -28,9 +28,11 @@ pub struct Settings {
     pub translation_language: String,
     pub browser: String,
     pub terminal_directory: String,
+    pub actions: Vec<crate::actions::Rule>,
+    pub plugins: Vec<crate::actions::Manifest>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new() } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new() } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -44,6 +46,10 @@ impl Settings {
         }
         crate::translation_url("test",&self.translation_language)?;
         if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
+        if self.actions.len()>100||self.plugins.len()>30{return Err("Too many extensions".into());}
+        let mut ids=std::collections::HashSet::new();
+        for a in &self.actions{a.validate()?;if !ids.insert(&a.id){return Err("Duplicate custom action ID".into());}}
+        ids.clear();for p in &self.plugins{p.validate()?;if !ids.insert(&p.id){return Err("Duplicate plugin ID".into());}}
         Ok(())
     }
 }

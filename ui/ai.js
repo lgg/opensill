@@ -11,4 +11,4 @@ $("store").addEventListener("click",()=>run(async()=>{const key=$("key").value;$
 $("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;await invoke("ai_delete_key",{config:config()});$("status").textContent="Key deleted";}));
 $("run").addEventListener("click",()=>run(async()=>{$("status").textContent="Waiting for confirmation / response…";$("result").value=await invoke("ai_run",{config:config(),instruction:$("instruction").value,text:$("text").value});$("status").textContent="Response received";}));
 $("copy").addEventListener("click",()=>run(async()=>{await invoke("copy_text",{text:$("result").value});$("status").textContent="Copied";}));
-run(async()=>{$("text").value=(await invoke("ai_seed")).text;$("endpoint").value=await invoke("ai_default_endpoint",{provider:"ollama"});$("instruction").value=$("preset").value;});
+run(async()=>{const seed=await invoke("ai_seed");$("text").value=seed.text;$("endpoint").value=await invoke("ai_default_endpoint",{provider:"ollama"});$("instruction").value=seed.instruction||$("preset").value;});

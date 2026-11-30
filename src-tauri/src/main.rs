@@ -8,6 +8,8 @@ mod timer;
 mod settings;
 mod files;
 mod ai;
+mod actions;
+mod foreground;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -262,6 +264,19 @@ fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Pref
     let s=state.get();(s.profile(window.label()).clone(),s.translation_language)
 }
 #[tauri::command]
+fn active_application()->String{foreground::executable()}
+#[tauri::command]
+async fn show_actions(app:tauri::AppHandle)->Result<(),String>{
+    if let Some(w)=app.get_webview_window("utility-actions"){return w.set_focus().map_err(|e|e.to_string());}
+    tauri::WebviewWindowBuilder::new(&app,"utility-actions",tauri::WebviewUrl::App("actions.html".into())).title("OpenSill — Custom actions").inner_size(620.,700.).build().map(|_|()).map_err(|e|e.to_string())
+}
+#[tauri::command]
+async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let prefs=app.state::<settings::Preferences>();let mut s=prefs.get();s.actions=actions;s.plugins=plugins;prefs.save(s)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
@@ -276,7 +291,7 @@ fn main() {
         .manage(ai::AiState::default())
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, quit])
         .setup(|app| {
             if let Ok(dir)=app.path().app_local_data_dir(){if let Err(e)=app.state::<settings::Preferences>().init(dir){eprintln!("Settings load: {e}");}}
             displays::reconcile(app.handle())?;

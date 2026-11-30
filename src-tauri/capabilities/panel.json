@@ -7,7 +7,8 @@
     "utility-history",
     "utility-settings",
     "utility-files",
-    "utility-ai"
+    "utility-ai",
+    "utility-actions"
   ],
   "permissions": [
     "core:default"

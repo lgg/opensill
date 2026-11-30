@@ -4,6 +4,8 @@ const $ = id => document.getElementById(id);
 let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom",theme:"dark"};
 let targetLanguage="ru";
 let configKey="";
+let activeApp="";
+let customActions=[];
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let polling = false;
@@ -28,6 +30,8 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;
   $("actions").replaceChildren();
+  button("Custom actions",()=>invoke("show_actions"));
+  for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
   button("Images / PDF",()=>invoke("show_files"));
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
@@ -75,16 +79,17 @@ async function poll() {
   if (polling || busy || Date.now() < pointerUntil) return;
   polling = true;
   try {
-    const [next, enabled, selectionEnabled] = await Promise.all([invoke("read_context",{preferSelection}),invoke("clipboard_enabled"),invoke("selection_enabled")]);
+    const [next, enabled, selectionEnabled, executable] = await Promise.all([invoke("read_context",{preferSelection}),invoke("clipboard_enabled"),invoke("selection_enabled"),invoke("active_application")]);
+    const actions=await invoke("available_actions",{text:next.text,executable});
     if (busy || Date.now() < pointerUntil) return;
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
     $("selection").textContent = selection ? "Pause selection" : "Resume selection";
-    const key = JSON.stringify(next);
+    const key = JSON.stringify([next,executable,actions]);
     if (key !== signature) {
       signature = key;
-      snapshot = next; render();
+      snapshot = next; activeApp=executable;customActions=actions; render();
       $("status").textContent = next.status === "ready" ? (next.source === "selection" ? "Selected text · local only" : "Current clipboard · local only · no history") : next.status;
     }
   } catch (e) { $("status").textContent = String(e); }
