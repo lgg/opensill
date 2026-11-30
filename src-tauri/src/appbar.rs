@@ -29,11 +29,27 @@ mod native{
         if matches!(msg,WM_WINDOWPOSCHANGED|WM_ACTIVATE){
             let registered=BARS.with(|bars|bars.try_borrow().ok().and_then(|b|b.get(&(hwnd as isize)).map(|e|e.registered)).unwrap_or(false));
             if registered{
-                let message=if msg==WM_WINDOWPOSCHANGED{ABM_WINDOWPOSCHANGED}else{ABM_ACTIVATE};
-                unsafe{SHAppBarMessage(message,&mut data(hwnd));}
+                let mut notification=data(hwnd);
+                let message=if msg==WM_WINDOWPOSCHANGED{ABM_WINDOWPOSCHANGED}else{
+                    // WM_ACTIVATE's low word is WA_INACTIVE (0), WA_ACTIVE (1)
+                    // or WA_CLICKACTIVE (2). ABM_ACTIVATE requires a BOOL in lParam.
+                    notification.lParam=activation_lparam(w);ABM_ACTIVATE
+                };
+                unsafe{SHAppBarMessage(message,&mut notification);}
             }
         }
         result
+    }
+    fn activation_lparam(w:WPARAM)->LPARAM{if w&0xffff!=0{1}else{0}}
+    #[cfg(test)]
+    mod activation_tests{
+        use super::*;
+        #[test]fn activation_uses_low_word_not_minimized_flag(){
+            assert_eq!(activation_lparam(0),0);
+            assert_eq!(activation_lparam(0x10000),0);
+            assert_eq!(activation_lparam(1),1);
+            assert_eq!(activation_lparam(0x10002),1);
+        }
     }
     pub fn remove(handle:isize){
         let hwnd=handle as HWND;

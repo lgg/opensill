@@ -110,7 +110,7 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor")return {actions:[rule],plugins:[],token:"initial"};if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return manifest;}}},confirm:()=>true};
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor")return {actions:[rule],plugins:[],token:"initial"};if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -124,7 +124,13 @@ async function actionSmoke(page){
  ensure(calls.filter(c=>c.cmd==="save_extensions").at(-1).args.plugins[0].enabled===true,"plugin activation not saved");
  ensure(calls.filter(c=>c.cmd==="save_extensions").at(-1).args.expectedToken==="updated","extensions token not renewed");
  ensure(!calls.some(c=>c.cmd==="run_action"),"plugin executed during installation");
- return 7;
+ await nodes.get("import").click();await settle();
+ ensure(!nodes.get("accept-import").hidden,"pending preview unavailable");
+ await nodes.get("plugins").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ ensure(nodes.get("accept-import").hidden&&nodes.get("cancel-import").hidden,"inspection left a different pending import actionable");
+ await nodes.get("accept-import").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===2,"inspection unexpectedly saved an import");
+ return 10;
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];

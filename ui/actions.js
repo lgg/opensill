@@ -10,7 +10,7 @@ function row(label,enabled,toggle,remove,extra){
 }
 function render(){
  $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
- $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
+ $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
 function reset(){editing=null;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").hidden=true;}
 function edit(r){
@@ -33,10 +33,10 @@ $("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  reset();render();$("status").textContent="Validated; save to activate";
  });});
 $("import").addEventListener("click",()=>run(async()=>{
- const p=await invoke("import_manifest");if(!p)return;
+ clearImport();const p=await invoke("import_manifest");if(!p){$("status").textContent="Cancelled";return;}
  pendingImport=p;$("preview").textContent=JSON.stringify(p,null,2);$("accept-import").hidden=false;$("cancel-import").hidden=false;$("status").textContent="Review manifest below before importing";
 }));
-function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;}
+function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;$("preview").textContent="";}
 $("cancel-import").addEventListener("click",()=>{if(!busy)clearImport();});
 $("accept-import").addEventListener("click",()=>run(async()=>{
  if(!pendingImport)return;
