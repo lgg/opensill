@@ -14,54 +14,64 @@ pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
 fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
-pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
+pub async fn choose_images(app:AppHandle)->Result<Option<Vec<FileInfo>>,String>{
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(Vec::new());};
+        let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(None);};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
-        if paths.len()>20||paths.iter().any(|p|!local(p)||!p.is_file()){return Err("Choose up to 20 local image files".into());}
-        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths.clone());Ok(info(&paths))
+        if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
+        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths.clone());Ok(Some(info(&paths)))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()).paths)}
+#[derive(Serialize)]
+pub struct FileFailure{file:String,error:String}
+#[derive(Default,Serialize)]
+pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool}
 #[tauri::command]
-pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<Vec<String>,String>{
+pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<ImageOutput,String>{
+    images::validate_resize(width,height)?;
+    if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
-        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(Vec::new());};
+        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
-        let mut output=Vec::new();
+        let mut output=ImageOutput::default();
         if format=="pdf"{
             let mut imgs=Vec::new();let mut pixels=0u64;
             for p in paths {if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
             let bytes=images::pdf(&imgs,quality)?;
-            output.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
+            output.saved.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
         }else{
             for p in paths {
-                if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
-                let img=images::resize(images::load(p)?,width,height)?;
-                let bytes=images::encode(&img,&format,quality)?;
-                let stem=p.file_stem().unwrap_or_default().to_string_lossy();
-                output.push(write_new(&folder,&format!("{stem}-opensill"),&format,&bytes)?);
+                let result=(||->Result<String,String>{
+                    if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
+                    let img=images::resize(images::load(p)?,width,height)?;
+                    let bytes=images::encode(&img,&format,quality)?;
+                    let stem=p.file_stem().unwrap_or_default().to_string_lossy();
+                    write_new(&folder,&format!("{stem}-opensill"),&format,&bytes)
+                })();
+                match result{Ok(path)=>output.saved.push(path),Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error})}
             }
         }
         Ok(output)
     }).await.map_err(|e|e.to_string())?
 }
 fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>{
+    let stem:String=stem.chars().take(100).collect();
+    let mut tmp=tempfile::NamedTempFile::new_in(folder).map_err(|e|e.to_string())?;
+    tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
     for i in 0..1000{
         let filename=if i==0{format!("{stem}.{ext}")}else{format!("{stem}-{i}.{ext}")};
         let path=folder.join(filename);
-        let mut tmp=tempfile::NamedTempFile::new_in(folder).map_err(|e|e.to_string())?;
-        tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
-        match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e.error.to_string())}
+        match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{tmp=e.file;},Err(e)=>return Err(e.error.to_string())}
     }
     Err("No free output filename".into())
 }

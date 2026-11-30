@@ -171,7 +171,7 @@ pub fn decode_image(part:&Part)->Result<image::DynamicImage,String>{
         DynamicImage::from_decoder(decoder).map_err(|e|e.to_string())
     }
     match part.format{
-        Format::Png=>checked(PngDecoder::new(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?,limits),
+        Format::Png=>checked(PngDecoder::with_limits(Cursor::new(&part.bytes),limits.clone()).map_err(|e|e.to_string())?,limits),
         Format::Dib|Format::DibV5=>checked(BmpDecoder::new_without_file_header(Cursor::new(&part.bytes)).map_err(|e|e.to_string())?,limits),
         _=>Err("Unsupported image format".into()),
     }

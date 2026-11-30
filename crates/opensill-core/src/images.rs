@@ -1,26 +1,44 @@
 //! Local image processing, independent of the desktop shell.
-use image::{DynamicImage, ImageFormat, GenericImageView, ImageReader, Limits};
+use image::{DynamicImage, ImageFormat, GenericImageView, ImageReader, ImageDecoder, Limits};
 use std::{io::{Cursor,Write},path::Path};
 const MAX_PIXELS:u64=40_000_000;
 pub fn load(path:&Path)->Result<DynamicImage,String>{
-    if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
-    let mut reader=ImageReader::open(path).map_err(|e|e.to_string())?.with_guessed_format().map_err(|e|e.to_string())?;
+    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if file.metadata().map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
+    let mut reader=ImageReader::new(std::io::BufReader::new(file)).with_guessed_format().map_err(|e|e.to_string())?;
     let mut limits=Limits::default();limits.max_image_width=Some(16000);limits.max_image_height=Some(16000);limits.max_alloc=Some(256*1024*1024);
     reader.limits(limits);
-    let img=reader.decode().map_err(|e|e.to_string())?;
-    if u64::from(img.width())*u64::from(img.height())>MAX_PIXELS{return Err("Image exceeds pixel limit".into());}
+    let mut decoder=reader.into_decoder().map_err(|e|e.to_string())?;
+    let (w,h)=decoder.dimensions();
+    if w==0||h==0||u64::from(w)*u64::from(h)>MAX_PIXELS||decoder.total_bytes()>256*1024*1024{return Err("Image exceeds decoded size limit".into());}
+    let orientation=decoder.orientation().ok();
+    let mut img=DynamicImage::from_decoder(decoder).map_err(|e|e.to_string())?;
+    if let Some(orientation)=orientation{img.apply_orientation(orientation);}
     Ok(img)
 }
-pub fn resize(img:DynamicImage,max_width:u32,max_height:u32)->Result<DynamicImage,String>{
+pub fn validate_resize(max_width:u32,max_height:u32)->Result<(),String>{
     if !(1..=16000).contains(&max_width)||!(1..=16000).contains(&max_height)||u64::from(max_width)*u64::from(max_height)>MAX_PIXELS{return Err("Invalid output size".into());}
+    Ok(())
+}
+pub fn resize(img:DynamicImage,max_width:u32,max_height:u32)->Result<DynamicImage,String>{
+    validate_resize(max_width,max_height)?;
     if img.width()<=max_width&&img.height()<=max_height{return Ok(img);}
     Ok(img.resize(max_width,max_height,image::imageops::FilterType::Lanczos3))
+}
+/// Flatten alpha explicitly for formats with no transparency.
+fn opaque_rgb(img:&DynamicImage)->image::RgbImage{
+    if !img.color().has_alpha(){return img.to_rgb8();}
+    let rgba=img.to_rgba8();
+    image::RgbImage::from_fn(rgba.width(),rgba.height(),|x,y|{
+        let p=rgba.get_pixel(x,y).0;let a=u32::from(p[3]);
+        image::Rgb([0,1,2].map(|i|((u32::from(p[i])*a+255*(255-a)+127)/255) as u8))
+    })
 }
 pub fn encode(img:&DynamicImage,format:&str,quality:u8)->Result<Vec<u8>,String>{
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let mut bytes=Cursor::new(Vec::new());
     match format{
-        "jpg"=>image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes,quality).encode_image(&img.to_rgb8()).map_err(|e|e.to_string())?,
+        "jpg"=>image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes,quality).encode_image(&opaque_rgb(img)).map_err(|e|e.to_string())?,
         "png"=>img.write_to(&mut bytes,ImageFormat::Png).map_err(|e|e.to_string())?,
         "webp"=>img.write_to(&mut bytes,ImageFormat::WebP).map_err(|e|e.to_string())?,
         "bmp"=>img.write_to(&mut bytes,ImageFormat::Bmp).map_err(|e|e.to_string())?,
@@ -32,6 +50,7 @@ pub fn encode(img:&DynamicImage,format:&str,quality:u8)->Result<Vec<u8>,String>{
 /// Uses bounded page sizes and writes no source filenames or metadata.
 pub fn pdf(images:&[DynamicImage],quality:u8)->Result<Vec<u8>,String>{
     if images.is_empty()||images.len()>20{return Err("Choose 1–20 images".into());}
+    if !(1..=100).contains(&quality)||images.iter().any(|img|img.width()==0||img.height()==0)||images.iter().try_fold(0u64,|sum,img|sum.checked_add(u64::from(img.width())*u64::from(img.height()))).is_none_or(|sum|sum>MAX_PIXELS){return Err("Invalid PDF image dimensions or quality".into());}
     let mut out=b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets=vec![0usize];
     fn object(out:&mut Vec<u8>,offsets:&mut Vec<usize>,id:usize,body:&[u8])->Result<(),String>{
@@ -70,4 +89,19 @@ mod tests{
     #[test]fn resize_preserves_aspect(){let i=DynamicImage::new_rgb8(100,50);let r=resize(i,20,20).unwrap();assert_eq!(r.dimensions(),(20,10));}
     #[test]fn codec_roundtrip(){let i=DynamicImage::new_rgb8(16,8);for f in ["jpg","png","webp","bmp"]{let b=encode(&i,f,80).unwrap();assert_eq!(image::load_from_memory(&b).unwrap().dimensions(),(16,8));}assert!(encode(&i,"exe",80).is_err());}
     #[test]fn pdf_cross_reference(){let b=pdf(&[DynamicImage::new_rgb8(20,10)],80).unwrap();assert!(b.starts_with(b"%PDF-1.4"));let s=String::from_utf8_lossy(&b);assert!(s.contains("/Count 1"));assert!(s.ends_with("%%EOF\n"));}
+}
+
+#[cfg(test)]
+mod audit_tests{
+    use super::*;
+    #[test]fn transparent_pixels_flatten_to_white(){
+        let img=DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1,1,image::Rgba([1,2,3,0])));
+        assert_eq!(opaque_rgb(&img).get_pixel(0,0).0,[255,255,255]);
+        let img=DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1,1,image::Rgba([255,0,0,128])));
+        assert_eq!(opaque_rgb(&img).get_pixel(0,0).0,[255,127,127]);
+    }
+    #[test]fn invalid_bounds_are_rejected(){
+        assert!(validate_resize(0,100).is_err());assert!(validate_resize(16000,16000).is_err());
+        assert!(pdf(&[DynamicImage::new_rgb8(0,1)],80).is_err());
+    }
 }
