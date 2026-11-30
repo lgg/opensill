@@ -6,8 +6,19 @@ use bincode::Options;
 use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use opensill_core::settings::HistoryPolicy;
+#[derive(Default)]
+struct Store{path:Option<PathBuf>,connection:Option<Connection>}
+impl Store{
+    fn open(&mut self,policy:HistoryPolicy)->Result<&mut Connection,String>{
+        if self.connection.is_none(){
+            let path=self.path.as_ref().ok_or("History unavailable")?;
+            self.connection=Some(connect(path,policy)?);
+        }
+        self.connection.as_mut().ok_or("History unavailable".into())
+    }
+}
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
+pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -29,11 +40,19 @@ fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
     prune(&db,policy)?;
     Ok(db)
 }
-fn prune(db:&Connection,policy:HistoryPolicy)->Result<(),String>{
-    db.execute("DELETE FROM history_v2 WHERE copied_at<?1",[now()-policy.ttl_seconds()]).map_err(|e|e.to_string())?;
-    db.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[i64::from(policy.max_items)]).map_err(|e|e.to_string())?;
-    db.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[policy.bytes()]).map_err(|e|e.to_string())?;
-    Ok(())
+// Read-only operations only check the indexed expiration predicate. The count
+// and byte budgets are enforced at insertion, policy changes and maintenance.
+fn expire(db:&Connection,policy:HistoryPolicy)->Result<usize,String>{
+    let cutoff=now()-policy.ttl_seconds();
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM history_v2 WHERE copied_at<?1)",[cutoff],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !exists{return Ok(0);}
+    db.execute("DELETE FROM history_v2 WHERE copied_at<?1",[cutoff]).map_err(|e|e.to_string())
+}
+fn prune(db:&Connection,policy:HistoryPolicy)->Result<usize,String>{
+    let expired=expire(db,policy)?;
+    let count=db.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[i64::from(policy.max_items)]).map_err(|e|e.to_string())?;
+    let bytes=db.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[policy.bytes()]).map_err(|e|e.to_string())?;
+    Ok(expired+count+bytes)
 }
 fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     bundle.validate()?;
@@ -45,7 +64,11 @@ fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     Ok(())
 }
 impl History{
-    pub fn init(&self,dir:PathBuf)->Result<(),String>{std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;*self.inner.lock().map_err(|_|"History unavailable")?=Some(dir.join("clipboard.sqlite3"));Ok(())}
+    pub fn init(&self,dir:PathBuf)->Result<(),String>{
+        std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+        *self.inner.lock().map_err(|_|"History unavailable")?=Store{path:Some(dir.join("clipboard.sqlite3")),connection:None};
+        Ok(())
+    }
     pub fn start_maintenance(&self){
         let h=self.clone();
         std::thread::spawn(move||loop{
@@ -54,8 +77,15 @@ impl History{
         });
     }
     fn purge_existing(&self)->Result<(),String>{
-        let guard=self.inner.lock().map_err(|_|"History unavailable")?;
-        if let Some(path)=guard.as_ref(){if path.exists(){let _db=connect(path,self.policy())?;self.changed();}}
+        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
+        self.purge_locked(&mut store)
+    }
+    fn purge_locked(&self,store:&mut Store)->Result<(),String>{
+        if store.connection.is_none()&&!store.path.as_ref().is_some_and(|p|p.exists()){return Ok(());}
+        let policy=self.policy();
+        let was_closed=store.connection.is_none();
+        let db=store.open(policy)?;
+        if prune(db,policy)?>0||was_closed{self.changed();}
         Ok(())
     }
     pub fn policy(&self)->HistoryPolicy{*self.policy.lock().unwrap_or_else(|e|e.into_inner())}
@@ -65,13 +95,25 @@ impl History{
         self.changed();Ok(())
     }
     pub fn apply_policy(&self,policy:HistoryPolicy)->Result<(),String>{
-        self.configure(policy)?;self.purge_existing()
+        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
+        self.configure(policy)?;self.purge_locked(&mut store)
     }
     pub fn revision(&self)->u64{self.revision.load(Ordering::Acquire)}
     fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
-    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}Ok(())}
-    fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?,self.policy())?;op(&mut db)}
+    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{
+        // Only wait for a commit already in flight, not a long history search.
+        let _gate=self.commit_gate.lock().map_err(|_|"History unavailable")?;
+        if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}
+        Ok(())
+    }
+    fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
+        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
+        let policy=self.policy();
+        let db=store.open(policy)?;
+        if expire(db,policy)?>0{self.changed();}
+        op(db)
+    }
     pub fn cancel_pending(&self){
         let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
         self.generation.fetch_add(1,Ordering::AcqRel);
@@ -195,4 +237,28 @@ mod search_tests{
 mod policy_generation_tests {
  use super::*;
  #[test] fn obsolete_policy_rejects_pending_write(){let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();let g=h.generation();h.record_generation_if(&Bundle::text("obsolete"),g,||false).unwrap();assert!(h.entries().unwrap().is_empty());}
+}
+
+#[cfg(test)]
+mod connection_tests{
+    use super::*;
+    #[test]fn opt_out_maintenance_does_not_create_database(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.purge_existing().unwrap();
+        assert!(!d.path().join("clipboard.sqlite3").exists());
+    }
+    #[test]fn idle_reads_and_maintenance_do_not_change_revision(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        h.record_bundle(&Bundle::text("value")).unwrap();
+        let revision=h.revision();
+        assert_eq!(h.entries().unwrap().len(),1);assert_eq!(h.search("value").unwrap().len(),1);
+        h.purge_existing().unwrap();assert_eq!(h.revision(),revision);
+        h.with_db(|db|{db.execute("UPDATE history_v2 SET copied_at=?1",[now()-h.policy().ttl_seconds()-1]).map_err(|e|e.to_string())?;Ok(())}).unwrap();
+        assert!(h.entries().unwrap().is_empty());assert_ne!(h.revision(),revision);
+    }
+    #[test]fn recording_toggle_does_not_wait_for_database_read_lock(){
+        let h=History::default();let _store=h.inner.lock().unwrap();
+        h.set_enabled(true).unwrap();assert!(h.enabled());
+        h.set_enabled(false).unwrap();assert!(!h.enabled());
+    }
 }

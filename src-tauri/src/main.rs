@@ -235,10 +235,14 @@ async fn set_history_enabled(state: tauri::State<'_, history::History>, enabled:
 }
 #[tauri::command]
 fn history_policy(state:tauri::State<'_,history::History>)->opensill_core::settings::HistoryPolicy{state.policy()}
+#[derive(Default)]
+struct HistoryPolicySave(utility::Busy);
 #[tauri::command]
 async fn save_history_policy(app:tauri::AppHandle,policy:opensill_core::settings::HistoryPolicy)->Result<(),String>{
     policy.validate()?;
+    let lease=app.state::<HistoryPolicySave>().0.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         app.state::<settings::Preferences>().update(|s|s.history_policy=policy)?;
         app.state::<history::History>().apply_policy(policy)
     }).await.map_err(|e|e.to_string())?
@@ -515,6 +519,7 @@ fn main() {
         .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
         .manage(SettingsSave::default())
+        .manage(HistoryPolicySave::default())
         .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
