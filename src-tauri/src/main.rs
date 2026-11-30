@@ -376,7 +376,7 @@ async fn show_settings_at(app:tauri::AppHandle,window:Option<tauri::WebviewWindo
 }
 #[tauri::command]
 fn panel_config(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>,display:tauri::State<'_,displays::DisplayState>)->(opensill_core::settings::Profile,String){
-    let s=state.get();let mut p=s.profile(window.label()).clone();if matches!(s.mode,opensill_core::settings::Mode::Hybrid)&&!display.focused(window.label()){p.show_context=false;}(p,s.translation_language)
+    let s=state.get();let mut p=s.profile(window.label()).clone();if !p.enabled{p.show_context=false;}if matches!(s.mode,opensill_core::settings::Mode::Hybrid)&&!display.focused(window.label()){p.show_context=false;}(p,s.translation_language)
 }
 #[tauri::command]
 fn active_application()->String{foreground::executable()}

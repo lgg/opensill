@@ -92,6 +92,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
     let (prefs,revision)=app.state::<Preferences>().shared();let policy=prefs.capture_policy();
     let mut profile=prefs.profile(window.label()).clone();
+    if !profile.enabled{profile.show_context=false;}
     if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
     let selection_epoch=selected.generation();
@@ -107,7 +108,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_actions_at(&app,&prefs,revision,&snapshot.text,&snapshot.files,&executable)}else{Vec::new()};
-        let call_control=if target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
+        let call_control=if profile.enabled&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
         Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})

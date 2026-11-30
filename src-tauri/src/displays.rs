@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>}
+pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,recovery_opening:AtomicBool}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -98,6 +98,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let visible=settings.mode!=Mode::FollowFocus || in_focus;
         let active=panel.is_focused().unwrap_or(false);
         let mut r=full;
+        let mut overlay_fallback=false;
         {
             let mut expanded=state.expanded.lock().unwrap_or_else(|e|e.into_inner());
             if profile.autohide&&visible{
@@ -114,7 +115,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                 let thickness=edge_rect(full,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){rect.height}else{rect.width}).unwrap_or(1);
                 match crate::appbar::reserve(handle,full,profile.edge,thickness){
                     Ok(rect)=>r=rect,
-                    Err(e)=>{crate::appbar::remove(handle);eprintln!("AppBar reservation failed; using overlay: {e}");}
+                    Err(_)=>{crate::appbar::remove(handle);overlay_fallback=true;}
                 }
             }else{crate::appbar::remove(handle);}
         }
@@ -127,13 +128,31 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             if !visible&&panel.is_visible().unwrap_or(false){panel.hide()?;}
             Ok(())
         })();
-        info.panel_status=match applied{Ok(())=>if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
+        info.panel_status=match applied{Ok(())=>if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
     }
-    // If every connected profile is disabled, retain an existing panel as recovery.
-    if desired.is_empty()&&!app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){
-        if let Some((label,panel))=app.webview_windows().into_iter().find(|(label,_)|label.starts_with("panel-")){
-            #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
-            let _=panel.show();desired.insert(label);
+    // If tray installation failed, keep settings reachable even when every
+    // profile is disabled or all panel creations failed. Do not revive a
+    // disabled/disconnected panel with potentially private contextual content.
+    let tray_ready=app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire);
+    let no_access=inventory.iter().all(|d|d.panel_status=="disabled"||d.panel_status=="invalid work area"||d.panel_status.starts_with("error:"));
+    if !tray_ready&&no_access{
+        if app.get_webview_window("utility-settings").is_none(){
+            if !state.recovery_opening.swap(true,Ordering::AcqRel){
+                let handle=app.clone();
+                tauri::async_runtime::spawn(async move{
+                    let result=crate::show_settings_at(handle.clone(),None).await;
+                    handle.state::<DisplayState>().recovery_opening.store(false,Ordering::Release);
+                    if let Err(e)=result{eprintln!("Recovery settings: {e}");}
+                });
+            }
+            // Avoid destroying the last native window before recovery opens.
+            // Disabled panels suppress context while waiting.
+            for (label,panel) in app.webview_windows(){
+                if label.starts_with("panel-"){
+                    #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+                    let _=panel.hide();desired.insert(label);
+                }
+            }
         }
     }
     state.expanded.lock().unwrap_or_else(|e|e.into_inner()).retain(|id|desired.contains(id));
