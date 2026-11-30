@@ -183,3 +183,17 @@ Baseline `069974b`; corrected source head `af81531`. No CI or Windows runner use
 | Clipboard image previews | Preview and explicit decode paths used different dimension and allocation checks. Share a bounded decoder with separate input/decoded-byte budgets, reject zero dimensions, enforce a 40-million-pixel ceiling before decoding in both paths. |
 
 Verification: 149 reported UI mock checks passed (panel 33, races 19, actions 10, desktop 12, settings 11, paths 12, AI 7, images 12, history 22, QR 5, result 6), plus 5 static checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 384 DOM references. Independent local Python/SQLite reproduction verified pruning rollback, explicit deletion of an unrelated row and clearing after removing the failing trigger; not a Rust integration test. Added Rust regression tests for notification eligibility, opt-in sequence baseline, deletion after retention failure and decoder bounds; not executed. Confirmed cargo/rustc unavailable in local environment. Native compile, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found in inspected source; no acceptance criterion closed.
+
+## History recovery and unknown-sequence privacy audit — 2026-11-30
+
+Baseline `60230bb`; corrected source head `98c92c1`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| History UI | A failed inspection retained the previously inspected private content. Clear detail before requesting a new item. |
+| History UI | A new full search retained the previous result list while pending. Clear rows, detail and revision before querying. |
+| History recovery | A failed manual read at an unchanged database revision could prevent automatic retry. Invalidate the revision on a failed data read so polling retries. |
+| History opt-in | A zero/unavailable Windows clipboard sequence at enable time could not establish a baseline. Conservatively skip the first known sequence; protect baseline initialization against concurrent toggles and publish the new generation before enabling. This may intentionally omit the first copy after an unavailable sequence. |
+| Clipboard images | Explicit image reading did not detect owner changes with an unchanged sequence. Check owner, sequence, policy and capture generation during and after the read; reject an unavailable sequence. Native clipboard timing remains untested. |
+
+Verification: 153 reported mock UI checks passed (panel 33, races 19, actions 10, desktop 12, settings 11, paths 12, AI 7, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 384 DOM references. Four additional history mock assertions executed successfully; extended existing Rust baseline test for unknown sequence, not executed. Confirmed cargo/rustc unavailable in local environment. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found in inspected source; no acceptance criterion closed.

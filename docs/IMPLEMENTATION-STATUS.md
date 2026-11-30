@@ -121,3 +121,7 @@ Baseline `d83f505`, source head `ae00da3`. Protect registration from reentrant i
 ## Clipboard opt-in and decode bounds checkpoint — 2026-11-30
 
 Baseline `069974b`, source head `af81531`. New clipboard sequence required for recording eligibility; exclude the opt-in baseline and preserve generation across retries. Explicit deletion on an open database no longer depends on successful automatic retention cleanup. Share bounded decoding across clipboard image previews and explicit image tools. All 149 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Independent SQLite reproduction passed; Rust regression tests written but not executed. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## History recovery and unknown-sequence privacy checkpoint — 2026-11-30
+
+Baseline `60230bb`, source head `98c92c1`. Clear stale history detail and search results, retry reads after temporary failure even at unchanged revision, conservatively establish unknown opt-in sequence baseline, and reject clipboard image reads with changed owner or unavailable sequence. All 153 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust regression test extended but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
