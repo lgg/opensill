@@ -223,9 +223,9 @@ async function actionSmoke(page){
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-   if(cmd==="history_revision")return revision;
+   if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
    if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
    if(cmd==="history_available")return true;
    if(cmd==="history_enabled")return enabled;
@@ -274,6 +274,18 @@ async function historySmoke(page){
  ensure(nodes.get("entries").children.length===0,"failed manual refresh retained entries");
  failEntries=false;await intervals[0]();await settle();
  ensure(nodes.get("entries").children.length===1,"same-revision recovery did not retry failed read");
+ await nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ failRevision=true;await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden,"failed revision read exposed obsolete history");
+ ensure(nodes.get("enabled").disabled,"unknown state allowed opt-in");
+ failRevision=false;await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===1&&!nodes.get("enabled").disabled,"revision recovery did not restore history controls");
+ nodes.get("enabled").checked=true;await nodes.get("enabled").events.change();await settle();
+ failRevision=true;await intervals[0]();await settle();
+ ensure(!nodes.get("enabled").disabled,"revision failure prevented opt-out");
+ nodes.get("enabled").checked=false;await nodes.get("enabled").events.change();await settle();
+ ensure(calls.filter(c=>c.cmd==="set_history_enabled").at(-1).args.enabled===false,"opt-out failed during IPC read failure");
+ failRevision=false;
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="history_available")return true;
@@ -320,7 +332,7 @@ async function historySmoke(page){
  ensure(String(recovery.nodes.get("max-items").value)==="40","ordinary poll overwrote unsaved limits");
  await recovery.nodes.get("retention").events.submit({preventDefault(){}});await settle();
  ensure(String(recovery.nodes.get("max-items").value)==="40"&&!recovery.nodes.get("save-limits").disabled&&recovery.nodes.get("status").textContent.includes("cleanup failed"),"partial persistence not reconciled");
- return 32;
+ return 37;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));

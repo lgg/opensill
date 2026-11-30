@@ -64,7 +64,13 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     let _com=Com::init()?;
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
-    let Ok(session)=manager.GetCurrentSession()else{return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)}};
+    let session=match manager.GetCurrentSession(){
+        Ok(session)=>session,
+        Err(e) if e.code().0==0x80004003u32 as i32=>{
+            return if expected_app.is_some(){Err("Media session changed; retry".into())}else{Ok(None)};
+        }
+        Err(e)=>return Err(format!("Cannot query current media session: {e}")),
+    };
     let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
     if !valid_media_app(&actual)||expected_app.is_some_and(|app|app!=actual.as_str()){return Err("Media session identity unavailable or changed; retry".into());}
     let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;

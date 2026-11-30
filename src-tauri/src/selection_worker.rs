@@ -7,6 +7,11 @@ const MAX_SELECTION_UNITS:usize=8192;
 fn valid_selection(text:&str)->bool{
     !text.trim().is_empty()&&!text.contains('\0')&&text.encode_utf16().count()<=MAX_SELECTION_UNITS
 }
+// Range endpoint equality alone cannot prove text equality: an editor can
+// replace content in place without moving the selected range.
+fn same_selection(before:&str,after:&str)->bool{
+    valid_selection(before)&&valid_selection(after)&&before==after
+}
 #[derive(Serialize,Deserialize)]
 pub struct Request{pub target:isize,pub pid:u32,pub parent_pid:u32,pub excluded:Vec<String>}
 impl Request{
@@ -57,7 +62,14 @@ pub fn serve()->io::Result<()>{
             if !a.compare_elements(&element,&now).ok()?||!belongs(&now)?{return None;}
             let current=now.get_pattern::<UITextPattern>().ok()?.get_selection().ok()?;
             if current.len()!=1||!range.compare(current.first()?).ok()?{return None;}
-            Some(text)
+            let current_range=current.first()?;
+            if !belongs(&current_range.get_enclosing_element().ok()?)?{return None;}
+            let after=current_range.get_text((MAX_SELECTION_UNITS+1) as i32).ok()?;
+            if !same_selection(&text,&after){return None;}
+            // Focus may also change during the second provider call.
+            let final_focus=a.get_focused_element().ok()?;
+            if !a.compare_elements(&now,&final_focus).ok()?||!belongs(&final_focus)?{return None;}
+            Some(after)
         });
         Ok(if current(){text}else{None})
     })
@@ -82,6 +94,13 @@ mod tests{
         assert!(!valid_selection(&format!("{}a","😀".repeat(4096))));
         assert!(!valid_selection(&"x".repeat(8193)));
         assert!(!valid_selection("a\0b"));assert!(!valid_selection("  "));
+    }
+    #[test]fn equal_range_does_not_authorize_replaced_or_invalid_text(){
+        assert!(same_selection("same 😀","same 😀"));
+        assert!(!same_selection("old","new"));
+        assert!(!same_selection("a\0b","a\0b"));
+        assert!(!same_selection(" "," "));
+        assert!(!same_selection(&"x".repeat(8193),&"x".repeat(8193)));
     }
     #[test]fn never_capture_host(){assert!(!Request{target:1,pid:1,parent_pid:1,excluded:vec![]}.valid());assert!(Request{target:1,pid:2,parent_pid:1,excluded:vec![]}.valid());}
 }

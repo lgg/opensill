@@ -27,7 +27,19 @@ function render(){
   }
 }
 async function updateCapture(epoch=dataEpoch){const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch)return;$("capture-state").textContent=enabled?"Clipboard capture active":"Clipboard capture paused — no new records will be collected";}
+function invalidateRows(){
+ revision=null;entries=[];closeDetail();render();
+}
+function historyReadFailed(){
+ invalidateRows();$("capture-state").textContent="Clipboard capture status unavailable";
+ // Keep an already-known opt-out usable even if an IPC read fails.
+ // Do not let a user opt in against unknown storage state.
+ if(!recordingBusy)$("enabled").disabled=!recordingKnown||!$("enabled").checked;
+}
 async function load(epoch=dataEpoch){
+ try{await loadState(epoch);}catch(e){if(epoch===dataEpoch)historyReadFailed();throw e;}
+}
+async function loadState(epoch=dataEpoch){
   const queryAtStart=fullQuery;await updateCapture(epoch);
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
   const rev=await invoke("history_revision");
@@ -60,7 +72,7 @@ async function refreshIfChanged(){
     const next=await invoke("history_revision");
     if(epoch!==dataEpoch||busy||document.hidden)return;
     if(next!==revision)await load(epoch);else await updateCapture(epoch);
-  }catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
+  }catch(e){if(epoch===dataEpoch&&!busy){historyReadFailed();$("status").textContent=String(e);}}
   finally{
     try{if(epoch===dataEpoch&&!busy&&storageAvailable&&!policyKnown)await loadPolicy(epoch);}
     catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
