@@ -125,3 +125,7 @@ Baseline `069974b`, source head `af81531`. New clipboard sequence required for r
 ## History recovery and unknown-sequence privacy checkpoint — 2026-11-30
 
 Baseline `60230bb`, source head `98c92c1`. Clear stale history detail and search results, retry reads after temporary failure even at unchanged revision, conservatively establish unknown opt-in sequence baseline, and reject clipboard image reads with changed owner or unavailable sequence. All 153 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust regression test extended but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+## AI configuration and desktop recovery checkpoint — 2026-11-30
+
+Baseline `d51cfb9`, source head `227d65b`. Preserve unsaved AI settings on cancelled switch, invalidate obsolete AI output, reject ambiguous endpoints, recover desktop polling after drag or errors, recheck executable after consent and restrict manifest export to .json. All 162 reported mock UI checks and five checker self-tests passed; 96 command definitions and 108 literal IPC argument lists verified. Rust tests written but not executed. No CI/runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).

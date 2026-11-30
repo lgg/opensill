@@ -197,3 +197,17 @@ Baseline `60230bb`; corrected source head `98c92c1`. No CI or Windows runner use
 | Clipboard images | Explicit image reading did not detect owner changes with an unchanged sequence. Check owner, sequence, policy and capture generation during and after the read; reject an unavailable sequence. Native clipboard timing remains untested. |
 
 Verification: 153 reported mock UI checks passed (panel 33, races 19, actions 10, desktop 12, settings 11, paths 12, AI 7, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 384 DOM references. Four additional history mock assertions executed successfully; extended existing Rust baseline test for unknown sequence, not executed. Confirmed cargo/rustc unavailable in local environment. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found in inspected source; no acceptance criterion closed.
+
+## AI configuration, desktop recovery and action destinations audit — 2026-11-30
+
+Baseline `d51cfb9`; corrected source head `227d65b`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| AI configuration | Switching providers silently discarded unsaved endpoint/model edits. Confirm before discarding them; keep the prior provider and edits on cancellation, update the saved baseline after successful persistence. |
+| AI results | Editing request inputs or preset retained an answer from a previous request. Invalidate results on input changes. Reject provider output containing NUL, which could not be copied through the native writer. |
+| AI and HTTP endpoints | URL parsing accepted ambiguous special-scheme URLs without explicit authority or with backslashes. Reject these before parsing; normal configured HTTPS and loopback HTTP remain supported. |
+| Desktop widgets | Failed metrics/countdown reads left old data displayed as current. Show unavailable until a successful poll. Clear speaker dragging state on lost pointer capture, pointer release outside slider and window/control blur. |
+| Custom actions | Recheck a local executable after confirmation and require a .json filename for manifest exports. The executable recheck reduces but does not eliminate filesystem races. |
+
+Verification: 162 reported mock UI checks passed (panel 33, races 19, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 391 literal DOM references. Nine additional mock assertions executed successfully. Added/extended Rust tests for ambiguous endpoint forms and NUL output, not executed. Confirmed cargo/rustc unavailable locally. Native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
