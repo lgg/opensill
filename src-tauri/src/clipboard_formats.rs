@@ -24,8 +24,9 @@ impl Bundle{
     }
     pub fn plain_text(&self)->Option<String>{
         let p=self.parts.iter().find(|p|p.format==Format::Text)?;
-        let units:Vec<_>=p.bytes.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).take_while(|&x|x!=0).collect();
-        Some(String::from_utf16_lossy(&units))
+        if !valid_text(&p.bytes){return None;}
+        let units:Vec<_>=p.bytes[..p.bytes.len()-2].chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
+        String::from_utf16(&units).ok()
     }
     pub fn files(&self)->Vec<PathBuf>{self.parts.iter().find(|p|p.format==Format::Files).map(|p|parse_drop(&p.bytes)).unwrap_or_default()}
     pub fn preview(&self)->(String,String){
@@ -35,11 +36,11 @@ impl Bundle{
         (if rich{"rich text"}else{"text"}.into(),self.plain_text().unwrap_or_else(||"Formatted text".into()).chars().take(180).collect())
     }
 }
-fn valid_text(bytes:&[u8])->bool{
+pub(crate) fn valid_text(bytes:&[u8])->bool{
     if bytes.len()<2||bytes.len()%2!=0||!bytes.ends_with(&[0,0]){return false;}
     // A native Unicode string has one final terminator; do not restore hidden
     // suffixes from a corrupt or externally modified history record.
-    !bytes[..bytes.len()-2].chunks_exact(2).any(|unit|unit==[0,0])
+    char::decode_utf16(bytes[..bytes.len()-2].chunks_exact(2).map(|u|u16::from_le_bytes([u[0],u[1]]))).all(|c|matches!(c,Ok(ch) if ch!='\0'))
 }
 pub fn parse_drop(data:&[u8])->Vec<PathBuf>{
     // DROPFILES: pFiles DWORD, POINT, fNC BOOL, fWide BOOL.
@@ -116,6 +117,13 @@ mod malformed_tests{
         assert!(!valid_text(&[]));assert!(!valid_text(&[1,0]));
         assert!(valid_text(&[0,0]));assert!(valid_text(&[65,0,0,0]));
         assert!(Bundle::text("a\0b").validate().is_err());
+    }
+    #[test]fn rejects_unpaired_surrogates_without_replacement_text(){
+        for bytes in [vec![0,0xd8,0,0],vec![0,0xdc,0,0]]{
+            let b=Bundle{parts:vec![Part{format:Format::Text,bytes}]};
+            assert!(b.validate().is_err());assert!(b.plain_text().is_none());
+        }
+        let b=Bundle::text("A😀Б");assert!(b.validate().is_ok());assert_eq!(b.plain_text().as_deref(),Some("A😀Б"));
     }
     #[test]fn payload_validation(){
         let mut b=Bundle::text("value");b.parts.push(b.parts[0].clone());assert!(b.validate().is_err());

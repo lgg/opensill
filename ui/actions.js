@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="";
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded;$("reload-extensions").disabled=false;}}
 function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy)return fn();});return b;}
@@ -12,12 +12,15 @@ function render(){
  $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
  $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
-function reset(){editing=null;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").hidden=true;}
+function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
+function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";}
+for(const event of ["input","change"])$("form").addEventListener(event,()=>{if(!busy)draftDirty=true;});
 function edit(r){
+ if(hasDraft()&&!window.confirm("Discard current action draft?"))return;
  editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";
  const a=r.action;$("action").value=a.type;$("template").value=a.template??a.executable??a.instruction??a.url??a.chord??"";
  $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";
- $("submit").textContent="Apply edit";$("cancel-edit").hidden=false;
+ $("submit").textContent="Apply edit";$("cancel-edit").textContent="Cancel edit";
 }
 $("cancel-edit").addEventListener("click",()=>{if(!busy)reset();});
 $("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
@@ -46,7 +49,7 @@ $("accept-import").addEventListener("click",()=>run(async()=>{
  if(old)plugins[plugins.indexOf(old)]=p;else plugins.push(p);
  clearImport();render();$("status").textContent="Imported disabled. Review, enable and save when ready.";
 }));
-$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;if(editing!==null||$("name").value.trim()||$("template").value.trim())throw Error("Apply or cancel the action draft before saving");if(pendingImport!==null)throw Error("Accept or cancel the pending manifest before saving");token=await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins)),expectedToken:token});$("status").textContent="Saved";}));
+$("save").addEventListener("click",()=>run(async()=>{if(!loaded)return;if(hasDraft())throw Error("Apply or cancel the action draft before saving");if(pendingImport!==null)throw Error("Accept or cancel the pending manifest before saving");token=await invoke("save_extensions",{actions:JSON.parse(JSON.stringify(rules)),plugins:JSON.parse(JSON.stringify(plugins)),expectedToken:token});$("status").textContent="Saved";}));
 async function load(){const s=await invoke("get_extensions_editor");rules=s.actions;plugins=s.plugins;token=s.token;loaded=true;clearImport();reset();render();}
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 run(load);

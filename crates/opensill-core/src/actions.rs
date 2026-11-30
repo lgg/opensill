@@ -66,12 +66,12 @@ impl Manifest{
 // WHATWG URL parsing collapses literal and percent-encoded dot segments.
 // In a URL template that can silently change the intended endpoint path.
 fn reject_dot_segments(value:&str)->Result<(),String>{
-    let (_,rest)=value.split_once("://").ok_or("Missing URL authority")?;
+    let (_,rest)=value.trim().split_once("://").ok_or("Missing URL authority")?;
     let before_query=rest.split(['?','#']).next().unwrap_or("");
     if let Some((_,path))=before_query.split_once('/'){
         if path.split('/').any(|segment|{
             let decoded=percent_encoding::percent_decode_str(segment).collect::<Vec<_>>();
-            decoded==b"."||decoded==b".."
+            decoded.as_slice()==b"."||decoded.as_slice()==b".."
         }){return Err("URL action cannot contain a dot path segment; use a query parameter for arbitrary text".into());}
     }
     Ok(())

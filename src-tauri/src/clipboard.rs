@@ -298,9 +298,16 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     } // no database, decoding or UI while holding clipboard
     if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
-    // A malformed file-drop format must not suppress a valid Unicode text copy.
-    bundle.parts.retain(|p|p.format!=Format::Files||!crate::clipboard_formats::parse_drop(&p.bytes).is_empty());
-    if bundle.parts.is_empty()||bundle.validate().is_err(){return Ok((with_sequence(Snapshot::empty("invalid clipboard format"),captured_sequence),Bundle::default()));}
+    // A malformed text or file-drop format must not suppress other valid formats.
+    bundle.parts.retain(|p|match p.format{
+        Format::Files=>!crate::clipboard_formats::parse_drop(&p.bytes).is_empty(),
+        Format::Text=>crate::clipboard_formats::valid_text(&p.bytes),
+        _=>true,
+    });
+    if bundle.parts.is_empty()||bundle.validate().is_err(){
+        let mut s=Snapshot::empty("invalid clipboard format");s.image_available=image_available;
+        return Ok((with_sequence(s,captured_sequence),Bundle::default()));
+    }
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
         else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied".into(),source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}

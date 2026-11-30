@@ -212,7 +212,14 @@ async function actionSmoke(page){
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("pending manifest"),"saving silently ignored pending manifest");
  await nodes.get("cancel-import").click();await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===3,"saving did not recover after cancelling draft");
- return 13;
+ nodes.get("name").value="New action";await nodes.get("form").events.input();
+ await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===3&&nodes.get("status").textContent.includes("action draft"),"new draft silently ignored");
+ ensure(nodes.get("cancel-edit").textContent==="Clear draft","new draft has no clear button");
+ await nodes.get("cancel-edit").click();nodes.get("name").value="";
+ await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"new draft could not be cleared");
+ return 16;
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
