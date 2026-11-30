@@ -21,12 +21,15 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
                 "settings"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{if let Err(e)=crate::show_settings_at(handle,None).await{eprintln!("Settings: {e}");}});}
                 "focus"=>crate::displays::keyboard_focus(app),
                 "pause"=>{
-                    let state=app.state::<crate::clipboard::ClipboardState>();let enabled=!state.enabled();
-                    state.set_enabled(enabled);
-                    if !enabled{
-                        let history=app.state::<crate::history::History>().inner().clone();
-                        tauri::async_runtime::spawn_blocking(move||history.cancel_pending());
-                    }
+                    let state=app.state::<crate::clipboard::ClipboardState>().inner().clone();
+                    let history=app.state::<crate::history::History>().inner().clone();
+                    // Use the same transition gate as the panel IPC. Invert the
+                    // current value under that gate, not a stale menu snapshot.
+                    tauri::async_runtime::spawn_blocking(move||{
+                        if let Err(e)=history.capture_transition(||{state.set_enabled(!state.enabled());Ok(())}){
+                            eprintln!("Clipboard capture toggle: {e}");
+                        }
+                    });
                 }
                 "quit"=>crate::quit(app.clone()),
                 _=>{}
