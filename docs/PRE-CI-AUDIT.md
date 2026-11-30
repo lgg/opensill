@@ -236,3 +236,17 @@ Baseline `6aad38e`; corrected source head `3f41021`. No CI or Windows runner use
 | Display recovery | A hidden settings window could prevent recovery when no tray or usable panel was available. Retry opening it if it is not visible. Clear frozen keyboard context when a panel is hidden by focus, has invalid work area, or is destroyed. |
 
 Verification: 165 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 26, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 392 literal DOM references. Four Rust regression tests added (bounded writer, empty image, PDF cross-reference offsets, late picker) but not executed. Confirmed locally that node is present and cargo/rustc are absent. Reviewed Tauri configuration and Windows verification script; native compilation, resolved dependency audit and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
+
+## Lossless text transforms and retention recovery audit — 2026-11-30
+
+Baseline `3bfa264`; corrected source head `c925d80`. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| JSON transforms | Re-serialization of a parsed Value could alter numeric lexemes, key order and duplicate keys. Validate JSON with arbitrary-precision number support and modify only whitespace outside quoted strings. Formatting and minification preserve the original tokens. |
+| Transformation output | Expanded JSON or URL encoding could exceed the native writer's limit; decoded text could include NUL and fail during copy. Use the same 512 KiB copy limit in core and native writer; bound JSON output during formatting and reject oversized/NUL results before returning them. |
+| URL classification/opening | General URL validation still accepted ambiguous special-scheme URLs missing explicit authority or using backslashes. Reject these before parsing, consistent with the earlier AI/HTTP action restrictions. |
+| Retention UI | Storage availability alone enabled retention controls before the actual policy was known; an initial failed policy read was not retried at unchanged revision. Keep destructive settings disabled until loaded; retry independently of data revision, without overwriting ordinary unsaved edits. |
+| Retention save recovery | A save that persisted settings but failed cleanup could leave displayed limits uncertain. Reload the persisted policy on error, keep the original error visible, and invalidate history revision. |
+
+Verification: 171 reported UI mock checks passed (panel 33, races 22, actions 10, desktop 18, settings 11, paths 12, AI 10, images 12, history 32, QR 5, result 6), plus 5 checker self-tests. 10 UI pages, 96 matching registered and annotated Rust commands, 109 literal IPC names, 108 statically checked argument lists, 393 literal DOM references. Six new mock assertions executed successfully; three Rust regression tests added but not executed. Locally node v22.16.0 available; cargo/rustc unavailable. The serde_json feature change is not compiled or dependency-resolved yet. Native compilation and Windows acceptance remain pending. No new definite compile blocker found by inspection; no acceptance criterion closed.
