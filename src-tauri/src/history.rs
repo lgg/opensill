@@ -7,7 +7,7 @@ use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use opensill_core::settings::HistoryPolicy;
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>}
+pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -72,7 +72,10 @@ impl History{
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
     pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}Ok(())}
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?,self.policy())?;op(&mut db)}
-    pub fn cancel_pending(&self){self.generation.fetch_add(1,Ordering::AcqRel);}
+    pub fn cancel_pending(&self){
+        let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
+        self.generation.fetch_add(1,Ordering::AcqRel);
+    }
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
     pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{
@@ -82,6 +85,7 @@ impl History{
             let tx=db.transaction().map_err(|e|e.to_string())?;
             insert(&tx,bundle,now())?;
             prune(&tx,self.policy())?;
+            let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
             if !self.enabled()||self.generation()!=generation{return Ok(());}
             tx.commit().map_err(|e|e.to_string())?;self.changed();Ok(())
         })

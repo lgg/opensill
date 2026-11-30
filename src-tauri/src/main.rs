@@ -55,9 +55,9 @@ fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>,selected:t
 #[tauri::command]
 fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool { state.enabled() }
 #[tauri::command]
-fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool) {
-    if !enabled{history.cancel_pending();}
-    state.set_enabled(enabled);
+async fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool)->Result<(),String> {
+    let state=state.inner().clone();let history=history.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{state.set_enabled(enabled);if !enabled{history.cancel_pending();}}).await.map_err(|e|e.to_string())
 }
 
 #[tauri::command]

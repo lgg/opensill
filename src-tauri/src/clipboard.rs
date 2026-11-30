@@ -28,7 +28,7 @@ struct Counters{reads:AtomicU64,busy:AtomicU64,timeouts:AtomicU64,unavailable:At
 pub struct CaptureDiagnostics{enabled:bool,status:String,reads:u64,busy:u64,timeouts:u64,unavailable:u64,discarded:u64,history_dropped:u64}
 #[derive(Clone)]
 pub struct ClipboardState {
-    snapshot: Arc<Mutex<(Snapshot,u64)>>,
+    snapshot: Arc<Mutex<(Snapshot,u64,isize)>>,
     counters:Arc<Counters>,
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
@@ -39,7 +39,7 @@ pub struct ClipboardState {
 impl Default for ClipboardState {
     fn default() -> Self {
         Self {
-            snapshot: Arc::new(Mutex::new((Snapshot::empty("waiting"),0))),
+            snapshot: Arc::new(Mutex::new((Snapshot::empty("waiting"),0,0))),
             counters:Arc::new(Counters::default()),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -59,10 +59,10 @@ impl ClipboardState {
     }
     pub fn refresh(&self) { self.generation.fetch_add(1,Ordering::AcqRel);self.refresh.store(true, Ordering::Release); }
     pub(crate) fn current(&self)->Snapshot {
-        let (s,generation)=self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).clone();
+        let (s,generation,captured_owner)=self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).clone();
         if !self.enabled(){return Snapshot::empty("paused");}
         if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty("Clipboard owner is delayed; waiting for Windows");}
-        if self.refresh.load(Ordering::Acquire)||generation!=self.generation.load(Ordering::Acquire)||s.sequence!=sequence(){return Snapshot::empty("reading");}
+        if self.refresh.load(Ordering::Acquire)||generation!=self.generation.load(Ordering::Acquire)||s.sequence!=sequence()||captured_owner!=owner(){return Snapshot::empty("reading");}
         s
     }
     pub(crate) fn checked_current(&self,expected:Option<u32>)->Result<Snapshot,String>{
@@ -78,12 +78,12 @@ impl ClipboardState {
     }
     fn publish(&self, value: Snapshot) {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        *snapshot=(if self.enabled(){value}else{Snapshot::empty("paused")},self.generation.load(Ordering::Acquire));
+        *snapshot=(if self.enabled(){value}else{Snapshot::empty("paused")},self.generation.load(Ordering::Acquire),owner());
     }
-    fn publish_capture(&self,value:Snapshot,generation:u64)->bool{
+    fn publish_capture(&self,value:Snapshot,generation:u64,captured_owner:isize)->bool{
         let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
-        if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||self.refresh.load(Ordering::Acquire)||sequence()!=value.sequence{return false;}
-        *slot=(value,generation);true
+        if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||self.refresh.load(Ordering::Acquire)||sequence()!=value.sequence||owner()!=captured_owner{return false;}
+        *slot=(value,generation,captured_owner);true
     }
     pub fn start(&self, history: crate::history::History,app:tauri::AppHandle) {
         use tauri::Manager;
@@ -96,6 +96,8 @@ impl ClipboardState {
         let events=crate::clipboard_listener::start();
         std::thread::spawn(move || {
             let mut last = None;
+            let mut last_owner=0;
+            let mut previous_capture=None;
             let mut retry = 0;
             let mut observed_once = false;
             let mut was_enabled = false;
@@ -107,13 +109,13 @@ impl ClipboardState {
             let mut notified=false;
             loop {
                 if state.enabled() {
-                    if !was_enabled { observed_once = false; record_change = false; }
+                    if !was_enabled { observed_once = false; record_change = false; previous_capture=None; }
                     was_enabled = true;
-                    let seq = sequence();
+                    let seq = sequence();let clipboard_owner=owner();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
-                    if force || seq != last || recovery || notified {
-                        let changed=seq!=last||notified;
+                    if force || seq != last || clipboard_owner!=last_owner || recovery || notified {
+                        let changed=seq!=last||clipboard_owner!=last_owner||notified;
                         if force {record_change=false;}
                         else if changed {record_change=observed_once&&history.enabled();generation=history.generation();}
                         if force||changed{recovery_attempts=0;}
@@ -124,7 +126,7 @@ impl ClipboardState {
                         // Invalidate old text before any potentially delayed native rendering.
                         state.publish(Snapshot::empty("reading"));
                         *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now());
-                        last = seq;
+                        last = seq;last_owner=clipboard_owner;
                         retry = 0;
                     }
                     if state.snapshot().status == "reading" {
@@ -146,10 +148,11 @@ impl ClipboardState {
                                     record_change=false;
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                    last=captured;
+                                    let different=previous_capture!=Some((captured,initial_owner));
+                                    previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     // Publish lightweight context before asking optional rich formats
                                     // to render. A broken image/HTML owner cannot delay the initial text.
-                                    if !state.publish_capture(value,capture_generation){state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh();continue;}
+                                    if !state.publish_capture(value,capture_generation,initial_owner){state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true;continue;}
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
                                         let candidate=match rich{
@@ -157,7 +160,7 @@ impl ClipboardState {
                                             Ok((_,data)) if !data.parts.is_empty()=>data,
                                             _=>bundle,
                                         };
-                                        if !candidate.parts.is_empty()&&state.enabled()&&sequence()==captured
+                                        if different&&!candidate.parts.is_empty()&&!stale()&&sequence()==captured
                                             &&state.generation.load(Ordering::Acquire)==capture_generation
                                             &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
                                             if record_tx.try_send((candidate,generation)).is_err(){
@@ -165,12 +168,12 @@ impl ClipboardState {
                                             }
                                         }
                                     }
-                                } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh(); }
+                                } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true; }
                             }
                             Err(crate::clipboard_worker::ReadError::Cancelled)=>{
                                 state.counters.discarded.fetch_add(1,Ordering::Relaxed);
                                 *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                state.refresh();continue;
+                                notified=true;continue;
                             }
                             Err(error) => {
                                 use crate::clipboard_worker::ReadError;
@@ -183,7 +186,7 @@ impl ClipboardState {
                                 }
                                 if retry>=3{
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                    let mut value=Snapshot::empty(error.status());value.sequence=seq;let _=state.publish_capture(value,capture_generation);
+                                    let mut value=Snapshot::empty(error.status());value.sequence=seq;let _=state.publish_capture(value,capture_generation,initial_owner);
                                     // A transient lock held by another clipboard manager must not
                                     // permanently hide otherwise unchanged clipboard content.
                                     // Slow owners and broken helpers are retried at bounded backoff.
@@ -304,7 +307,7 @@ mod tests {
         let s=ClipboardState::default();let old=s.generation.load(Ordering::Acquire);
         s.set_enabled(false);s.set_enabled(true);s.refresh.store(false,Ordering::Release);
         let mut value=Snapshot::text("old".into());value.sequence=sequence();
-        assert!(!s.publish_capture(value,old));assert!(s.snapshot().text.is_empty());
+        assert!(!s.publish_capture(value,old,owner()));assert!(s.snapshot().text.is_empty());
     }
     #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty("ready"),Some(42)).sequence,Some(42));}
     #[test] fn distinguishes_clipboard_source() {
