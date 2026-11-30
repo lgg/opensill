@@ -100,7 +100,17 @@ pub fn transform(text: &str, action: &str) -> Result<String, String> {
         "base64_encode" => Ok(STANDARD.encode(text)),
         "base64_decode" => String::from_utf8(STANDARD.decode(text.trim()).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
         "url_encode" => Ok(percent_encoding::utf8_percent_encode(text,percent_encoding::NON_ALPHANUMERIC).to_string()),
-        "url_decode" => percent_encoding::percent_decode_str(text).decode_utf8().map(|v|v.into_owned()).map_err(|e|e.to_string()),
+        "url_decode" => {
+            // The decoder otherwise silently preserves malformed percent escapes.
+            let bytes=text.as_bytes();let mut i=0;
+            while i<bytes.len(){
+                if bytes[i]==b'%'{
+                    if i+2>=bytes.len()||!bytes[i+1].is_ascii_hexdigit()||!bytes[i+2].is_ascii_hexdigit(){return Err("Invalid percent escape".into());}
+                    i+=3;
+                }else{i+=1;}
+            }
+            percent_encoding::percent_decode_str(text).decode_utf8().map(|v|v.into_owned()).map_err(|e|e.to_string())
+        },
         "sha256" => {use sha2::{Sha256,Digest};Ok(format!("{:x}",Sha256::digest(text.as_bytes())))},
         _ => Err("Unknown transformation".into())
     }?;
@@ -235,6 +245,8 @@ mod lossless_transform_tests{
     }
     #[test]fn rejects_unusable_transform_output(){
         assert!(transform("%00","url_decode").is_err());
+        for v in ["%","%A","%GG","abc%2Z"]{assert!(transform(v,"url_decode").is_err());}
+        assert_eq!(transform("%25%20+","url_decode").unwrap(),"% +");
         assert!(transform("AA==","base64_decode").is_err());
         assert!(transform(&"!".repeat(256*1024),"url_encode").is_err());
         let nested=format!("{}[{}]{}","[".repeat(60),vec!["0";5000].join(","),"]".repeat(60));

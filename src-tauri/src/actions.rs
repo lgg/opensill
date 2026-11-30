@@ -112,7 +112,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
                     let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
                     if data.len()>256*1024{return Err("Response too large".into());}
-                    show_result(&app,monitor,String::from_utf8_lossy(&data).into_owned())
+                    show_result(&app,monitor,decode_http_text(data)?)
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
@@ -159,6 +159,11 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
     }).await.map_err(|e|e.to_string())?
 }
 
+fn decode_http_text(data:Vec<u8>)->Result<String,String>{
+    let text=String::from_utf8(data).map_err(|_|"HTTP action response is not UTF-8 text")?;
+    if text.contains('\0'){return Err("HTTP action response contains NUL; cannot copy as text".into());}
+    Ok(text)
+}
 fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
@@ -205,5 +210,15 @@ mod versioned_action_tests{
         r.action=Action::Copy{template:"after".into()};
         assert_ne!(key,versioned_key("custom:one",&r));
         assert_ne!(versioned_key("plugin:one:one",&r),versioned_key("custom:one",&r));
+    }
+}
+
+#[cfg(test)]
+mod http_result_tests{
+    use super::*;
+    #[test]fn rejects_non_text_http_results(){
+        assert!(decode_http_text(vec![255]).is_err());
+        assert!(decode_http_text(b"a\0b".to_vec()).is_err());
+        assert_eq!(decode_http_text("Привет".as_bytes().to_vec()).unwrap(),"Привет");
     }
 }
