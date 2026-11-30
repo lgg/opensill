@@ -11,7 +11,7 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str)->R
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
     let mut child=command.spawn().map_err(|e|e.to_string())?;
-    if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e);}
+    if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
     let mut input=child.stdin.take().ok_or("Plugin input unavailable")?;
     let mut output=child.stdout.take().ok_or("Plugin output unavailable")?;
     // No deadlock if the plugin writes output before reading stdin.
@@ -19,8 +19,8 @@ pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str)->R
     let reader=std::thread::spawn(move||{let mut data=Vec::new();output.by_ref().take(LIMIT+1).read_to_end(&mut data).map(|_|data)});
     let start=Instant::now();
     let status=loop{
-        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{let _=child.kill();let _=child.wait();return Err(e.to_string());}}
-        if start.elapsed()>Duration::from_secs(10){let _=child.kill();let _=child.wait();return Err("Plugin timed out".into());}
+        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
+        if start.elapsed()>Duration::from_secs(10){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin timed out".into());}
         std::thread::sleep(Duration::from_millis(25));
     };
     // Close the job after the root process exits, terminating descendants holding pipes.

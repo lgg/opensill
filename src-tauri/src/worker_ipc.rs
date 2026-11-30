@@ -45,7 +45,11 @@ mod native{
     impl<Req,Res> Client<Req,Res>
     where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
         pub fn request(&mut self,flag:&str,request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
-            if self.session.is_none(){self.session=Some(Session::new(flag,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
+            let exe=std::env::current_exe().map_err(|_|TransportError::Unavailable)?;
+            self.request_with(&exe,&[flag],request,request_limit,response_limit,timeout)
+        }
+        fn request_with(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
+            if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
             let result=self.session.as_mut().unwrap().request(request,timeout);
             if result.is_err(){self.session.take();}
             result
@@ -55,16 +59,15 @@ mod native{
     struct Session<Req,Res>{child:Child,tx:mpsc::SyncSender<Task<Req,Res>>,_job:crate::plugin_job::Job}
     impl<Req,Res> Session<Req,Res>
     where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
-        fn new(flag:&str,request_limit:usize,response_limit:usize)->Result<Self,String>{
+        fn new(exe:&std::path::Path,args:&[&str],request_limit:usize,response_limit:usize)->Result<Self,String>{
             let job=crate::plugin_job::Job::new()?;
-            let exe=std::env::current_exe().map_err(|e|e.to_string())?;
-            let mut child=Command::new(exe).arg(flag)
+            let mut child=Command::new(exe).args(args)
                 .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
                 .spawn().map_err(|e|e.to_string())?;
-            if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e);}
+            if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
             let(mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
                 (Some(i),Some(o))=>(i,o),
-                _=>{let _=child.kill();let _=child.wait();return Err("Worker pipe unavailable".into());}
+                _=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Worker pipe unavailable".into());}
             };
             let(tx,rx)=mpsc::sync_channel::<Task<Req,Res>>(1);
             let started=std::thread::Builder::new().name("native-worker-ipc".into()).spawn(move||{
@@ -75,7 +78,7 @@ mod native{
                     if failed{break;}
                 }
             });
-            if let Err(e)=started{let _=child.kill();let _=child.wait();return Err(e.to_string());}
+            if let Err(e)=started{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
             Ok(Self{child,tx,_job:job})
         }
         fn request(&mut self,request:Req,timeout:Duration)->Result<Res,TransportError>{
@@ -89,7 +92,26 @@ mod native{
         }
     }
     impl<Req,Res> Drop for Session<Req,Res>{
-        fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
+        fn drop(&mut self){crate::plugin_job::stop_child(&mut self.child,Some(&self._job));}
+    }
+    #[cfg(test)]
+    mod process_tests{
+        use super::*;
+        #[test]
+        fn timed_out_worker_is_discarded_and_next_request_recovers(){
+            let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let mut client=Client::<u32,u32>::default();
+            let start=std::time::Instant::now();
+            let args=["-NoLogo","-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"];
+            assert_eq!(client.request_with(&exe,&args,42,128,128,Duration::from_millis(250)),Err(TransportError::Timeout));
+            assert!(client.session.is_none());
+            assert!(start.elapsed()<Duration::from_secs(5));
+            let script="$i=[Console]::OpenStandardInput(); $o=[Console]::OpenStandardOutput(); $b=New-Object byte[] 8; $n=0; while($n -lt 8){$k=$i.Read($b,$n,8-$n); if($k -le 0){exit 2}; $n+=$k}; $o.Write($b,0,8); $o.Flush()";
+            let args=["-NoLogo","-NoProfile","-NonInteractive","-Command",script];
+            assert_eq!(client.request_with(&exe,&args,42,128,128,Duration::from_secs(5)),Ok(42));
+            client.reset();assert!(client.session.is_none());
+        }
     }
 }
 #[cfg(windows)]

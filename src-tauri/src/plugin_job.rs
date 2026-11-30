@@ -19,6 +19,7 @@ impl Job{
         }
         Ok(job)
     }
+    pub fn terminate(&self){unsafe{windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0,1);}}
     pub fn attach(&self,child:&std::process::Child)->Result<(),String>{
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
@@ -35,5 +36,17 @@ pub struct Job;
 #[cfg(not(windows))]
 impl Job{
     pub fn new()->Result<Self,String>{Err("External plugin process containment is not available on this platform".into())}
+    pub fn terminate(&self){}
     pub fn attach(&self,_:&std::process::Child)->Result<(),String>{Err("Unsupported platform".into())}
+}
+
+/// Bound cleanup even if a native process does not signal its exit promptly.
+/// Dropping the associated job also requests termination of remaining descendants.
+pub fn stop_child(child:&mut std::process::Child,job:Option<&Job>){
+    if let Some(job)=job{job.terminate();}
+    let _=child.kill();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_millis(350);
+    while std::time::Instant::now()<deadline{
+        match child.try_wait(){Ok(None)=>std::thread::sleep(std::time::Duration::from_millis(10)),_=>break}
+    }
 }
