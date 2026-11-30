@@ -55,6 +55,7 @@ mod native{
         if !entry.registered{
             if unsafe{SHAppBarMessage(ABM_NEW,&mut abd)}==0{remove(handle);return Err("Shell refused AppBar registration".into());}
             entry.registered=true;
+            BARS.with(|bars|bars.borrow_mut().insert(handle,entry));
         }
         // Do not derive the proposal from the work area: it already excludes our existing reservation.
         abd.uEdge=match edge{Edge::Left=>ABE_LEFT,Edge::Top=>ABE_TOP,Edge::Right=>ABE_RIGHT,Edge::Bottom=>ABE_BOTTOM};

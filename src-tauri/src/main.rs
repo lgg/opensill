@@ -62,11 +62,52 @@ fn translate(text: String, target: String,prefs:tauri::State<'_,settings::Prefer
 }
 #[tauri::command]
 fn open_folder(text: String) -> Result<(), String> {
-    let p = std::path::Path::new(text.trim());
-    if !p.is_absolute() || text.trim().starts_with("\\\\") { return Err("Only local absolute paths are supported in this prototype".into()); }
+    let text=opensill_core::unquote_path(&text);
+    let p = std::path::Path::new(text);
+    if !p.is_absolute() || text.starts_with("\\\\") { return Err("Only local absolute paths are supported in this prototype".into()); }
     // Open a directory or its containing directory, never execute a selected file.
     let dir = if p.is_dir() { p } else if p.is_file() { p.parent().ok_or("No parent directory")? } else { return Err("Path not found".into()); };
     open::that_detached(dir).map_err(|e| e.to_string())
+}
+fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
+    let text=opensill_core::unquote_path(text);
+    let path=std::path::PathBuf::from(text);
+    if !path.is_absolute()||text.starts_with("\\\\")||!path.exists(){return Err("Choose an existing local absolute path".into());}
+    Ok(path)
+}
+#[tauri::command]
+fn reveal_path(text:String)->Result<(),String>{
+    let path=existing_local_path(&text)?;
+    if path.is_dir(){return open::that_detached(path).map_err(|e|e.to_string());}
+    #[cfg(windows)]{
+        let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
+        std::process::Command::new(std::path::PathBuf::from(root).join("explorer.exe")).arg("/select,").arg(path).spawn().map(|_|()).map_err(|e|e.to_string())
+    }
+    #[cfg(not(windows))]{open::that_detached(path.parent().ok_or("No parent directory")?).map_err(|e|e.to_string())}
+}
+#[tauri::command]
+async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let path=existing_local_path(&text)?;
+        if !path.is_file(){return Err("Not a file".into());}
+        // Never use the shell to launch unknown types, executables, scripts or shortcuts.
+        let allowed=["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
+        if !path.extension().is_some_and(|v|allowed.iter().any(|e|v.eq_ignore_ascii_case(e))){return Err("Use Reveal in Explorer for this file type".into());}
+        if !app.dialog().message(format!("Open this file in its default application?\n{}",path.display())).title("OpenSill — open document").buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(());}
+        open::that_detached(path).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn terminal_here(text:String)->Result<(),String>{
+    let path=existing_local_path(&text)?;
+    let cwd=if path.is_dir(){path}else{path.parent().ok_or("No parent directory")?.to_owned()};
+    // Start a normal interactive shell, without executing selected content.
+    #[cfg(windows)]{
+        use std::os::windows::process::CommandExt;
+        let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
+        std::process::Command::new(std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe")).current_dir(cwd).args(["-NoLogo","-NoProfile"]).creation_flags(0x00000010).spawn().map(|_|()).map_err(|e|e.to_string())
+    }
+    #[cfg(not(windows))]{let _=cwd;Err("Windows adapter only".into())}
 }
 #[tauri::command]
 fn transform_text(text: String, action: String) -> Result<String, String> {
@@ -414,7 +455,7 @@ fn main() {
         .manage(DialogBusy::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::context_images, files::save_clipboard_image, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![read_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, set_history_enabled, history_entries, history_copy, history_remove, history_clear, system_history, microphone, timer_elapsed, timer_toggle, media_key, get_settings, save_settings, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, active_application, show_actions, save_extensions, media_info, system_metrics, quick_launch, show_desktop, files::recognize_images, files::explorer_images, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){let _=window.set_focusable(false);}
         })

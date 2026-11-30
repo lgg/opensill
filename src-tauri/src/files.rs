@@ -1,10 +1,13 @@
-use std::{io::Write,path::{Path,PathBuf},sync::Mutex};
+use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex}};
 use opensill_core::images;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
-pub struct Files(Mutex<Vec<PathBuf>>);
+pub struct Files(Mutex<FileBatch>);
+#[derive(Clone,Default)]
+struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>}
+impl FileBatch{fn local(paths:Vec<PathBuf>)->Self{Self{paths,_temp:None}}}
 #[derive(Serialize)]
 pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
@@ -15,15 +18,15 @@ pub async fn choose_images(app:AppHandle)->Result<Vec<FileInfo>,String>{
         let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(Vec::new());};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
         if paths.len()>20||paths.iter().any(|p|!local(p)||!p.is_file()){return Err("Choose up to 20 local image files".into());}
-        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=paths.clone();Ok(info(&paths))
+        let state=app.state::<Files>();*state.0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths.clone());Ok(info(&paths))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()))}
+pub fn image_files(state:tauri::State<'_,Files>)->Vec<FileInfo>{info(&state.0.lock().unwrap_or_else(|e|e.into_inner()).paths)}
 #[tauri::command]
 pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8)->Result<Vec<String>,String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let paths=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();
+        let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(Vec::new());};
@@ -32,11 +35,11 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
         let mut output=Vec::new();
         if format=="pdf"{
             let mut imgs=Vec::new();let mut pixels=0u64;
-            for p in &paths {let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
+            for p in paths {let img=images::resize(images::load(p)?,width,height)?;pixels+=u64::from(img.width())*u64::from(img.height());if pixels>40_000_000{return Err("Total PDF image size exceeds limit".into());}imgs.push(img);}
             let bytes=images::pdf(&imgs,quality)?;
             output.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
         }else{
-            for p in &paths {
+            for p in paths {
                 let img=images::resize(images::load(p)?,width,height)?;
                 let bytes=images::encode(&img,&format,quality)?;
                 let stem=p.file_stem().unwrap_or_default().to_string_lossy();
@@ -70,7 +73,7 @@ mod tests{
 #[tauri::command]
 pub async fn recognize_images(app:AppHandle)->Result<String,String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let paths=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();
+        let batch=app.state::<Files>().0.lock().map_err(|_|"Files unavailable")?.clone();let paths=&batch.paths;
         if paths.is_empty(){return Err("Choose images first".into());}
         let mut text=String::new();
         for path in paths{
@@ -114,7 +117,7 @@ pub async fn explorer_images(app:AppHandle)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let paths=explorer_selected(hwnd)?;
         if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
-        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=paths;Ok::<(),String>(())
+        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     show_files(app).await
@@ -130,27 +133,44 @@ pub async fn context_images(app:AppHandle,paths:Vec<String>)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
         if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
-        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=paths;Ok::<(),String>(())
+        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch::local(paths);Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
     if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     show_files(app).await
 }
+fn clipboard_png(app:&AppHandle)->Result<Vec<u8>,String>{
+    let state=app.state::<crate::clipboard::ClipboardState>();
+    if !state.enabled()||!state.snapshot().image_available{return Err("No allowed clipboard image detected".into());}
+    let sequence=crate::clipboard::sequence();
+    if !crate::clipboard::image_allowed_now(&app.state::<crate::settings::Preferences>().get().excluded_apps){return Err("Clipboard image unavailable or private".into());}
+    let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
+    if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
+    if image.width.checked_mul(image.height).is_none_or(|n|n>40_000_000){return Err("Image exceeds size limit".into());}
+    let rgba=image::RgbaImage::from_raw(u32::try_from(image.width).map_err(|_|"Invalid width")?,u32::try_from(image.height).map_err(|_|"Invalid height")?,image.bytes.into_owned()).ok_or("Invalid image")?;
+    images::encode(&image::DynamicImage::ImageRgba8(rgba),"png",100)
+}
 #[tauri::command]
 pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let state=app.state::<crate::clipboard::ClipboardState>();
-        if !state.enabled()||!state.snapshot().image_available{return Err("No allowed clipboard image detected".into());}
-        // Verify the current payload and privacy markers again; never trust an old UI snapshot.
-        let sequence=crate::clipboard::sequence();
-        if !crate::clipboard::image_allowed_now(&app.state::<crate::settings::Preferences>().get().excluded_apps){return Err("Clipboard image unavailable or private".into());}
-        let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
-        if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
-        if image.width.checked_mul(image.height).is_none_or(|n|n>40_000_000){return Err("Image exceeds size limit".into());}
-        let rgba=image::RgbaImage::from_raw(u32::try_from(image.width).map_err(|_|"Invalid width")?,u32::try_from(image.height).map_err(|_|"Invalid height")?,image.bytes.into_owned()).ok_or("Invalid image")?;
-        let data=images::encode(&image::DynamicImage::ImageRgba8(rgba),"png",100)?;
+        let data=clipboard_png(&app)?;
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
         Ok(Some(write_new(&folder,"Clipboard-opensill","png",&data)?))
     }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn clipboard_image_tools(app:AppHandle)->Result<(),String>{
+    let handle=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let data=clipboard_png(&handle)?;
+        let temp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
+        let path=temp.path().join("Clipboard.png");
+        std::fs::write(&path,data).map_err(|e|e.to_string())?;
+        // In-flight OCR/convert tasks retain an Arc to the temporary input.
+        *handle.state::<Files>().0.lock().map_err(|_|"Files unavailable")?=FileBatch{paths:vec![path],_temp:Some(temp)};
+        Ok::<(),String>(())
+    }).await.map_err(|e|e.to_string())??;
+    if let Some(w)=app.get_webview_window("utility-files"){w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
+    show_files(app).await
 }

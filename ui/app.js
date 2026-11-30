@@ -58,7 +58,7 @@ function render() {
     button("Copy file paths",()=>invoke("copy_text",{text:paths.join("\n")}));
     if(paths.every(p=>/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(p)))button("Process copied images",()=>invoke("context_images",{paths}));
   }
-  if(snapshot.image_available)button("Save clipboard image",async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";});
+  if(snapshot.image_available){button("Process clipboard image",()=>invoke("clipboard_image_tools"));button("Save clipboard image",async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";});}
   if (snapshot.kind === "empty") return;
   const text = snapshot.text;
   button("AI actions…",()=>invoke("show_ai",{text}));
@@ -79,7 +79,14 @@ function render() {
       }
     } catch (_) {}
   }
-  if (snapshot.kind === "path"){button("Open folder", () => invoke("open_folder", {text}));if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(text.trim()))button("Process image",()=>invoke("context_images",{paths:[text.trim()]}));}
+  if (snapshot.kind === "path"){
+    const path=text.trim().replace(/^"(.*)"$/,"$1");
+    button("Open folder",()=>invoke("open_folder",{text:path}));
+    button("Reveal path",()=>invoke("reveal_path",{text:path}));
+    if(/\.(txt|md|log|json|csv|pdf|png|jpe?g|webp|bmp|gif|tiff?|mp3|wav|flac|mp4|mkv|docx|xlsx|pptx)$/i.test(path))button("Open document…",()=>invoke("open_document",{text:path}));
+    button("Terminal here",()=>invoke("terminal_here",{text:path}));
+    if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(path))button("Process image",()=>invoke("context_images",{paths:[path]}));
+  }
   if (snapshot.kind === "json") button("Format JSON", () => change("json",text));
   button("Base64 encode", () => change("base64_encode",text));
   button("Base64 decode", () => change("base64_decode",text));
