@@ -34,16 +34,19 @@ pub struct Settings {
     pub plugins: Vec<crate::actions::Manifest>,
     pub ai:crate::ai::AiConfig,
     pub shortcut:String,
+    pub excluded_apps:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into() } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect() } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
         match self.mode { Mode::Mirrored | Mode::FollowFocus => &self.default_profile,
             _ => self.profiles.get(id).unwrap_or(&self.default_profile) }
     }
+    pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
+        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.is_empty()||s.len()>260||s.contains(['\\','/','\0'])){return Err("Use executable basenames for capture exclusions".into());}
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80{return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
         if self.ai.model.len()>256{return Err("AI model name too long".into());}
@@ -89,7 +92,7 @@ mod tests {
         assert_eq!(s.profile("panel-a").edge,Edge::Bottom);
         s.mode=Mode::Independent;
         assert_eq!(s.profile("panel-a").edge,Edge::Left);
-        assert!(s.validate().is_ok());
+        assert!(s.validate().is_ok());assert!(s.excludes("KeePassXC.EXE"));assert!(!s.excludes("chrome.exe"));
         s.default_profile.thickness=0;
         assert!(s.validate().is_err());
     }

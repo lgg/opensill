@@ -51,8 +51,14 @@ impl ClipboardState {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         *snapshot = if self.enabled() { value } else { Snapshot::empty("paused") };
     }
-    pub fn start(&self, history: crate::history::History) {
+    pub fn start(&self, history: crate::history::History,app:tauri::AppHandle) {
+        use tauri::Manager;
         let state = self.clone();
+        let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<(Bundle,u64)>(4);
+        let writer=history.clone();
+        std::thread::spawn(move||while let Ok((bundle,generation))=record_rx.recv(){
+            if let Err(e)=writer.record_generation(&bundle,generation){eprintln!("History write failed: {e}");}
+        });
         let events=crate::clipboard_listener::start();
         std::thread::spawn(move || {
             let mut last = None;
@@ -60,6 +66,7 @@ impl ClipboardState {
             let mut observed_once = false;
             let mut was_enabled = false;
             let mut record_change = false;
+            let mut generation=history.generation();
             loop {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; }
@@ -67,7 +74,7 @@ impl ClipboardState {
                     let seq = sequence();
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     if force || seq != last {
-                        if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); }
+                        if seq != last { record_change = observed_once && seq.is_some() && history.enabled(); generation=history.generation(); }
                         else if force { record_change = false; }
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
@@ -76,13 +83,14 @@ impl ClipboardState {
                         retry = 0;
                     }
                     if state.snapshot().status == "reading" {
-                        match read_bundle(history.enabled() && record_change) {
+                        let prefs=app.state::<crate::settings::Preferences>().get();
+                        match read_bundle(history.enabled() && record_change,&prefs.excluded_apps) {
                             Ok((value,bundle)) => {
                                 // Discard a capture if the clipboard changed during read.
                                 if sequence() == seq && !state.refresh.load(Ordering::Acquire) {
                                     if record_change && state.enabled() && !bundle.parts.is_empty() {
                                         // No clipboard lock is held by this point. Failure never stops capture.
-                                        if let Err(e) = history.record_bundle(&bundle) { eprintln!("History record failed: {e}"); }
+                                        if record_tx.try_send((bundle,generation)).is_err(){eprintln!("Clipboard history queue full or unavailable");}
                                     }
                                     record_change = false;
                                     retry=0;
@@ -113,7 +121,7 @@ pub(crate) fn sequence() -> Option<u32> {
 fn sequence() -> Option<u32> { None }
 
 #[cfg(windows)]
-fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
+fn read_bundle(rich:bool,excluded:&[String])->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
@@ -127,6 +135,7 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
     let ids=["ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"].map(|s|{let w:Vec<_>=s.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(w.as_ptr())}});
     let kinds=if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
+    let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
     let mut bundle=Bundle::default();
     let image_available;
     {
@@ -136,7 +145,11 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
         for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
             let data=read(*id,64)?.unwrap_or_default();if data.len()<4||data[..4]==[0,0,0,0]{return Ok((Snapshot::empty("private clipboard"),bundle));}
         }}
-        image_available=[Format::Dib,Format::DibV5,Format::Png].iter().any(|f|{let id=crate::clipboard_formats::format_id(f);id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0});
+        let owner=unsafe{GetClipboardOwner()};
+        // Check the owner before requesting delayed-rendered content.
+        let name=crate::foreground::window_executable(owner as isize);
+        if !name.is_empty()&&excluded.iter().any(|v|v.eq_ignore_ascii_case(&name)){return Ok((Snapshot::empty("excluded application"),bundle));}
+        image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         let mut remaining=MAX_PAYLOAD;
         for (format,id) in formats{
             // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
@@ -162,7 +175,7 @@ fn read_bundle(rich:bool)->Result<(Snapshot,Bundle),()>{
     Ok((snapshot,bundle))
 }
 #[cfg(not(windows))]
-fn read_bundle(_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
+fn read_bundle(_:bool,_:&[String])->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +193,6 @@ mod tests {
     }
 }
 
-pub(crate) fn image_allowed_now()->bool{
-    read_bundle(false).is_ok_and(|(s,_)|s.image_available)
+pub(crate) fn image_allowed_now(excluded:&[String])->bool{
+    read_bundle(false,excluded).is_ok_and(|(s,_)|s.image_available)
 }

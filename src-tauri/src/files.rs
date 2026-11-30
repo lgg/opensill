@@ -142,7 +142,7 @@ pub async fn save_clipboard_image(app:AppHandle)->Result<Option<String>,String>{
         if !state.enabled()||!state.snapshot().image_available{return Err("No allowed clipboard image detected".into());}
         // Verify the current payload and privacy markers again; never trust an old UI snapshot.
         let sequence=crate::clipboard::sequence();
-        if !crate::clipboard::image_allowed_now(){return Err("Clipboard image unavailable or private".into());}
+        if !crate::clipboard::image_allowed_now(&app.state::<crate::settings::Preferences>().get().excluded_apps){return Err("Clipboard image unavailable or private".into());}
         let image=arboard::Clipboard::new().and_then(|mut c|c.get_image()).map_err(|e|e.to_string())?;
         if crate::clipboard::sequence()!=sequence||!state.enabled(){return Err("Clipboard changed; retry".into());}
         if image.width.checked_mul(image.height).is_none_or(|n|n>40_000_000){return Err("Image exceeds size limit".into());}

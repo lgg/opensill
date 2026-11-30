@@ -4,12 +4,12 @@ use serde::Serialize;
 use sha2::{Digest,Sha256};
 use bincode::Options;
 use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
-use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{SystemTime,UNIX_EPOCH}};
+use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 const MAX_ITEMS:i64=100;
 const TTL:i64=7*24*60*60;
 const MAX_DB_BYTES:i64=64*1024*1024;
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>}
+pub struct History{inner:Arc<Mutex<Option<PathBuf>>>,enabled:Arc<AtomicBool>,generation:Arc<AtomicU64>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -43,12 +43,14 @@ fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
 impl History{
     pub fn init(&self,dir:PathBuf)->Result<(),String>{std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;*self.inner.lock().map_err(|_|"History unavailable")?=Some(dir.join("clipboard.sqlite3"));Ok(())}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
-    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;self.enabled.store(enabled,Ordering::Release);Ok(())}
+    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{let _guard=self.inner.lock().map_err(|_|"History unavailable")?;if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}Ok(())}
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{let guard=self.inner.lock().map_err(|_|"History unavailable")?;let mut db=connect(guard.as_ref().ok_or("History unavailable")?)?;op(&mut db)}
-    pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{
-        if !self.enabled(){return Ok(());}
+    pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
+    pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
+    pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{
+        if !self.enabled()||self.generation()!=generation{return Ok(());}
         self.with_db(|db|{
-            if !self.enabled(){return Ok(());}
+            if !self.enabled()||self.generation()!=generation{return Ok(());}
             let tx=db.transaction().map_err(|e|e.to_string())?;
             insert(&tx,bundle,now())?;
             tx.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[MAX_ITEMS]).map_err(|e|e.to_string())?;
@@ -64,7 +66,7 @@ impl History{
     })}
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
     pub fn remove(&self,id:i64)->Result<(),String>{self.with_db(|db|db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map(|_|()).map_err(|e|e.to_string()))}
-    pub fn clear(&self)->Result<(),String>{self.with_db(|db|db.execute("DELETE FROM history_v2",[]).map(|_|()).map_err(|e|e.to_string()))}
+    pub fn clear(&self)->Result<(),String>{self.with_db(|db|{self.generation.fetch_add(1,Ordering::AcqRel);db.execute("DELETE FROM history_v2",[]).map(|_|()).map_err(|e|e.to_string())})}
 }
 #[cfg(test)]
 mod tests{
@@ -75,6 +77,6 @@ mod tests{
         for i in 0..105{h.record_bundle(&Bundle::text(&format!("value {i}"))).unwrap();}
         h.record_bundle(&Bundle::text("value 103")).unwrap();let rows=h.entries().unwrap();assert_eq!(rows.len(),100);assert_eq!(rows[0].preview,"value 103");
         assert_eq!(h.get(rows[0].id).unwrap().plain_text().as_deref(),Some("value 103"));h.remove(rows[0].id).unwrap();assert_eq!(h.entries().unwrap().len(),99);
-        h.set_enabled(false).unwrap();h.record_bundle(&Bundle::text("secret")).unwrap();assert_eq!(h.entries().unwrap().len(),99);h.clear().unwrap();assert!(h.entries().unwrap().is_empty());
+        h.set_enabled(false).unwrap();h.record_bundle(&Bundle::text("secret")).unwrap();assert_eq!(h.entries().unwrap().len(),99);let generation=h.generation();h.clear().unwrap();h.set_enabled(true).unwrap();h.record_generation(&Bundle::text("stale"),generation).unwrap();assert!(h.entries().unwrap().is_empty());
     }
 }

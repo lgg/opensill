@@ -277,12 +277,13 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         if new!=old{register_shortcut(&clone,&new)?;}
         let result=prefs.update(|s|{
             s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
-            s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortcut=new.clone();
+            s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.excluded_apps=value.excluded_apps;s.shortcut=new.clone();
         });
         if result.is_err()&&new!=old{let _=clone.global_shortcut().unregister(new.as_str());}
         if result.is_ok()&&new!=old{let _=clone.global_shortcut().unregister(old.as_str());}
         result
     }).await.map_err(|e|e.to_string())??;
+    app.state::<clipboard::ClipboardState>().refresh();
     let handle=app.clone();
     app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())
 }
@@ -427,8 +428,8 @@ fn main() {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 if let Err(e) = history.init(dir) { eprintln!("History initialization failed: {e}"); }
             }
-            app.state::<clipboard::ClipboardState>().start(history.inner().clone());
-            app.state::<selection::SelectionState>().start();
+            app.state::<clipboard::ClipboardState>().start(history.inner().clone(),app.handle().clone());
+            app.state::<selection::SelectionState>().start(app.handle().clone());
             app.state::<desktop::Desktop>().start();
             timer::Countdown::worker(app.handle().clone());
             app.state::<media_state::MediaState>().start();

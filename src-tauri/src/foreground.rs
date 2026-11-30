@@ -1,8 +1,13 @@
 #[cfg(windows)]
 pub fn executable()->String{
-    use windows_sys::Win32::{UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowThreadProcessId},System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION},Foundation::CloseHandle};
+    let w=unsafe{windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()};
+    window_executable(w as isize)
+}
+#[cfg(windows)]
+pub fn window_executable(handle:isize)->String{
+    use windows_sys::Win32::{UI::WindowsAndMessaging::GetWindowThreadProcessId,System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION},Foundation::{CloseHandle,HWND}};
     unsafe{
-        let window=GetForegroundWindow();if window.is_null(){return String::new();}
+        let window=handle as HWND;if window.is_null(){return String::new();}
         let mut pid=0;GetWindowThreadProcessId(window,&mut pid);
         if pid==0||pid==std::process::id(){return String::new();}
         let process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);if process.is_null(){return String::new();}
@@ -15,6 +20,8 @@ pub fn executable()->String{
 }
 #[cfg(not(windows))]
 pub fn executable()->String{String::new()}
+#[cfg(not(windows))]
+pub fn window_executable(_:isize)->String{String::new()}
 
 #[cfg(windows)]
 pub fn explorer_window()->Option<isize>{

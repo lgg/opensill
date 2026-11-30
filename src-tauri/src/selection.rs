@@ -30,13 +30,16 @@ impl SelectionState {
         *slot = if self.enabled() { value.map(|s|(Instant::now(),s)) } else { None };
     }
     #[cfg(windows)]
-    pub fn start(&self) {
+    pub fn start(&self,app:tauri::AppHandle) {
         use uiautomation::{UIAutomation, patterns::UITextPattern};
+        use tauri::Manager;
         let state = self.clone();
         std::thread::spawn(move || {
             let mut automation = None;
             loop {
                 if state.enabled() {
+                    let prefs=app.state::<crate::settings::Preferences>().get();
+                    if prefs.excludes(&crate::foreground::executable()){state.publish(None);std::thread::sleep(Duration::from_millis(450));continue;}
                     if automation.is_none() { automation = UIAutomation::new().ok(); }
                     let captured = automation.as_ref().and_then(|a| {
                         let element = a.get_focused_element().ok()?;
@@ -61,7 +64,7 @@ impl SelectionState {
         });
     }
     #[cfg(not(windows))]
-    pub fn start(&self) {}
+    pub fn start(&self,_:tauri::AppHandle) {}
 }
 #[cfg(test)]
 mod tests {
