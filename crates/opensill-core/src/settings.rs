@@ -11,17 +11,31 @@ pub enum Mode { #[default] Mirrored, Independent, FollowFocus, Hybrid }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all="snake_case")]
 pub enum Theme { #[default] Dark, Light }
+#[derive(Debug,Clone,Copy,Default,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Accent{#[default] Blue,Teal,Violet,Amber,Rose}
+#[derive(Debug,Clone,Copy,Default,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Density{#[default] Comfortable,Compact}
+#[derive(Debug,Clone,Copy,Default,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Surface{Solid,#[default] Glass,Translucent}
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Hash)]
+#[serde(rename_all="snake_case")]
+pub enum Widget{Desktop,Custom,Files,Call,Clipboard,Media}
+pub const DEFAULT_WIDGETS:[Widget;6]=[Widget::Desktop,Widget::Custom,Widget::Files,Widget::Call,Widget::Clipboard,Widget::Media];
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Profile {
     pub enabled: bool, pub edge: Edge, pub thickness: u32, pub theme: Theme,
+    pub accent:Accent,pub density:Density,pub surface:Surface,pub widget_order:Vec<Widget>,pub prefer_selection:bool,
     pub autohide:bool,
     pub reserve_space:bool,
     pub show_media: bool, pub show_clipboard: bool, pub show_context: bool,
     pub show_call:bool, pub show_clock:bool, pub show_desktop:bool, pub show_files:bool, pub context_first:bool,
 }
 impl Default for Profile {
-    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
+    fn default() -> Self { Self { enabled:true,edge:Edge::Bottom,thickness:92,theme:Theme::Dark,accent:Default::default(),density:Default::default(),surface:Default::default(),widget_order:DEFAULT_WIDGETS.to_vec(),prefer_selection:true,autohide:false,reserve_space:false,show_media:true,show_clipboard:true,show_context:true,show_call:true,show_clock:true,show_desktop:true,show_files:true,context_first:true } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -47,6 +61,10 @@ impl Settings {
         match self.mode { Mode::Mirrored | Mode::FollowFocus => &self.default_profile,
             _ => self.profiles.get(id).unwrap_or(&self.default_profile) }
     }
+    pub fn set_panel_source(&mut self,id:&str,prefer_selection:bool){
+        match self.mode{Mode::Mirrored|Mode::FollowFocus=>self.default_profile.prefer_selection=prefer_selection,
+            _=>{let default=self.default_profile.clone();self.profiles.entry(id.to_owned()).or_insert(default).prefer_selection=prefer_selection;}}
+    }
     pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
     pub fn validate(&self)->Result<(),String> {
         if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.is_empty()||s.len()>260||s.contains(['\\','/','\0'])){return Err("Use executable basenames for capture exclusions".into());}
@@ -56,6 +74,7 @@ impl Settings {
         if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
+            if p.widget_order.len()!=DEFAULT_WIDGETS.len()||DEFAULT_WIDGETS.iter().any(|w|!p.widget_order.contains(w)){return Err("Widget order must contain each group exactly once".into());}
             if p.autohide&&p.reserve_space{return Err("Auto-hide and reserved desktop space are mutually exclusive".into());}
             if !(64..=320).contains(&p.thickness) {return Err("Panel thickness must be 64–320 logical pixels".into());}
         }
@@ -103,4 +122,16 @@ mod tests {
         s.default_profile.thickness=0;
         assert!(s.validate().is_err());
     }
+}
+
+#[cfg(test)]
+mod profile_tests{
+    use super::*;
+    #[test]fn source_policy_follows_mode(){
+        let mut s=Settings::default();s.set_panel_source("panel-a",false);
+        assert!(!s.profile("panel-b").prefer_selection);
+        s.mode=Mode::Independent;s.set_panel_source("panel-a",true);
+        assert!(s.profile("panel-a").prefer_selection);assert!(!s.profile("panel-b").prefer_selection);
+    }
+    #[test]fn rejects_duplicate_widget_groups(){let mut s=Settings::default();s.default_profile.widget_order[0]=Widget::Media;assert!(s.validate().is_err());}
 }

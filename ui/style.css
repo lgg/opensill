@@ -4,3 +4,30 @@ body[data-theme="light"]{color:#172b43}body[data-theme="light"] main{background:
 .action-strip{display:flex;gap:8px;align-items:center;min-height:28px;overflow-x:auto;flex-shrink:0;scrollbar-width:thin}.action-strip .actions{overflow:visible;flex-shrink:0;gap:5px}.action-strip .actions:empty{display:none}.action-strip #actions button{background:#284e6a;border-color:#507b98}.action-strip #actions button:hover,.action-strip #actions button:focus-visible{background:#3c6c8a}.widgets{border-left:1px solid #52647c;padding-left:8px}.actions:empty+.widgets{border:0;padding:0}.top{scrollbar-width:thin}.top button{flex-shrink:0}button:focus-visible{outline:2px solid #91caff;outline-offset:-2px}body[data-theme="light"] .action-strip #actions button{background:#cce3f5;color:#142d43;border-color:#81a6c1}body[data-edge="left"] .action-strip,body[data-edge="right"] .action-strip{flex-direction:column;align-items:stretch;overflow:visible}body[data-edge="left"] .widgets,body[data-edge="right"] .widgets{border-left:0;padding-left:0;border-top:1px solid #52647c;padding-top:8px}
 
 [hidden]{display:none!important}body[data-context-first="false"] #widgets{order:-1;border-left:0;padding-left:0}body[data-context-first="false"] #actions{border-left:1px solid #52647c;padding-left:8px}body[data-context-first="false"] #widgets:empty{display:none}
+
+/* Profile-driven appearance; no remote assets or framework runtime. */
+body{--accent:#8cc9ff;--action-bg:#284e6a;--action-border:#507b98;--action-hover:#3c6c8a;--surface:rgba(21,27,40,.94);--ink:#edf3fb}
+body[data-theme="light"]{--surface:rgba(237,244,252,.96);--ink:#172b43;--accent:#195b89;--action-bg:#cce3f5;--action-border:#81a6c1;--action-hover:#b7d5eb}
+body[data-accent="teal"]{--accent:#67e8d1;--action-bg:#174d50;--action-border:#3d8e86;--action-hover:#246b68}
+body[data-accent="violet"]{--accent:#d1b4ff;--action-bg:#48376b;--action-border:#8064a9;--action-hover:#624a8e}
+body[data-accent="amber"]{--accent:#ffd28a;--action-bg:#5b4829;--action-border:#95743b;--action-hover:#785d34}
+body[data-accent="rose"]{--accent:#ffb5ce;--action-bg:#603b50;--action-border:#a26485;--action-hover:#804e6a}
+body[data-theme="light"][data-accent="teal"]{--accent:#126e66;--action-bg:#c4ebe2;--action-border:#69b3a5;--action-hover:#acdcd2}
+body[data-theme="light"][data-accent="violet"]{--accent:#6546a1;--action-bg:#e3daf7;--action-border:#a992d1;--action-hover:#d4c6ee}
+body[data-theme="light"][data-accent="amber"]{--accent:#805514;--action-bg:#f3e4c4;--action-border:#c9a867;--action-hover:#ead7af}
+body[data-theme="light"][data-accent="rose"]{--accent:#a13661;--action-bg:#f6dce7;--action-border:#d193ae;--action-hover:#efcbdc}
+body[data-surface="solid"]{--surface:#151b28}body[data-theme="light"][data-surface="solid"]{--surface:#edf4fc}
+body[data-surface="translucent"]{--surface:rgba(21,27,40,.79)}body[data-theme="light"][data-surface="translucent"]{--surface:rgba(237,244,252,.82)}
+body main,body[data-theme="light"] main{background:var(--surface);color:var(--ink);border-radius:11px}
+body strong,body[data-theme="light"] strong{color:var(--accent)}
+body .action-strip #actions button,body[data-theme="light"] .action-strip #actions button{background:var(--action-bg);border-color:var(--action-border);color:var(--ink)}
+body .action-strip #actions button:hover,body .action-strip #actions button:focus-visible,body[data-theme="light"] .action-strip #actions button:hover{background:var(--action-hover)}
+button:focus-visible{outline-color:var(--accent)}
+body[data-density="compact"] main{padding:3px 6px;gap:2px}
+body[data-density="compact"] button{font-size:12px;padding:2px 6px;border-radius:4px}
+body[data-density="compact"] .top,body[data-density="compact"] .actions,body[data-density="compact"] .action-strip{min-height:22px;gap:4px}
+.media-title{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent)}
+.top strong{letter-spacing:.02em;flex-shrink:0}.top time{flex-shrink:0;font-variant-numeric:tabular-nums}
+#status{min-height:13px;flex-shrink:0}.action-strip{overscroll-behavior-x:contain}
+@media (max-height:70px){body main{padding:3px 6px;gap:2px}body .top,body .actions,body .action-strip{min-height:21px}body button{padding:2px 6px;font-size:12px}body #status{min-height:11px;font-size:10px}}
+body[data-edge="left"] .media-title,body[data-edge="right"] .media-title{white-space:normal;overflow-wrap:anywhere;max-width:100%}

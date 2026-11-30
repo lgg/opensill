@@ -40,13 +40,14 @@ pub struct PanelContext{
     pub clipboard_enabled:bool,
     pub selection_enabled:bool,
     pub history_enabled:bool,
+    pub prefer_selection:bool,
     pub executable:String,
     pub actions:Vec<Available>,
     pub builtins:Vec<opensill_core::builtins::Item>,
     pub call_control:Option<String>,
 }
 #[tauri::command]
-pub fn panel_context(app:AppHandle,window:WebviewWindow,prefer_selection:bool)->PanelContext{
+pub fn panel_context(app:AppHandle,window:WebviewWindow)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
     let selected=app.state::<SelectionState>();
     let live=crate::foreground::target();
@@ -54,6 +55,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,prefer_selection:bool)->
     let target=live.or_else(||frozen.as_ref().map(|s|s.target));
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
     let prefs=app.state::<Preferences>().get();
+    let prefer_selection=prefs.profile(window.label()).prefer_selection;
     let selection=if prefer_selection&&selected.enabled()&&target.is_some()&&!prefs.excludes(&executable){
         match &frozen{Some(s)=>s.selection.clone(),None=>selected.for_target(target)}
     }else{None};
@@ -64,5 +66,5 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,prefer_selection:bool)->
     let call_control=opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned());
     let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
     let builtins=opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups});
-    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),history_enabled:app.state::<crate::history::History>().enabled(),executable,actions,builtins,call_control}
+    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,executable,actions,builtins,call_control}
 }

@@ -33,23 +33,19 @@ function render() {
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
-  if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
-  button("Custom actions",()=>invoke("show_actions"));
-  if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));
-  if(profile.show_call!==false&&callControl){const executable=activeApp;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable})?"Shortcut sent to "+executable:"Cancelled";});}
-  if(profile.show_clipboard){
-  button("Clipboard history", () => invoke("show_history"));
-  button("Windows history (Win+V)", () => invoke("system_history"));
-  }
-  if(profile.show_media){
-  if(mediaTitle){const span=document.createElement("span");span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
-  button("Previous", () => invoke("media_key",{action:"previous"}));
-  button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
-  button("Next", () => invoke("media_key",{action:"next"}));
-  button("Volume −", () => invoke("media_key",{action:"volume_down"}));
-  button("Volume +", () => invoke("media_key",{action:"volume_up"}));
-  button("Speaker mute", () => invoke("media_key",{action:"mute"}));
-  }
+  const widgets={
+    desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));},
+    custom:()=>button("Custom actions",()=>invoke("show_actions")),
+    files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
+    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable})?"Shortcut sent to "+executable:"Cancelled";});}},
+    clipboard:()=>{if(profile.show_clipboard){button("Clipboard history",()=>invoke("show_history"));button("Windows history (Win+V)",()=>invoke("system_history"));}},
+    media:()=>{if(profile.show_media){
+      if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
+      button("Previous",()=>invoke("media_key",{action:"previous"}));button("Play / pause",()=>invoke("media_key",{action:"play_pause"}));button("Next",()=>invoke("media_key",{action:"next"}));
+      button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));button("Speaker mute",()=>invoke("media_key",{action:"mute"}));
+    }}
+  };
+  for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media"])widgets[key]?.();
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
@@ -89,9 +85,10 @@ async function poll() {
   if (polling || busy || Date.now() < pointerUntil || document.hidden) return;
   polling = true;
   try {
-    const data=await invoke("panel_context",{preferSelection});
+    const data=await invoke("panel_context");
     const {snapshot:next,clipboard_enabled:enabled,selection_enabled:selectionEnabled,executable,actions,builtins,call_control:control,history_enabled:historyEnabled}=data;
     if (busy || Date.now() < pointerUntil) return;
+    preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
@@ -114,13 +111,13 @@ $("selection").addEventListener("click", () => run(async () => {
   await invoke("set_selection_enabled",{enabled:!selection});
   snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = ""; render();
 }));
-$("source").addEventListener("click", () => {
-  preferSelection = !preferSelection; signature = "";
-  $("source").textContent = preferSelection ? "Prefer selection" : "Clipboard only";
-  poll();
-});
+$("source").addEventListener("click",()=>run(async()=>{
+  await invoke("set_panel_source",{preferSelection:!preferSelection});signature="";
+  preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
+  snapshot={text:"",kind:"empty"};builtinActions=[];customActions=[];render();
+}));
 $("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
-async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.edge=p.edge;document.body.dataset.contextFirst=String(p.context_first!==false);$("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;render();}catch(e){$("status").textContent=String(e);}}
+async function loadConfig(){try{const [p,t]=await invoke("panel_config");const key=JSON.stringify([p,t]);if(key===configKey||busy||Date.now()<pointerUntil)return;configKey=key;profile=p;targetLanguage=t;document.body.dataset.theme=p.theme;document.body.dataset.accent=p.accent||"blue";document.body.dataset.density=p.density||"comfortable";document.body.dataset.surface=p.surface||"glass";document.body.dataset.edge=p.edge;document.body.dataset.contextFirst=String(p.context_first!==false);$("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;render();}catch(e){$("status").textContent=String(e);}}
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
