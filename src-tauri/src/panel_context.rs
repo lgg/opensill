@@ -34,38 +34,87 @@ pub fn action_target(app:&AppHandle)->Option<isize>{
     let state=app.state::<KeyboardContext>();
     app.webview_windows().into_values().find_map(|w|state.for_panel(&w).map(|s|s.target))
 }
+
+fn token(hwnd:isize)->Option<String>{
+    let pid=crate::foreground::window_pid(hwnd)?;
+    Some(format!("{hwnd:x}:{pid:x}"))
+}
+pub fn checked_target(app:&AppHandle,expected:Option<&str>)->Result<isize,String>{
+    let hwnd=action_target(app).ok_or("No active target window")?;
+    let actual=token(hwnd).ok_or("Target window closed")?;
+    if expected!=Some(actual.as_str()){return Err("Target changed. Refresh the panel and try again.".into());}
+    Ok(hwnd)
+}
+#[derive(Serialize)]
+pub struct ContextData{
+    pub snapshot:Snapshot,
+    pub executable:String,
+    pub target_token:Option<String>,
+    pub actions:Vec<Available>,
+    pub builtins:Vec<opensill_core::builtins::Item>,
+    pub call_control:Option<String>,
+}
 #[derive(Serialize)]
 pub struct PanelContext{
-    pub snapshot:Snapshot,
+    pub context_stamp:String,
+    pub context:Option<ContextData>,
+    pub profile:opensill_core::settings::Profile,
     pub clipboard_enabled:bool,
     pub selection_enabled:bool,
     pub selection_status:&'static str,
     pub history_enabled:bool,
     pub prefer_selection:bool,
-    pub executable:String,
-    pub actions:Vec<Available>,
-    pub builtins:Vec<opensill_core::builtins::Item>,
-    pub call_control:Option<String>,
+    pub media:crate::media_state::Status,
+    pub call_elapsed:Option<u64>,
+}
+fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool)->String{
+    use std::hash::{Hash,Hasher};
+    let mut h=std::collections::hash_map::DefaultHasher::new();
+    snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);
+    // Local redraw optimization only; this fingerprint is not an authorization token.
+    format!("{:016x}",h.finish())
 }
 #[tauri::command]
-pub fn panel_context(app:AppHandle,window:WebviewWindow)->PanelContext{
+pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<String>)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
     let selected=app.state::<SelectionState>();
     let live=crate::foreground::target();
     let frozen=if live.is_none(){app.state::<KeyboardContext>().for_panel(&window)}else{None};
     let target=live.or_else(||frozen.as_ref().map(|s|s.target));
+    let identity=target.and_then(token);
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
-    let prefs=app.state::<Preferences>().get();
-    let prefer_selection=prefs.profile(window.label()).prefer_selection;
-    let selection=if prefer_selection&&selected.enabled()&&target.is_some()&&!prefs.excludes(&executable){
+    let (prefs,revision)=app.state::<Preferences>().shared();
+    let mut profile=prefs.profile(window.label()).clone();
+    if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
+    let prefer_selection=profile.prefer_selection;
+    let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
         match &frozen{Some(s)if s.selection_epoch==selected.generation()=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target)}
     }else{None};
-    let same=live==crate::foreground::target()&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
-    if !same{executable.clear();}
-    let snapshot=if same{selection.unwrap_or_else(||clipboard.current())}else{clipboard.current()};
-    let actions=actions::matching_actions(&app,&snapshot.text,&snapshot.files,&executable);
-    let call_control=opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned());
-    let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
-    let builtins=opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups});
-    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,executable,actions,builtins,call_control}
+    let same=live==crate::foreground::target()&&target.and_then(token)==identity&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
+    let target_token=if same{identity}else{executable.clear();None};
+    let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
+        else if same{selection.unwrap_or_else(||clipboard.current())}else{clipboard.current()};
+    let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context);
+    let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
+        let actions=if profile.show_context{actions::matching_actions_at(&app,&prefs,revision,&snapshot.text,&executable)}else{Vec::new()};
+        let call_control=if target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
+        let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
+        let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
+        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control})
+    };
+    PanelContext{context_stamp,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
+        history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),
+        call_elapsed:app.state::<crate::timer::CallTimer>().elapsed()}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn stamp_changes_with_target_and_settings(){
+        let s=Snapshot::empty("waiting");
+        let a=stamp(&s,"notepad.exe",Some("1:2"),1,true);
+        assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),2,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,false));
+    }
 }

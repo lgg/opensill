@@ -43,8 +43,8 @@ async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"}];
- const context={snapshot,clipboard_enabled:true,selection_enabled:true,history_enabled:false,executable:"chrome.exe",actions:[],builtins,call_control:null};
- const responses={panel_context:context,panel_config:[{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},"ru"],microphone:false,timer_elapsed:null,media_info:{},transform_text:"digest"};
+ const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
+ const responses={panel_context:context,transform_text:"digest"};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
@@ -55,9 +55,14 @@ async function panelSmoke(page){
  await click("SHA-256");ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="sha256"),"transform missing");
  ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="digest"),"transform result not copied");
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
- responses.panel_context={...context,snapshot:{text:"",kind:"empty",status:"paused"},builtins:[],clipboard_enabled:false};
+ responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused"},builtins:[]},clipboard_enabled:false};
  await api.poll();ensure(nodes.get("capture").textContent==="Resume clipboard","pause status not synchronized");
- return 6;
+ const before=nodes.get("actions").children;
+ responses.panel_context={...responses.panel_context,context:null};
+ await api.poll();ensure(nodes.get("actions").children===before,"unchanged context rebuilt the toolbar");
+ ensure(calls.filter(c=>c.cmd==="panel_context").at(-1).args.knownContext==="paused","context fingerprint not returned");
+ ensure(!calls.some(c=>["panel_config","media_info","timer_elapsed"].includes(c.cmd)),"extra polling requests remain");
+ return 9;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

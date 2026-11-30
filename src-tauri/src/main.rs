@@ -437,9 +437,9 @@ async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn end_call(app:tauri::AppHandle,executable:String)->Result<bool,String>{
+async fn end_call(app:tauri::AppHandle,executable:String,target_token:String)->Result<bool,String>{
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
-    let target=panel_context::action_target(&app).ok_or("No active target window")?;
+    let target=panel_context::checked_target(&app,Some(&target_token))?;
     let pid=foreground::window_pid(target).ok_or("Target window closed")?;
     if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
     tauri::async_runtime::spawn_blocking(move||{

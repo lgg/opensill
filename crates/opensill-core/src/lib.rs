@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextKind { Empty, Text, Url, Path, Json }
 

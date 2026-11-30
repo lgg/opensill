@@ -196,8 +196,9 @@ async fn show_paths(app:AppHandle)->Result<(),String>{
     tauri::WebviewWindowBuilder::new(&app,"utility-paths",tauri::WebviewUrl::App("paths.html".into())).title("OpenSill — Selected files").inner_size(640.,510.).build().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
-pub async fn explorer_paths(app:AppHandle)->Result<(),String>{
-    let hwnd=crate::panel_context::action_target(&app).filter(|h|crate::foreground::window_executable(*h).eq_ignore_ascii_case("explorer.exe")).ok_or("Focus File Explorer and select files or folders")?;
+pub async fn explorer_paths(app:AppHandle,target_token:String)->Result<(),String>{
+    let hwnd=crate::panel_context::checked_target(&app,Some(&target_token))?;
+    if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select files or folders".into());}
     let pid=crate::foreground::window_pid(hwnd).ok_or("Explorer window closed")?;
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{

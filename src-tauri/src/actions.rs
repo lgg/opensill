@@ -5,10 +5,10 @@ use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 use crate::settings::Preferences;
 #[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
-fn rules(app:&AppHandle)->Vec<(String,Rule)>{
-    let settings=app.state::<Preferences>().get();
-    let mut out:Vec<_>=settings.actions.into_iter().filter(|r|r.enabled).map(|r|(format!("custom:{}",r.id),r)).collect();
-    for p in settings.plugins.into_iter().filter(|p|p.enabled){for r in p.actions.into_iter().filter(|r|r.enabled){out.push((format!("plugin:{}:{}",p.id,r.id),r));}}
+fn rules(app:&AppHandle)->Vec<(String,Rule)>{rules_from(&app.state::<Preferences>().shared().0)}
+fn rules_from(settings:&opensill_core::settings::Settings)->Vec<(String,Rule)>{
+    let mut out:Vec<_>=settings.actions.iter().cloned().filter(|r|r.enabled).map(|r|(format!("custom:{}",r.id),r)).collect();
+    for p in settings.plugins.iter().filter(|p|p.enabled){for r in p.actions.iter().cloned().filter(|r|r.enabled){out.push((format!("plugin:{}:{}",p.id,r.id),r));}}
     out
 }
 #[tauri::command]
@@ -16,24 +16,34 @@ pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Avail
     matching_actions(&app,&text,&[],&executable)
 }
 #[derive(Default)]
-pub struct ActionCatalog(std::sync::Mutex<(Vec<(String,Rule)>,Vec<Option<opensill_core::actions::CompiledPattern>>)>);
+pub struct ActionCatalog(std::sync::Mutex<(Option<u64>,Vec<(String,Rule)>,Vec<Option<opensill_core::actions::CompiledPattern>>)>);
 pub(crate) fn matching_actions(app:&AppHandle,text:&str,_files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
+    let (settings,revision)=app.state::<Preferences>().shared();
+    matching_actions_at(app,&settings,revision,text,executable)
+}
+pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,executable:&str)->Vec<Available>{
+    if text.len()>256*1024{return Vec::new();}
     let c=Context{text,kind:classify(text),executable};
-    let current=rules(app);
     let catalog=app.state::<ActionCatalog>();
     let mut cache=catalog.0.lock().unwrap_or_else(|e|e.into_inner());
-    if cache.0!=current{
+    if cache.0!=Some(revision){
+        let current=rules_from(settings);
         let compiled=current.iter().map(|(_,r)|match &r.trigger{actions::Trigger::TextRegex{pattern}=>actions::compile_pattern(pattern).ok(),_=>None}).collect();
-        *cache=(current,compiled);
+        *cache=(Some(revision),current,compiled);
     }
-    cache.0.iter().zip(&cache.1).filter(|((_,r),regex)|r.matches_compiled(&c,regex.as_ref())).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
+    cache.1.iter().zip(&cache.2).filter(|((_,r),regex)|r.matches_compiled(&c,regex.as_ref())).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)->Result<(),String>{
+pub async fn run_action(app:AppHandle,key:String,text:String,executable:String,target_token:Option<String>)->Result<(),String>{
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
     r.validate()?;
     if !r.matches(&Context{text:&text,kind:classify(&text),executable:&executable}){return Err("Context no longer matches".into());}
+    let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
+        let target=crate::panel_context::checked_target(&app,target_token.as_deref())?;
+        if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
+        Some(target)
+    }else{None};
     match r.action{
         Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,text,instruction).await,
         Action::PowerShell{template}=>crate::confirm_terminal(app,template).await.map(|_|()),
@@ -64,7 +74,7 @@ pub async fn run_action(app:AppHandle,key:String,text:String,executable:String)-
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
-                    let target=crate::panel_context::action_target(&app).ok_or("No target window")?;
+                    let target=exact_target.ok_or("No target window")?;
                     let pid=crate::foreground::window_pid(target).ok_or("Target window closed")?;
                     if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
                     if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming.")){return Ok(());}

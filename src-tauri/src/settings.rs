@@ -1,49 +1,68 @@
 use opensill_core::settings::Settings;
-use std::{io::Write,path::PathBuf,sync::Mutex};
+use std::{io::Write,path::PathBuf,sync::{Arc,Mutex,RwLock}};
 #[derive(Default)]
-pub struct Preferences(Mutex<(Option<PathBuf>,Settings)>);
-impl Preferences {
-    pub fn init(&self, dir:PathBuf)->Result<(),String>{
+pub struct Preferences{
+    state:RwLock<(Arc<Settings>,u64)>,
+    path:Mutex<Option<PathBuf>>,
+    writer:Mutex<()>,
+}
+impl Preferences{
+    pub fn init(&self,dir:PathBuf)->Result<(),String>{
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         let path=dir.join("settings.json");
-        let mut state=self.0.lock().map_err(|_|"Settings unavailable")?;
-        state.0=Some(path.clone());
-        if path.exists() {
+        *self.path.lock().map_err(|_|"Settings unavailable")?=Some(path.clone());
+        if path.exists(){
             let bytes=std::fs::read(&path).map_err(|e|e.to_string())?;
-            if bytes.len()>256*1024 {return Err("Settings file too large".into());}
+            if bytes.len()>256*1024{return Err("Settings file too large".into());}
             let value:Settings=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-            value.validate()?;state.1=value;
+            value.validate()?;self.publish(value);
         }
         Ok(())
     }
-    pub fn get(&self)->Settings{self.0.lock().unwrap_or_else(|e|e.into_inner()).1.clone()}
+    pub fn shared(&self)->(Arc<Settings>,u64){
+        self.state.read().unwrap_or_else(|e|e.into_inner()).clone()
+    }
+    pub fn get(&self)->Settings{(*self.shared().0).clone()}
     pub fn update(&self,edit:impl FnOnce(&mut Settings))->Result<(),String>{
-        let mut state=self.0.lock().map_err(|_|"Settings unavailable")?;
-        let mut value=state.1.clone();edit(&mut value);value.validate()?;
-        Self::write(&mut state,value)
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        let mut value=self.get();edit(&mut value);self.persist(value)
     }
     pub fn save(&self,value:Settings)->Result<(),String>{
-        value.validate()?;
-        let mut state=self.0.lock().map_err(|_|"Settings unavailable")?;
-        Self::write(&mut state,value)
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        self.persist(value)
     }
-    fn write(state:&mut (Option<PathBuf>,Settings),value:Settings)->Result<(),String>{
-        let path=state.0.as_ref().ok_or("No settings directory")?;
+    fn publish(&self,value:Settings){
+        let mut state=self.state.write().unwrap_or_else(|e|e.into_inner());
+        state.0=Arc::new(value);state.1=state.1.wrapping_add(1);
+    }
+    fn persist(&self,value:Settings)->Result<(),String>{
+        value.validate()?;
+        let path=self.path.lock().map_err(|_|"Settings unavailable")?.clone().ok_or("No settings directory")?;
+        // Never hold the readers' lock during serialization, fsync or atomic replacement.
         let dir=path.parent().ok_or("No settings parent")?;
-        let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
         let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
         if bytes.len()>256*1024{return Err("Settings exceed 256 KB; remove unused extensions".into());}
+        let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
         tmp.write_all(&bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
         tmp.persist(path).map_err(|e|e.to_string())?;
-        state.1=value;Ok(())
+        self.publish(value);Ok(())
     }
 }
 #[cfg(test)]
-mod tests {
+mod tests{
     use super::*;
-    #[test] fn settings_round_trip(){
+    #[test]fn settings_round_trip(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let(old,revision)=p.shared();
         let mut s=p.get();s.translation_language="de".into();p.save(s.clone()).unwrap();
+        assert_ne!(p.shared().1,revision);assert_ne!(old.translation_language,"de");
         let q=Preferences::default();q.init(d.path().into()).unwrap();assert_eq!(q.get(),s);
+    }
+    #[test]fn rejected_update_does_not_publish(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let revision=p.shared().1;
+        assert!(p.update(|s|s.default_profile.thickness=0).is_err());
+        assert_eq!(p.shared().1,revision);assert!(p.get().default_profile.thickness>0);
     }
 }

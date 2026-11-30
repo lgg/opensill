@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Snapshot {
     pub text: String,
     pub kind: ContextKind,
@@ -15,7 +15,7 @@ pub struct Snapshot {
     #[serde(skip)] pub sequence:Option<u32>,
 }
 impl Snapshot {
-    fn empty(status: &'static str) -> Self {
+    pub(crate) fn empty(status: &'static str) -> Self {
         Self { text: String::new(), kind: ContextKind::Empty, status:status.into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
     fn text(text: String) -> Self {
