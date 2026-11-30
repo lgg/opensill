@@ -16,7 +16,22 @@ pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Avail
     matching_actions(&app,&text,&[],&executable)
 }
 #[derive(Default)]
-pub struct ActionCatalog(std::sync::Mutex<(Option<u64>,Vec<(String,Rule)>,Vec<Option<opensill_core::actions::CompiledPattern>>)>);
+pub struct ActionCatalog(std::sync::Mutex<Catalog>);
+#[derive(Default)]
+struct Catalog{
+    revision:Option<u64>,
+    rules:Vec<(String,Rule)>,
+    compiled:Vec<Option<opensill_core::actions::CompiledPattern>>,
+    // A small bounded cache shared by panels; no raw clipboard/selection is retained.
+    matches:std::collections::VecDeque<([u8;32],Vec<Available>)>,
+}
+fn context_key(text:&str,files:&[String],executable:&str)->[u8;32]{
+    use sha2::{Sha256,Digest};
+    let mut h=Sha256::new();
+    let mut field=|s:&str|{h.update((s.len() as u64).to_le_bytes());h.update(s.as_bytes());};
+    field(text);field(executable);for file in files{field(file);}
+    h.finalize().into()
+}
 pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
     let (settings,revision)=app.state::<Preferences>().shared();
@@ -27,12 +42,16 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
     let c=Context{text,kind:classify(text),executable};
     let catalog=app.state::<ActionCatalog>();
     let mut cache=catalog.0.lock().unwrap_or_else(|e|e.into_inner());
-    if cache.0!=Some(revision){
+    if cache.revision!=Some(revision){
         let current=rules_from(settings);
         let compiled=current.iter().map(|(_,r)|match &r.trigger{actions::Trigger::TextRegex{pattern}=>actions::compile_pattern(pattern).ok(),_=>None}).collect();
-        *cache=(Some(revision),current,compiled);
+        *cache=Catalog{revision:Some(revision),rules:current,compiled,matches:Default::default()};
     }
-    cache.1.iter().zip(&cache.2).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),files)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect()
+    let key=context_key(text,files,executable);
+    if let Some((_,result))=cache.matches.iter().find(|(k,_)|*k==key){return result.clone();}
+    let result:Vec<_>=cache.rules.iter().zip(&cache.compiled).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),files)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect();
+    if cache.matches.len()>=8{cache.matches.pop_front();}
+    cache.matches.push_back((key,result.clone()));result
 }
 #[tauri::command]
 pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,text:String,executable:String,target_token:Option<String>,files:Option<Vec<String>>)->Result<(),String>{
@@ -142,4 +161,15 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         file.write_all(&bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
         file.persist_noclobber(path).map_err(|e|e.error.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
+}
+
+#[cfg(test)]
+mod cache_tests{
+    use super::*;
+    #[test]fn context_hash_includes_files_and_target_without_ambiguous_boundaries(){
+        assert_eq!(context_key("a",&["b".into()],"x"),context_key("a",&["b".into()],"x"));
+        assert_ne!(context_key("a",&["b".into()],"x"),context_key("a",&["c".into()],"x"));
+        assert_ne!(context_key("ab",&[],"c"),context_key("a",&[],"bc"));
+        assert_ne!(context_key("a",&[],"x"),context_key("a",&[],"y"));
+    }
 }

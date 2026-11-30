@@ -59,10 +59,13 @@ impl History{
         Ok(())
     }
     pub fn policy(&self)->HistoryPolicy{*self.policy.lock().unwrap_or_else(|e|e.into_inner())}
-    pub fn apply_policy(&self,policy:HistoryPolicy)->Result<(),String>{
+    pub fn configure(&self,policy:HistoryPolicy)->Result<(),String>{
         policy.validate()?;
         *self.policy.lock().unwrap_or_else(|e|e.into_inner())=policy;
-        self.changed();self.purge_existing()
+        self.changed();Ok(())
+    }
+    pub fn apply_policy(&self,policy:HistoryPolicy)->Result<(),String>{
+        self.configure(policy)?;self.purge_existing()
     }
     pub fn revision(&self)->u64{self.revision.load(Ordering::Acquire)}
     fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}

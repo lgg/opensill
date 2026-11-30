@@ -61,7 +61,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     let monitors = app.available_monitors()?;
     // A transient empty enumeration during sleep/docking must not destroy all windows.
     if monitors.is_empty() { return Ok(()); }
-    let settings=app.state::<Preferences>().get();
+    let settings=app.state::<Preferences>().shared().0;
     let state=app.state::<DisplayState>();
     let on_display=|p:(i32,i32)|monitors.iter().any(|m|in_rect(p.0,p.1,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height}));
     let focus=state.focus().filter(|p|on_display(*p)).or_else(||cursor_point().filter(|p|on_display(*p)))
@@ -152,7 +152,7 @@ pub fn start(app: AppHandle) {
     let pending = Arc::new(AtomicBool::new(false));
     let events=crate::display_listener::start();
     std::thread::spawn(move || loop {
-        let prefs=app.state::<Preferences>().get();
+        let prefs=app.state::<Preferences>().shared().0;
         let fast=matches!(prefs.mode,Mode::FollowFocus|Mode::Hybrid)||prefs.default_profile.autohide||prefs.profiles.values().any(|p|p.autohide);
         let wait=Duration::from_millis(if fast{250}else{1500});
         match events.recv_timeout(wait){

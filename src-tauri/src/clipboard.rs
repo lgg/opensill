@@ -125,7 +125,7 @@ impl ClipboardState {
                         retry = 0;
                     }
                     if state.snapshot().status == "reading" {
-                        let prefs=app.state::<crate::settings::Preferences>().get();
+                        let prefs=app.state::<crate::settings::Preferences>().shared().0;
                         let stale=||!state.enabled()||sequence()!=seq||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation;
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
                             false,&prefs.excluded_apps,false,&stale);

@@ -528,7 +528,7 @@ fn main() {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 if let Err(e) = history.init(dir) { eprintln!("History initialization failed: {e}"); }
             }
-            if let Err(e)=history.apply_policy(app.state::<settings::Preferences>().get().history_policy){eprintln!("History retention: {e}");}
+            if let Err(e)=history.configure(app.state::<settings::Preferences>().shared().0.history_policy){eprintln!("History retention: {e}");}
             history.start_maintenance();
             app.state::<clipboard::ClipboardState>().start(history.inner().clone(),app.handle().clone());
             app.state::<selection::SelectionState>().start(app.handle().clone());

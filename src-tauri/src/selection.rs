@@ -59,13 +59,13 @@ impl SelectionState{
                 if failed.is_some_and(|(t,at)|t==id&&at.elapsed()<Duration::from_secs(8)){
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
-                let prefs=app.state::<crate::settings::Preferences>().get();
+                let prefs=app.state::<crate::settings::Preferences>().shared().0;
                 let executable=crate::foreground::window_executable(id.hwnd);
                 if executable.is_empty()||prefs.excludes(&executable){
                     state.publish(id,epoch,None);state.set_status("excluded or unidentified application");
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
-                let request=Request{target:id.hwnd,pid:id.pid,parent_pid:std::process::id(),excluded:prefs.excluded_apps};
+                let request=Request{target:id.hwnd,pid:id.pid,parent_pid:std::process::id(),excluded:prefs.excluded_apps.clone()};
                 match reader.read(request,||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)){
                     Ok(text)=>{
                         failed=None;
