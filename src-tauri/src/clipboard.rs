@@ -122,7 +122,11 @@ impl ClipboardState {
                         // A queued notification or delayed-render notification
                         // is a refresh hint, not proof of a new user copy.
                         if let Some(record)=recording_decision(force||policy_changed,changed,observed_once,seq,history.enabled()){
-                            record_change=record;generation=history.generation();
+                            // A copy must have a new sequence, not merely a
+                            // different owner (e.g. the source window closed).
+                            let ticket=if record&&seq!=last{history.recording_ticket(seq)}else{None};
+                            record_change=ticket.is_some();
+                            if let Some(ticket)=ticket{generation=ticket;}
                         }
                         if force||policy_changed||changed{recovery_attempts=0;}
                         notified=false;

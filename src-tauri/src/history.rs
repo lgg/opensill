@@ -28,7 +28,7 @@ impl Store{
     }
 }
 #[derive(Clone,Default)]
-pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,available:Arc<AtomicBool>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
+pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,available:Arc<AtomicBool>,enable_sequence:Arc<AtomicU64>,generation:Arc<AtomicU64>,revision:Arc<AtomicU64>,policy:Arc<Mutex<HistoryPolicy>>,commit_gate:Arc<Mutex<()>>}
 #[derive(Serialize)]
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
@@ -127,8 +127,20 @@ impl History{
         // Only wait for a commit already in flight, not a long history search.
         let _gate=self.commit_gate.lock().map_err(|_|"History unavailable")?;
         if enabled&&!self.available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
-        if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);self.changed();}
+        if self.enabled()!=enabled{
+            // The currently copied item is not a future copy. Capture this
+            // baseline before opt-in becomes visible to the reader thread.
+            if enabled{self.enable_sequence.store(u64::from(crate::clipboard::sequence().unwrap_or(0)),Ordering::Release);}
+            self.enabled.store(enabled,Ordering::Release);
+            self.generation.fetch_add(1,Ordering::AcqRel);self.changed();
+        }
         Ok(())
+    }
+    pub fn recording_ticket(&self,sequence:Option<u32>)->Option<u64>{
+        let generation=self.generation();
+        let sequence=sequence?;
+        if !self.enabled()||sequence==0||self.enable_sequence.load(Ordering::Acquire)==u64::from(sequence)||self.generation()!=generation{return None;}
+        Some(generation)
     }
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
         let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
@@ -387,5 +399,20 @@ mod explicit_delete_tests{
         let generation=h.generation();h.clear().unwrap();
         h.record_generation(&Bundle::text("obsolete"),generation).unwrap();
         assert!(h.entries().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod recording_baseline_tests{
+    use super::*;
+    #[test]fn opt_in_baseline_is_not_recordable(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();
+        h.init(d.path().into()).unwrap();
+        assert_eq!(h.recording_ticket(Some(43)),None);
+        h.set_enabled(true).unwrap();h.enable_sequence.store(42,Ordering::Release);
+        assert_eq!(h.recording_ticket(Some(42)),None);
+        assert_eq!(h.recording_ticket(None),None);
+        assert_eq!(h.recording_ticket(Some(43)),Some(h.generation()));
+        h.set_enabled(false).unwrap();assert_eq!(h.recording_ticket(Some(43)),None);
     }
 }
