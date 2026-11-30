@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod clipboard;
 mod clipboard_worker;
+mod worker_ipc;
+mod selection_worker;
 mod clipboard_formats;
 mod clipboard_write;
 mod clipboard_listener;
@@ -345,6 +347,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         result
     }).await.map_err(|e|e.to_string())??;
     app.state::<clipboard::ClipboardState>().refresh();
+    app.state::<selection::SelectionState>().invalidate();
     let handle=app.clone();
     app.run_on_main_thread(move ||{if let Err(e)=displays::reconcile(&handle){eprintln!("Settings display update: {e}");}}).map_err(|e|e.to_string())
 }
@@ -467,6 +470,9 @@ fn main() {
     // Internal clipboard helper starts before Tauri/WebView2, tray, history or settings.
     if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-clipboard-worker"){
         std::process::exit(if clipboard_worker::serve().is_ok(){0}else{1});
+    }
+    if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-selection-worker"){
+        std::process::exit(if selection_worker::serve().is_ok(){0}else{1});
     }
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

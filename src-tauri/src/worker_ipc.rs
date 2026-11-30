@@ -1,0 +1,112 @@
+//! Bounded length-prefixed binary IPC. A persistent local child performs potentially
+//! blocking native queries; it has no UI and is killed on transport failure/timeout.
+use bincode::Options;
+use serde::{Serialize,de::DeserializeOwned};
+use std::io::{self,Read,Write};
+
+fn codec(limit:usize)->impl Options{
+    bincode::DefaultOptions::new().with_fixint_encoding().with_limit(limit as u64).reject_trailing_bytes()
+}
+pub fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Invalid native worker frame")}
+pub fn write_frame<T:Serialize>(w:&mut impl Write,v:&T,limit:usize)->io::Result<()>{
+    let bytes=codec(limit).serialize(v).map_err(|_|invalid())?;
+    if bytes.is_empty()||bytes.len()>limit{return Err(invalid());}
+    w.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    w.write_all(&bytes)?;w.flush()
+}
+pub fn read_frame<T:DeserializeOwned>(r:&mut impl Read,limit:usize)->io::Result<T>{
+    let mut n=[0;4];r.read_exact(&mut n)?;
+    let len=u32::from_le_bytes(n) as usize;
+    if len==0||len>limit{return Err(invalid());}
+    let mut bytes=vec![0;len];r.read_exact(&mut bytes)?;
+    codec(limit).deserialize(&bytes).map_err(|_|invalid())
+}
+pub fn serve<Req:DeserializeOwned,Res:Serialize>(
+    request_limit:usize,response_limit:usize,mut run:impl FnMut(Req)->io::Result<Res>
+)->io::Result<()>{
+    let stdin=io::stdin();let stdout=io::stdout();
+    let(mut input,mut output)=(stdin.lock(),stdout.lock());
+    loop{
+        let request=match read_frame(&mut input,request_limit){
+            Ok(r)=>r,Err(e)if e.kind()==io::ErrorKind::UnexpectedEof=>return Ok(()),Err(e)=>return Err(e),
+        };
+        write_frame(&mut output,&run(request)?,response_limit)?;
+    }
+}
+#[cfg(windows)]
+mod native{
+    use super::*;
+    use std::{process::{Child,Command,Stdio},sync::mpsc,time::Duration,os::windows::process::CommandExt};
+    #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+    pub enum TransportError{Timeout,Unavailable}
+    type Task<Req,Res>=(Req,mpsc::SyncSender<io::Result<Res>>);
+    pub struct Client<Req,Res>{session:Option<Session<Req,Res>>}
+    impl<Req,Res> Default for Client<Req,Res>{fn default()->Self{Self{session:None}}}
+    impl<Req,Res> Client<Req,Res>
+    where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
+        pub fn request(&mut self,flag:&str,request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
+            if self.session.is_none(){self.session=Some(Session::new(flag,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
+            let result=self.session.as_mut().unwrap().request(request,timeout);
+            if result.is_err(){self.session.take();}
+            result
+        }
+        pub fn reset(&mut self){self.session.take();}
+    }
+    struct Session<Req,Res>{child:Child,tx:mpsc::SyncSender<Task<Req,Res>>,_job:crate::plugin_job::Job}
+    impl<Req,Res> Session<Req,Res>
+    where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
+        fn new(flag:&str,request_limit:usize,response_limit:usize)->Result<Self,String>{
+            let job=crate::plugin_job::Job::new()?;
+            let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+            let mut child=Command::new(exe).arg(flag)
+                .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn().map_err(|e|e.to_string())?;
+            if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e);}
+            let(mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
+                (Some(i),Some(o))=>(i,o),
+                _=>{let _=child.kill();let _=child.wait();return Err("Worker pipe unavailable".into());}
+            };
+            let(tx,rx)=mpsc::sync_channel::<Task<Req,Res>>(1);
+            let started=std::thread::Builder::new().name("native-worker-ipc".into()).spawn(move||{
+                while let Ok((request,reply))=rx.recv(){
+                    let result=write_frame(&mut input,&request,request_limit)
+                        .and_then(|_|read_frame(&mut output,response_limit));
+                    let failed=result.is_err();let _=reply.send(result);
+                    if failed{break;}
+                }
+            });
+            if let Err(e)=started{let _=child.kill();let _=child.wait();return Err(e.to_string());}
+            Ok(Self{child,tx,_job:job})
+        }
+        fn request(&mut self,request:Req,timeout:Duration)->Result<Res,TransportError>{
+            let(tx,rx)=mpsc::sync_channel(1);
+            self.tx.try_send((request,tx)).map_err(|_|TransportError::Unavailable)?;
+            match rx.recv_timeout(timeout){
+                Ok(Ok(value))=>Ok(value),
+                Err(mpsc::RecvTimeoutError::Timeout)=>Err(TransportError::Timeout),
+                _=>Err(TransportError::Unavailable),
+            }
+        }
+    }
+    impl<Req,Res> Drop for Session<Req,Res>{
+        fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
+    }
+}
+#[cfg(windows)]
+pub use native::{Client,TransportError};
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn framed_messages_can_share_stream(){
+        let mut bytes=Vec::new();write_frame(&mut bytes,&"hello",100).unwrap();write_frame(&mut bytes,&42u32,100).unwrap();
+        let mut input=bytes.as_slice();
+        assert_eq!(read_frame::<String>(&mut input,100).unwrap(),"hello");
+        assert_eq!(read_frame::<u32>(&mut input,100).unwrap(),42);
+        assert!(input.is_empty());
+    }
+    #[test]fn rejects_truncated_and_oversized(){
+        for n in [0u32,101,u32::MAX]{assert!(read_frame::<u32>(&mut n.to_le_bytes().as_slice(),100).is_err());}
+        let mut b=Vec::new();write_frame(&mut b,&42u32,100).unwrap();b.pop();
+        assert!(read_frame::<u32>(&mut b.as_slice(),100).is_err());
+    }
+}

@@ -6,15 +6,15 @@ use tauri::{AppHandle,Manager,WebviewWindow};
 use crate::{actions::{self,Available},clipboard::{ClipboardState,Snapshot},selection::SelectionState,settings::Preferences};
 
 #[derive(Clone)]
-struct Frozen{panel:String,target:isize,pid:u32,selection:Option<Snapshot>}
+struct Frozen{panel:String,target:isize,pid:u32,selection_epoch:u64,selection:Option<Snapshot>}
 #[derive(Default)]
 pub struct KeyboardContext(Mutex<Option<Frozen>>);
 impl KeyboardContext{
     pub fn capture(&self,app:&AppHandle,panel:&str){
         let data=crate::foreground::target().and_then(|target|{
             let pid=crate::foreground::window_pid(target)?;
-            let selection=app.state::<SelectionState>().for_target(Some(target));
-            Some(Frozen{panel:panel.to_owned(),target,pid,selection})
+            let state=app.state::<SelectionState>();let selection_epoch=state.generation();let selection=state.for_target(Some(target));
+            Some(Frozen{panel:panel.to_owned(),target,pid,selection_epoch,selection})
         });
         *self.0.lock().unwrap_or_else(|e|e.into_inner())=data;
     }
@@ -39,6 +39,7 @@ pub struct PanelContext{
     pub snapshot:Snapshot,
     pub clipboard_enabled:bool,
     pub selection_enabled:bool,
+    pub selection_status:&'static str,
     pub history_enabled:bool,
     pub prefer_selection:bool,
     pub executable:String,
@@ -57,7 +58,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow)->PanelContext{
     let prefs=app.state::<Preferences>().get();
     let prefer_selection=prefs.profile(window.label()).prefer_selection;
     let selection=if prefer_selection&&selected.enabled()&&target.is_some()&&!prefs.excludes(&executable){
-        match &frozen{Some(s)=>s.selection.clone(),None=>selected.for_target(target)}
+        match &frozen{Some(s)if s.selection_epoch==selected.generation()=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target)}
     }else{None};
     let same=live==crate::foreground::target()&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
     if !same{executable.clear();}
@@ -66,5 +67,5 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow)->PanelContext{
     let call_control=opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned());
     let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
     let builtins=opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups});
-    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,executable,actions,builtins,call_control}
+    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,executable,actions,builtins,call_control}
 }
