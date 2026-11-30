@@ -1,0 +1,12 @@
+[package]
+name = "opensill-desktop"
+version.workspace = true
+edition.workspace = true
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+[dependencies]
+tauri = { version = "2.12", features = [] }
+opensill-core = { path = "../crates/opensill-core" }
+serde = { version = "1", features = ["derive"] }
+arboard = "3"
+open = "5"

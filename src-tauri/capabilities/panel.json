@@ -1,0 +1,10 @@
+{
+  "identifier": "panel",
+  "description": "Local OpenSill panel; only core IPC",
+  "windows": [
+    "panel-*"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -1,0 +1,25 @@
+# Windows 10 MVP
+
+Issue [#1](https://github.com/lgg/opensill/issues/1) is the authoritative checklist. Windows 10 22H2 x64 first. Every approved demo scenario must be delivered before declaring code complete. Actual acceptance on real hardware is separate from implementation.
+
+| Context | Required actions |
+|---|---|
+| Text | selection and clipboard, browser translation (Google Translate URL, configurable languages), copy, spelling/rewrite, optional AI |
+| URL | open/default or configured browser, QR, optional shortening, GitHub shortcuts |
+| Images/files | Explorer selection, open path/folder, copy path, compress/resize/convert, OCR, PDF |
+| Code | JSON format/validate, Base64, optional AI explain/review, terminal preview and explicit execute confirmation |
+| Call | microphone mute, volume, timer, supported call controls |
+| Music | play/pause, previous/next, title and volume |
+| Desktop | clock, calendar, clipboard, system metrics, launcher, commands, reminders/timer |
+
+Paths and commands are first-class. No automatic execution of clipboard/selected content. Launch a terminal with the explicitly approved command, arguments and working directory; preview exact command. Opening paths must not implicitly execute a file or network share without confirmation. Browser translation sends selected text to Google only on explicit click; no AI dependency.
+
+Multi-monitor: identical panels by default; independent, follow-focus and hybrid profiles. Physical work area and DPI per display, negative coordinates, portrait, unplug/replug, docking, sleep/resume and display reorder. Keep source selection/focus when toolbar is clicked; explicit refresh fallback if access is unavailable. No invisible buttons; overflow/keyboard controls.
+
+Clipboard: internal history (text, image, file paths, HTML, RTF), Windows history optionally, external coexistence or disabled. Reading current clipboard for actions never depends on history. Own history local, limits/retention and exclusions, no read-to-write loops. No required Windows history toggle. Native API limitations must be communicated clearly.
+
+AI: only external endpoints with user-configured keys/models; no bundled or auto-installed models. Ollama, llama.cpp server, LM Studio, LocalAI, OpenAI, Gemini, Anthropic, OpenRouter, DeepSeek, Groq, Mistral, custom compatible. No external request without user action. Keep keys out of logs and web UI storage.
+
+Plugins: built-ins behind interfaces, custom action rules and manifest/SDK; no untrusted arbitrary code by default. Settings persisted, themes, edge/autohide, shortcuts, independent profiles. No telemetry, account, paywall or Store.
+
+Acceptance: core tests, local Windows build and smoke test, multi-monitor real testing including dock and mixed DPI; clipboard coexistence with PasteBar and Flow Launcher. No CI until explicit approval.
