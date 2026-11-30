@@ -134,8 +134,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     // profile is disabled or all panel creations failed. Do not revive a
     // disabled/disconnected panel with potentially private contextual content.
     let tray_ready=app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire);
-    let no_access=inventory.iter().all(|d|d.panel_status=="disabled"||d.panel_status=="invalid work area"||d.panel_status.starts_with("error:"));
-    if !tray_ready&&no_access{
+    if needs_recovery(tray_ready,inventory.iter().map(|d|d.panel_status.as_str())){
         if app.get_webview_window("utility-settings").is_none(){
             if !state.recovery_opening.swap(true,Ordering::AcqRel){
                 let handle=app.clone();
@@ -165,6 +164,21 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         }
     }
     Ok(())
+}
+
+fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->bool{
+    !tray_ready&&!statuses.into_iter().any(|s|s.starts_with("visible")||matches!(s,"pending"|"creating"))
+}
+#[cfg(test)]
+mod recovery_tests{
+    use super::*;
+    #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
+        assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
+        assert!(!needs_recovery(false,["disabled","creating"].into_iter()));
+        assert!(!needs_recovery(false,["visible (reservation unavailable; overlay)"].into_iter()));
+        assert!(needs_recovery(false,["hidden by focus","disabled"].into_iter()));
+        assert!(needs_recovery(false,["invalid work area","error: creation failed"].into_iter()));
+    }
 }
 
 pub fn start(app: AppHandle) {

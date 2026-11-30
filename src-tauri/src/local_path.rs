@@ -53,6 +53,12 @@ mod name_tests{
         for n in ["NUL.txt","con","AUX .json","COM1.log","LPT²","CONIN$","a.txt:stream","report.","report ","a?b","a\0b"]{assert!(!normal_name(n),"{n}");}
         for n in ["COM10.txt","normal.json","отчёт.json","conifer.txt"]{assert!(normal_name(n),"{n}");}
     }
+    #[test]fn new_destination_does_not_need_to_exist(){
+        let dir=tempfile::tempdir().unwrap();
+        assert!(new_file(&dir.path().join("export.json")));
+        assert!(!new_file(&dir.path().join("NUL.json")));
+        assert!(!new_file(&dir.path().join("missing").join("export.json")));
+    }
 }
 #[cfg(all(test,windows))]
 mod tests{
