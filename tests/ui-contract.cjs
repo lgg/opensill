@@ -272,7 +272,31 @@ async function filesSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_text").length===1,"empty OCR overwrote clipboard");
  return 6;
 }
-module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke};
+async function panelRaceSmoke(page){
+ const {document,nodes}=mockDom(page.html),calls=[];
+ const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
+ let pending=null,hold=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+ if(cmd==="panel_context"){if(hold)return new Promise(r=>pending=r);return context;}
+ if(cmd==="microphone")return true;if(cmd==="timer_toggle")return 0;
+ if(cmd==="speaker_volume")return {volume:40,muted:true};
+ }}},addEventListener(){}};
+ const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);await settle();
+ hold=true;const old=api.poll();await settle();await nodes.get("microphone").click();
+ pending(context);await old;ensure(nodes.get("microphone").textContent==="Mic muted","late poll reverted microphone");
+ const oldTimer=api.poll();await settle();await nodes.get("timer").click();pending(context);await oldTimer;
+ ensure(nodes.get("timer").textContent.includes("Stop"),"late poll reverted timer");
+ hold=false;await api.poll();
+ await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
+ await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
+ await nodes.get("capture").click();await nodes.get("capture").click();
+ const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
+ await nodes.get("selection").click();await nodes.get("selection").click();
+ const selections=calls.filter(c=>c.cmd==="set_selection_enabled");ensure(selections.length===2&&!selections[0].args.enabled&&selections[1].args.enabled,"consecutive selection toggles used stale state");
+ return 6;
+}
+module.exports={contract,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -280,5 +304,5 @@ if(typeof require==="function"&&require.main===module){
  for(const file of fs.readdirSync(path.join(root,"ui")).filter(p=>p.endsWith(".js"))){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
- (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
