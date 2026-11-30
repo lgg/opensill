@@ -9,10 +9,11 @@ const MAX_RESPONSE:usize=MAX_IMAGE_INPUT+1024*1024;
 struct Request{rich:bool,image_only:bool,excluded:Vec<String>}
 type Response=Result<(Snapshot,Bundle),()>;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum ReadError{Busy,Timeout,Unavailable}
+pub enum ReadError{Busy,Timeout,Unavailable,Cancelled}
 impl ReadError{
     pub fn status(self)->&'static str{match self{
         Self::Busy=>"busy",
+        Self::Cancelled=>"Clipboard capture changed",
         Self::Timeout=>"Clipboard owner timed out; recovering with backoff. Refresh to retry.",
         Self::Unavailable=>"Clipboard reader unavailable; recovering with backoff.",
     }}
@@ -32,13 +33,14 @@ pub struct Reader{
     client:worker_ipc::Client<Request,Response>,
 }
 impl Reader{
-    pub fn read(&mut self,rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),ReadError>{
+    pub fn read(&mut self,rich:bool,excluded:&[String],image_only:bool,cancel:impl Fn()->bool)->Result<(Snapshot,Bundle),ReadError>{
+        if cancel(){return Err(ReadError::Cancelled);}
         #[cfg(windows)]{
             let request=Request{rich,image_only,excluded:excluded.to_vec()};
             if !valid_request(&request){return Err(ReadError::Unavailable);}
-            self.client.request("--opensill-clipboard-worker",request,MAX_REQUEST,MAX_RESPONSE,
-                std::time::Duration::from_secs(if image_only{5}else{2}))
-                .map_err(|e|match e{worker_ipc::TransportError::Timeout=>ReadError::Timeout,_=>ReadError::Unavailable})?
+            self.client.request_cancellable("--opensill-clipboard-worker",request,MAX_REQUEST,MAX_RESPONSE,
+                std::time::Duration::from_millis(if image_only{5000}else if rich{1000}else{2000}),cancel)
+                .map_err(|e|match e{worker_ipc::TransportError::Timeout=>ReadError::Timeout,worker_ipc::TransportError::Cancelled=>ReadError::Cancelled,_=>ReadError::Unavailable})?
                 .map_err(|_|ReadError::Busy)
         }
         #[cfg(not(windows))]{

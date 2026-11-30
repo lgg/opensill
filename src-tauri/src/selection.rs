@@ -66,7 +66,7 @@ impl SelectionState{
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
                 let request=Request{target:id.hwnd,pid:id.pid,parent_pid:std::process::id(),excluded:prefs.excluded_apps};
-                match reader.read(request){
+                match reader.read(request,||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)){
                     Ok(text)=>{
                         failed=None;
                         if target(crate::foreground::target())==Some(id){
@@ -75,6 +75,7 @@ impl SelectionState{
                             state.publish(id,epoch,value);
                         }else{state.publish(id,epoch,None);}
                     }
+                    Err(TransportError::Cancelled)=>{failed=None;state.publish(id,epoch,None);continue;}
                     Err(e)=>{
                         failed=Some((id,Instant::now()));
                         state.publish(id,epoch,None);

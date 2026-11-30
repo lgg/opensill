@@ -38,19 +38,27 @@ mod native{
     use super::*;
     use std::{process::{Child,Command,Stdio},sync::mpsc,time::Duration,os::windows::process::CommandExt};
     #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-    pub enum TransportError{Timeout,Unavailable}
+    pub enum TransportError{Timeout,Unavailable,Cancelled}
     type Task<Req,Res>=(Req,mpsc::SyncSender<io::Result<Res>>);
     pub struct Client<Req,Res>{session:Option<Session<Req,Res>>}
     impl<Req,Res> Default for Client<Req,Res>{fn default()->Self{Self{session:None}}}
     impl<Req,Res> Client<Req,Res>
     where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
         pub fn request(&mut self,flag:&str,request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
-            let exe=std::env::current_exe().map_err(|_|TransportError::Unavailable)?;
-            self.request_with(&exe,&[flag],request,request_limit,response_limit,timeout)
+            self.request_cancellable(flag,request,request_limit,response_limit,timeout,||false)
         }
+        pub fn request_cancellable(&mut self,flag:&str,request:Req,request_limit:usize,response_limit:usize,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            let exe=std::env::current_exe().map_err(|_|TransportError::Unavailable)?;
+            self.request_with_cancellable(&exe,&[flag],request,request_limit,response_limit,timeout,cancel)
+        }
+        #[cfg(test)]
         fn request_with(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
+            self.request_with_cancellable(exe,args,request,request_limit,response_limit,timeout,||false)
+        }
+        fn request_with_cancellable(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            if cancel(){return Err(TransportError::Cancelled);}
             if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
-            let result=self.session.as_mut().unwrap().request(request,timeout);
+            let result=self.session.as_mut().unwrap().request(request,timeout,cancel);
             if result.is_err(){self.session.take();}
             result
         }
@@ -81,13 +89,20 @@ mod native{
             if let Err(e)=started{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
             Ok(Self{child,tx,_job:job})
         }
-        fn request(&mut self,request:Req,timeout:Duration)->Result<Res,TransportError>{
+        fn request(&mut self,request:Req,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            if cancel(){return Err(TransportError::Cancelled);}
             let(tx,rx)=mpsc::sync_channel(1);
             self.tx.try_send((request,tx)).map_err(|_|TransportError::Unavailable)?;
-            match rx.recv_timeout(timeout){
-                Ok(Ok(value))=>Ok(value),
-                Err(mpsc::RecvTimeoutError::Timeout)=>Err(TransportError::Timeout),
-                _=>Err(TransportError::Unavailable),
+            let start=std::time::Instant::now();
+            loop{
+                if cancel(){return Err(TransportError::Cancelled);}
+                let left=timeout.saturating_sub(start.elapsed());
+                if left.is_zero(){return Err(TransportError::Timeout);}
+                match rx.recv_timeout(left.min(Duration::from_millis(50))){
+                    Ok(Ok(value))=>return if cancel(){Err(TransportError::Cancelled)}else{Ok(value)},
+                    Err(mpsc::RecvTimeoutError::Timeout)=>continue,
+                    _=>return Err(TransportError::Unavailable),
+                }
             }
         }
     }
@@ -97,6 +112,16 @@ mod native{
     #[cfg(test)]
     mod process_tests{
         use super::*;
+        #[test]
+        fn cancelled_worker_is_discarded_promptly(){
+            let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let mut client=Client::<u32,u32>::default();
+            let start=std::time::Instant::now();
+            let args=["-NoLogo","-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"];
+            assert_eq!(client.request_with_cancellable(&exe,&args,42,128,128,Duration::from_secs(30),||start.elapsed()>Duration::from_millis(250)),Err(TransportError::Cancelled));
+            assert!(client.session.is_none());assert!(start.elapsed()<Duration::from_secs(5));
+        }
         #[test]
         fn timed_out_worker_is_discarded_and_next_request_recovers(){
             let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))

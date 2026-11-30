@@ -59,8 +59,8 @@ pub fn serve()->io::Result<()>{Err(io::Error::new(io::ErrorKind::Unsupported,"Wi
 pub struct Reader(crate::worker_ipc::Client<Request,Option<String>>);
 #[cfg(windows)]
 impl Reader{
-    pub fn read(&mut self,request:Request)->Result<Option<String>,crate::worker_ipc::TransportError>{
-        self.0.request("--opensill-selection-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,std::time::Duration::from_millis(1200))
+    pub fn read(&mut self,request:Request,cancel:impl Fn()->bool)->Result<Option<String>,crate::worker_ipc::TransportError>{
+        self.0.request_cancellable("--opensill-selection-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,std::time::Duration::from_millis(1200),cancel)
     }
     pub fn reset(&mut self){self.0.reset();}
 }

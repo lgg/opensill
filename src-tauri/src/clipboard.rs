@@ -121,8 +121,9 @@ impl ClipboardState {
                     }
                     if state.snapshot().status == "reading" {
                         let prefs=app.state::<crate::settings::Preferences>().get();
+                        let stale=||!state.enabled()||sequence()!=seq||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation;
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
-                            false,&prefs.excluded_apps,false);
+                            false,&prefs.excluded_apps,false,&stale);
                         match result {
                             Ok((mut value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
@@ -138,7 +139,7 @@ impl ClipboardState {
                                     // to render. A broken image/HTML owner cannot delay the initial text.
                                     state.publish(value);
                                     if should_record{
-                                        let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false);
+                                        let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
                                         let candidate=match rich{
                                             Ok((status,data)) if matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>Bundle::default(),
                                             Ok((_,data)) if !data.parts.is_empty()=>data,
@@ -154,9 +155,14 @@ impl ClipboardState {
                                     }
                                 } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);state.refresh(); }
                             }
+                            Err(crate::clipboard_worker::ReadError::Cancelled)=>{
+                                state.counters.discarded.fetch_add(1,Ordering::Relaxed);
+                                *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
+                                state.refresh();continue;
+                            }
                             Err(error) => {
                                 use crate::clipboard_worker::ReadError;
-                                let counter=match error{ReadError::Busy=>&state.counters.busy,ReadError::Timeout=>&state.counters.timeouts,ReadError::Unavailable=>&state.counters.unavailable};
+                                let counter=match error{ReadError::Busy=>&state.counters.busy,ReadError::Timeout=>&state.counters.timeouts,ReadError::Unavailable=>&state.counters.unavailable,ReadError::Cancelled=>&state.counters.discarded};
                                 counter.fetch_add(1,Ordering::Relaxed);
                                 retry += 1;
                                 if error==crate::clipboard_worker::ReadError::Timeout{
@@ -286,7 +292,7 @@ impl ClipboardState{
     if !self.enabled(){return Err("Clipboard capture is paused".into());}
     let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
-    let (snapshot,bundle)=reader.read(false,excluded,true).map_err(|e|e.status().to_owned())?;
+    let (snapshot,bundle)=reader.read(false,excluded,true,||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq).map_err(|e|e.status().to_owned())?;
     if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq{return Err("Clipboard capture changed; retry".into());}
     if !snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)

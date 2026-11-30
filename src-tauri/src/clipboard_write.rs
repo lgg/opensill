@@ -18,7 +18,7 @@ impl Writer{
             client.request("--opensill-clipboard-writer",value,MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3))
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Clipboard write timed out; contents may have changed. Check before retrying.",
-                    TransportError::Unavailable=>"Clipboard writer unavailable; retry.",
+                    TransportError::Unavailable|TransportError::Cancelled=>"Clipboard writer unavailable; retry.",
                 }.to_string())?
         }
         #[cfg(not(windows))]{let _=value;Err("Windows adapter only".into())}

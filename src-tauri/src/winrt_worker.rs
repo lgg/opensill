@@ -50,7 +50,7 @@ impl Worker{
             self.client.request("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,std::time::Duration::from_secs(seconds))
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
-                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
+                    TransportError::Unavailable|TransportError::Cancelled=>"Windows operation unavailable; retry.",
                 }.to_owned())?
         }
         #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
