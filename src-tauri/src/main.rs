@@ -44,11 +44,56 @@ async fn copy_text(text: String) -> Result<(), String> {
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
+fn make_qr(text: String) -> Result<String, String> {
+    opensill_core::qr_svg(&text)
+}
+
+#[allow(dead_code)]
+fn terminal(text: String, confirmed: bool) -> Result<(), String> {
+    if !confirmed { return Err("Explicit confirmation required".into()); }
+    let payload = opensill_core::powershell_payload(&text)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
+        let exe = std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        std::process::Command::new(exe)
+            .args(["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", &payload])
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
+            .spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { let _ = payload; Err("Windows adapter only".into()) }
+}
+
+#[tauri::command]
+fn media_key(action: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_VOLUME_DOWN};
+        let key = match action.as_str() {
+            "play_pause" => VK_MEDIA_PLAY_PAUSE, "next" => VK_MEDIA_NEXT_TRACK, "previous" => VK_MEDIA_PREV_TRACK,
+            "mute" => VK_VOLUME_MUTE, "volume_up" => VK_VOLUME_UP, "volume_down" => VK_VOLUME_DOWN,
+            _ => return Err("Unknown media action".into())
+        };
+        // Only fixed media/volume keys; no arbitrary keyboard injection.
+        unsafe {
+            keybd_event(key as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
+            keybd_event(key as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { let _ = action; Err("Windows adapter only".into()) }
+}
+
+#[tauri::command]
 fn quit(app: tauri::AppHandle) { app.exit(0); }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![read_context, open_link, translate, open_folder, transform_text, copy_text, quit])
+        .invoke_handler(tauri::generate_handler![read_context, open_link, translate, open_folder, transform_text, copy_text, make_qr, media_key, quit])
         .setup(|app| {
             for (i, monitor) in app.available_monitors()?.iter().enumerate() {
                 let area = monitor.work_area();

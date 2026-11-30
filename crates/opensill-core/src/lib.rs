@@ -92,3 +92,34 @@ mod tests {
         assert!(panel_rect(Rect{x:0,y:0,width:0,height:100},1.0,64).is_none());
     }
 }
+
+pub fn qr_svg(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.len() > 1024 { return Err("QR input must be 1–1024 bytes".into()); }
+    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(180,180).build())
+}
+
+/// Encode an explicitly approved PowerShell command as UTF-16LE, avoiding argument interpolation.
+pub fn powershell_payload(command: &str) -> Result<String, String> {
+    if command.trim().is_empty() || command.len() > 8192 || command.contains('\0') {
+        return Err("Invalid command length or content".into());
+    }
+    let bytes: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    Ok(STANDARD.encode(bytes))
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    #[test] fn qr_is_svg() {
+        assert!(qr_svg("https://example.org").unwrap().contains("<svg"));
+        assert!(qr_svg("").is_err());
+    }
+    #[test] fn terminal_payload_preserves_exact_text() {
+        let input = "Write-Output 'Привет & \"test\"'";
+        let bytes = STANDARD.decode(powershell_payload(input).unwrap()).unwrap();
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0],b[1]])).collect();
+        assert_eq!(String::from_utf16(&units).unwrap(),input);
+        assert!(powershell_payload(" ").is_err());
+    }
+}

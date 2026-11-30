@@ -10,3 +10,6 @@ opensill-core = { path = "../crates/opensill-core" }
 serde = { version = "1", features = ["derive"] }
 arboard = "3"
 open = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }

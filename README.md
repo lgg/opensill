@@ -9,7 +9,7 @@ Initial implementation; not yet a verified build or release. The complete MVP is
 
 - [MVP](docs/MVP.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
 - Rust core + Tauri 2 host + replaceable local web UI.
-- Current first slice: clipboard text inspection on demand, URL/path/JSON detection, browser translation, safe path/URL opening, JSON/Base64 transformations, panel geometry and initial multi-display windows.
+- Current first slice: clipboard text inspection on demand, URL/path/JSON detection, browser translation, safe path/URL opening, JSON/Base64 transformations, panel geometry and initial multi-display windows, and fixed Windows media/volume keys. QR encoding and PowerShell payload planning are implemented in core; no command execution is exposed until preview and confirmation UI exists.
 - Remaining acceptance items are not implemented or verified yet.
 
 ## Local development (Windows 10 22H2 x64)

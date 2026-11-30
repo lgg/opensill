@@ -15,6 +15,12 @@ function button(name, fn) {
 function render() {
   $("kind").textContent = "Clipboard: " + snapshot.kind;
   $("actions").replaceChildren();
+  button("Previous", () => invoke("media_key",{action:"previous"}));
+  button("Play / pause", () => invoke("media_key",{action:"play_pause"}));
+  button("Next", () => invoke("media_key",{action:"next"}));
+  button("Volume −", () => invoke("media_key",{action:"volume_down"}));
+  button("Volume +", () => invoke("media_key",{action:"volume_up"}));
+  button("Speaker mute", () => invoke("media_key",{action:"mute"}));
   if (snapshot.kind === "empty") return;
   const text = snapshot.text;
   button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
@@ -37,4 +43,4 @@ $("refresh").addEventListener("click", () => run(async () => {
 }));
 $("quit").addEventListener("click", () => run(() => invoke("quit")));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
-clock(); setInterval(clock,1000);
+render(); clock(); setInterval(clock,1000);
