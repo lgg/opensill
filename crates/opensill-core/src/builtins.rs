@@ -1,0 +1,94 @@
+//! Built-in plugin registry. Pure action planning: no shell, network, OS or UI dependency.
+use crate::{ContextKind,unquote_path};
+use serde::{Deserialize,Serialize};
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Group{Text,Links,Files,Developer,Ai}
+#[derive(Clone,Copy,Debug,Serialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum Id{Copy,Translate,Ai,OpenLink,Qr,Shorten,GitHub,Explorer,ClipboardFiles,CopyPaths,Images,ClipboardImage,SaveImage,OpenFolder,Reveal,OpenDocument,TerminalHere,Transform,Terminal}
+#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+pub struct Item{pub id:Id,pub group:Group,pub label:String,pub value:String}
+#[derive(Clone,Copy)]
+pub struct Input<'a>{pub text:&'a str,pub kind:ContextKind,pub files:&'a [String],pub image:bool,pub executable:&'a str,pub languages:&'a [String],pub disabled:&'a [Group]}
+pub const IMAGE_EXTENSIONS:&[&str]=&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"];
+pub const DOCUMENT_EXTENSIONS:&[&str]=&["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
+pub fn has_extension(path:&str,extensions:&[&str])->bool{
+    let name=unquote_path(path).rsplit(['\\','/']).next().unwrap_or("");
+    name.rsplit_once('.').is_some_and(|(_,ext)|extensions.iter().any(|e|ext.eq_ignore_ascii_case(e)))
+}
+pub fn plan(c:Input<'_>)->Vec<Item>{
+    let mut out=Vec::new();
+    let mut add=|id,group,label:&str,value:&str|{
+        if !c.disabled.contains(&group){out.push(Item{id,group,label:label.into(),value:value.into()});}
+    };
+    if c.kind!=ContextKind::Empty{
+        add(Id::Copy,Group::Text,"Copy","");
+        if c.text.len()<=8000 {
+            for (i,lang) in c.languages.iter().enumerate(){
+                if c.languages[..i].iter().any(|v|v.eq_ignore_ascii_case(lang)){continue;}
+                add(Id::Translate,Group::Text,&format!("Translate → {} (Google)",lang.to_uppercase()),lang);
+            }
+        }
+        if c.text.len()<=64*1024{add(Id::Ai,Group::Ai,"AI actions…","");}
+    }
+    if c.kind==ContextKind::Url&&crate::safe_http_url(c.text).is_ok(){
+        add(Id::OpenLink,Group::Links,"Open URL","");
+        if c.text.len()<=1024{add(Id::Qr,Group::Links,"QR code","");}
+        if c.text.len()<=2000{add(Id::Shorten,Group::Links,"Shorten (is.gd)…","");}
+        if let Ok(u)=url::Url::parse(c.text.trim()){
+            let parts:Vec<_>=u.path_segments().into_iter().flatten().filter(|s|!s.is_empty()).take(2).collect();
+            if u.host_str()==Some("github.com")&&parts.len()==2&&parts.iter().all(|s|s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'))){
+                for (name,path) in [("Issues","issues"),("Pull requests","pulls"),("Releases","releases")]{
+                    add(Id::GitHub,Group::Links,name,&format!("https://github.com/{}/{}/{path}",parts[0],parts[1]));
+                }
+            }
+        }
+    }
+    if c.executable.eq_ignore_ascii_case("explorer.exe"){add(Id::Explorer,Group::Files,"Explorer selection…","");}
+    if !c.files.is_empty(){
+        add(Id::ClipboardFiles,Group::Files,"Copied files…","");add(Id::CopyPaths,Group::Files,"Copy file paths","");
+        if c.files.len()<=20&&c.files.iter().all(|p|has_extension(p,IMAGE_EXTENSIONS)){add(Id::Images,Group::Files,"Process copied images","clipboard");}
+    }
+    if c.image{add(Id::ClipboardImage,Group::Files,"Process clipboard image","");add(Id::SaveImage,Group::Files,"Save clipboard image","");}
+    if c.kind==ContextKind::Path{
+        let path=unquote_path(c.text);
+        // Network paths are deliberately not opened implicitly.
+        if !path.starts_with("\\\\"){
+            add(Id::OpenFolder,Group::Files,"Open folder","");add(Id::Reveal,Group::Files,"Reveal path","");
+            if has_extension(path,DOCUMENT_EXTENSIONS){add(Id::OpenDocument,Group::Files,"Open document…","");}
+            add(Id::TerminalHere,Group::Developer,"Terminal here","");
+            if has_extension(path,IMAGE_EXTENSIONS)&&c.files.is_empty(){add(Id::Images,Group::Files,"Process image","path");}
+        }
+    }
+    if c.kind!=ContextKind::Empty{
+        if c.kind==ContextKind::Json{add(Id::Transform,Group::Developer,"Format JSON","json");}
+        for (name,id) in [("Base64 encode","base64_encode"),("Base64 decode","base64_decode"),("URL encode","url_encode"),("URL decode","url_decode"),("SHA-256","sha256")]{
+            add(Id::Transform,Group::Developer,name,id);
+        }
+        if c.kind==ContextKind::Text&&c.text.chars().count()<=500{add(Id::Terminal,Group::Developer,"Run in PowerShell…","");}
+    }
+    out
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn input(text:&str,kind:ContextKind)->Input<'_>{Input{text,kind,files:&[],image:false,executable:"",languages:&[],disabled:&[]}}
+    #[test]fn github_and_disable(){
+        let mut c=input("https://github.com/lgg/opensill/issues/1",ContextKind::Url);
+        let a=plan(Input{..c});assert_eq!(a.iter().filter(|a|a.id==Id::GitHub).count(),3);
+        c.disabled=&[Group::Links];assert!(!plan(c).iter().any(|a|a.group==Group::Links));
+    }
+    #[test]fn images_without_history(){
+        let files=vec!["C:\\a.png".into(),"C:\\b.JPG".into()];
+        let a=plan(Input{files:&files,image:true,..input("",ContextKind::Empty)});
+        assert!(a.iter().any(|a|a.id==Id::Images));assert!(a.iter().any(|a|a.id==Id::ClipboardImage));
+        assert!(!a.iter().any(|a|a.id==Id::Terminal));
+    }
+    #[test]fn language_dedup_and_limits(){
+        let langs=vec!["ru".into(),"RU".into(),"en".into()];
+        let a=plan(Input{languages:&langs,..input("hello",ContextKind::Text)});
+        assert_eq!(a.iter().filter(|a|a.id==Id::Translate).count(),2);
+        let text="a".repeat(9000);assert!(!plan(Input{languages:&langs,..input(&text,ContextKind::Text)}).iter().any(|a|a.id==Id::Translate||a.id==Id::Terminal));
+    }
+}

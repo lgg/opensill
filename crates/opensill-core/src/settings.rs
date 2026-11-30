@@ -36,9 +36,11 @@ pub struct Settings {
     pub ai:crate::ai::AiConfig,
     pub shortcut:String,
     pub excluded_apps:Vec<String>,
+    pub disabled_builtin_groups:Vec<crate::builtins::Group>,
+    pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect() } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),actions:Vec::new(),plugins:Vec::new(),ai:Default::default(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -58,6 +60,9 @@ impl Settings {
             if !(64..=320).contains(&p.thickness) {return Err("Panel thickness must be 64–320 logical pixels".into());}
         }
         crate::translation_url("test",&self.translation_language)?;
+        if self.extra_translation_languages.len()>8{return Err("Choose up to eight additional languages".into());}
+        for lang in &self.extra_translation_languages{crate::translation_url("test",lang)?;}
+        if self.disabled_builtin_groups.len()>5{return Err("Invalid built-in plugin groups".into());}
         if self.browser.len()>1024 || self.terminal_directory.len()>1024 {return Err("Path too long".into());}
         if self.actions.len()>100||self.plugins.len()>30{return Err("Too many extensions".into());}
         let mut ids=std::collections::HashSet::new();

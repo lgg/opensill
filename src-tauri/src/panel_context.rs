@@ -42,6 +42,7 @@ pub struct PanelContext{
     pub history_enabled:bool,
     pub executable:String,
     pub actions:Vec<Available>,
+    pub builtins:Vec<opensill_core::builtins::Item>,
     pub call_control:Option<String>,
 }
 #[tauri::command]
@@ -61,5 +62,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,prefer_selection:bool)->
     let snapshot=if same{selection.unwrap_or_else(||clipboard.current())}else{clipboard.current()};
     let actions=actions::matching_actions(&app,&snapshot.text,&snapshot.files,&executable);
     let call_control=opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned());
-    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),history_enabled:app.state::<crate::history::History>().enabled(),executable,actions,call_control}
+    let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
+    let builtins=opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups});
+    PanelContext{snapshot,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),history_enabled:app.state::<crate::history::History>().enabled(),executable,actions,builtins,call_control}
 }

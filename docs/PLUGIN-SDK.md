@@ -32,3 +32,6 @@ Additional action types: http (url and method get/post; selection query paramete
 
 ## Lifecycle
 Rules and manifests may specify `enabled` (defaults to true for existing saved configurations). Imported and updated plugins enter the local catalog disabled; inspect, explicitly enable and save to activate. Installed manifests can be inspected, disabled, replaced or exported without running code. A user rule can be edited in place and validated before save. Export writes a new file without overwriting existing files.
+
+## Built-in plugins
+The independent core owns the built-in context action registry in `builtins.rs` (text, links, files, developer, AI). The desktop panel receives typed action IDs and binds them to local commands. Individual groups can be disabled in settings; extra translation languages are configurable. Disabled built-ins are removed from the context menu, not a security sandbox for IPC. The host still validates inputs and prompts for side effects.

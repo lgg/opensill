@@ -5,7 +5,7 @@ let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom"
 let targetLanguage="ru";
 let configKey="";
 let activeApp="";
-let customActions=[];let callControl=null;
+let customActions=[],builtinActions=[];let callControl=null;
 let mediaTitle="";let mediaPolling=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
@@ -36,7 +36,6 @@ function render() {
   if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));
   button("Custom actions",()=>invoke("show_actions"));
   if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));
-  if(profile.show_context&&activeApp.toLowerCase()==="explorer.exe")button("Explorer selection…",()=>invoke("explorer_paths"));
   if(profile.show_call!==false&&callControl){const executable=activeApp;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable})?"Shortcut sent to "+executable:"Cancelled";});}
   if(profile.show_clipboard){
   button("Clipboard history", () => invoke("show_history"));
@@ -54,48 +53,30 @@ function render() {
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset);return;}
   for(const a of customActions){const text=snapshot.text,executable=activeApp;button(a.name,()=>invoke("run_action",{key:a.key,text,executable}));}
-  if(snapshot.files?.length){
-    const paths=snapshot.files;
-    button("Copied files…",()=>invoke("clipboard_paths"));
-    button("Copy file paths",()=>invoke("copy_text",{text:paths.join("\n")}));
-    if(paths.every(p=>/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(p)))button("Process copied images",()=>invoke("context_images",{paths}));
+  for(const a of builtinActions){
+    const text=snapshot.text,paths=snapshot.files||[],path=text.trim().replace(/^"(.*)"$/,"$1");
+    const work={
+      copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
+      translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
+      ai:()=>invoke("show_ai",{text}),
+      open_link:()=>invoke("open_link",{text}),qr:()=>invoke("show_qr",{text}),
+      shorten:async()=>{const result=await invoke("shorten_url",{text});await invoke("copy_text",{text:result});$("status").textContent="Short URL copied";},
+      git_hub:()=>invoke("open_link",{text:a.value}),
+      explorer:()=>invoke("explorer_paths"),
+      clipboard_files:()=>invoke("clipboard_paths"),
+      copy_paths:()=>invoke("copy_text",{text:paths.join("\n")}),
+      images:()=>invoke("context_images",{paths:a.value==="clipboard"?paths:[path]}),
+      clipboard_image:()=>invoke("clipboard_image_tools"),
+      save_image:async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";},
+      open_folder:()=>invoke("open_folder",{text:path}),
+      reveal:()=>invoke("reveal_path",{text:path}),
+      open_document:()=>invoke("open_document",{text:path}),
+      terminal_here:()=>invoke("terminal_here",{text:path}),
+      transform:()=>change(a.value,text),
+      terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text})?"PowerShell launched":"Cancelled";}
+    }[a.id];
+    if(work)button(a.label,work);
   }
-  if(snapshot.image_available){button("Process clipboard image",()=>invoke("clipboard_image_tools"));button("Save clipboard image",async()=>{const file=await invoke("save_clipboard_image");$("status").textContent=file?"Saved: "+file:"Cancelled";});}
-  if (snapshot.kind === "empty") {restoreFocus(focusKey,strip,offset);return;}
-  const text = snapshot.text;
-  button("AI actions…",()=>invoke("show_ai",{text}));
-  button("Copy", async () => { await invoke("copy_text", {text}); $("status").textContent = "Copied"; });
-  button("Translate → "+targetLanguage.toUpperCase()+" (Google)", async () => { await invoke("translate", {text,target:targetLanguage}); $("status").textContent = "Opened Google Translate"; });
-  button("Translate → EN (Google)", async () => { await invoke("translate", {text,target:"en"}); $("status").textContent = "Opened Google Translate"; });
-  if (snapshot.kind === "url") {
-    button("Open URL", () => invoke("open_link", {text}));
-    button("QR code", () => invoke("show_qr",{text}));
-    button("Shorten (is.gd)…",async()=>{const result=await invoke("shorten_url",{text});await invoke("copy_text",{text:result});$("status").textContent="Short URL copied";});
-    try {
-      const u = new URL(text.trim());
-      const segments = u.pathname.split("/").filter(Boolean);
-      if (u.hostname === "github.com" && segments.length >= 2 && segments.slice(0,2).every(s=>/^[\w.-]+$/.test(s))) {
-        const base = "https://github.com/"+segments.slice(0,2).join("/");
-        for(const [name,path] of [["Issues","issues"],["Pull requests","pulls"],["Releases","releases"]])
-          button(name,()=>invoke("open_link",{text:base+"/"+path}));
-      }
-    } catch (_) {}
-  }
-  if (snapshot.kind === "path"){
-    const path=text.trim().replace(/^"(.*)"$/,"$1");
-    button("Open folder",()=>invoke("open_folder",{text:path}));
-    button("Reveal path",()=>invoke("reveal_path",{text:path}));
-    if(/\.(txt|md|log|json|csv|pdf|png|jpe?g|webp|bmp|gif|tiff?|mp3|wav|flac|mp4|mkv|docx|xlsx|pptx)$/i.test(path))button("Open document…",()=>invoke("open_document",{text:path}));
-    button("Terminal here",()=>invoke("terminal_here",{text:path}));
-    if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(path))button("Process image",()=>invoke("context_images",{paths:[path]}));
-  }
-  if (snapshot.kind === "json") button("Format JSON", () => change("json",text));
-  button("Base64 encode", () => change("base64_encode",text));
-  button("Base64 decode", () => change("base64_decode",text));
-  button("URL encode",()=>change("url_encode",text));
-  button("URL decode",()=>change("url_decode",text));
-  button("SHA-256",()=>change("sha256",text));
-  if (snapshot.kind === "text" && text.length <= 500) button("Run in PowerShell…", async () => { const ran=await invoke("confirm_terminal",{text}); $("status").textContent=ran?"PowerShell launched":"Cancelled"; });
   restoreFocus(focusKey,strip,offset);
 }
 function restoreFocus(key,strip,offset){if(strip)strip.scrollLeft=offset;if(key){const button=[...document.querySelectorAll("button[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
@@ -109,16 +90,16 @@ async function poll() {
   polling = true;
   try {
     const data=await invoke("panel_context",{preferSelection});
-    const {snapshot:next,clipboard_enabled:enabled,selection_enabled:selectionEnabled,executable,actions,call_control:control,history_enabled:historyEnabled}=data;
+    const {snapshot:next,clipboard_enabled:enabled,selection_enabled:selectionEnabled,executable,actions,builtins,call_control:control,history_enabled:historyEnabled}=data;
     if (busy || Date.now() < pointerUntil) return;
     capture = enabled;
     $("capture").textContent = capture ? "Pause clipboard" : "Resume clipboard";
     selection = selectionEnabled;
     $("selection").textContent = selection ? "Pause selection" : "Resume selection";
-    const key = JSON.stringify([next,executable,actions,control,historyEnabled]);
+    const key = JSON.stringify([next,executable,actions,builtins,control,historyEnabled]);
     if (key !== signature) {
       signature = key;
-      snapshot = next; activeApp=executable;customActions=actions;callControl=control; render();
+      snapshot = next; activeApp=executable;customActions=actions;builtinActions=builtins;callControl=control; render();
       $("status").textContent = next.status === "ready" ? (next.source === "selection" ? "Selected text · local only" : "Current clipboard · local only · "+(historyEnabled?"history enabled":"history disabled")) : next.status;
     }
   } catch (e) { $("status").textContent = String(e); }
@@ -127,11 +108,11 @@ async function poll() {
 $("refresh").addEventListener("click", () => run(() => invoke("refresh_context")));
 $("capture").addEventListener("click", () => run(async () => {
   await invoke("set_clipboard_enabled",{enabled:!capture});
-  snapshot = {text:"",kind:"empty"}; customActions=[]; signature = ""; render();
+  snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = ""; render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
   await invoke("set_selection_enabled",{enabled:!selection});
-  snapshot = {text:"",kind:"empty"}; customActions=[]; signature = ""; render();
+  snapshot = {text:"",kind:"empty"}; customActions=[]; builtinActions=[]; signature = ""; render();
 }));
 $("source").addEventListener("click", () => {
   preferSelection = !preferSelection; signature = "";
