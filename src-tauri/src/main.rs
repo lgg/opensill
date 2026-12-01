@@ -301,14 +301,34 @@ fn qr_data(window:tauri::WebviewWindow,state: tauri::State<'_, QrPreview>) -> Re
 pub(crate) fn require_utility_label(actual:&str,expected:&str)->Result<(),String>{
     if actual!=expected{return Err("This command is only available from its own utility window".into());}Ok(())
 }
+/// Native labels can be reused after a utility or panel closes. An old
+/// handle must not authorize work on its replacement. This is a local
+/// lifecycle check; it does not promise that Windows never reuses HWNDs.
+pub(crate) fn current_window(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->bool{
+    let Some(live)=app.get_webview_window(window.label())else{return false;};
+    #[cfg(windows)]{
+        let source=window.hwnd().ok().map(|h|h.0 as isize);
+        let target=live.hwnd().ok().map(|h|h.0 as isize);
+        same_native_window(source,target)
+    }
+    #[cfg(not(windows))]{let _=live;true}
+}
+#[cfg(any(windows,test))]
+fn same_native_window(source:Option<isize>,target:Option<isize>)->bool{
+    source.is_some_and(|handle|handle!=0)&&source==target
+}
+pub(crate) fn require_current_window(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
+    ensure_running(app)?;
+    if !current_window(app,window){return Err("Source window closed or replaced; reopen and retry".into());}Ok(())
+}
 pub(crate) fn require_utility(app:&tauri::AppHandle,window:&tauri::WebviewWindow,expected:&str)->Result<(),String>{
-    ensure_running(app)?;require_utility_label(window.label(),expected)?;
+    require_utility_label(window.label(),expected)?;require_current_window(app,window)?;
     if !window.is_visible().unwrap_or(false)||window.is_minimized().unwrap_or(true){return Err("Utility window closed, hidden or minimized; reopen it and retry".into());}Ok(())
 }
 /// Settings and exit must remain reachable even if display reconciliation or
 /// a context poll failed. Do not require a published interactive panel here.
 fn require_recovery_panel(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
-    ensure_running(app)?;
+    require_current_window(app,window)?;
     if !window.label().starts_with("panel-")||!window.is_visible().unwrap_or(false){return Err("Only a visible panel can use this control".into());}Ok(())
 }
 #[tauri::command]
@@ -552,10 +572,15 @@ fn system_metrics(window:tauri::WebviewWindow,state:tauri::State<'_,desktop::Des
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,expected_pin:Option<String>)->Result<(),String>{
     panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
+    let topology=app.state::<displays::DisplayState>().topology_generation();
     let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
-        desktop::launch_configured(&app,&id,expected_pin.as_deref(),launch::position(&app,monitor),||panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps))
+        let current=||{
+            panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
+            if app.state::<displays::DisplayState>().topology_generation()!=topology{return Err("Monitor configuration changed; choose the application again".into());}Ok(())
+        };
+        current()?;
+        desktop::launch_configured(&app,&id,expected_pin.as_deref(),launch::position(&app,monitor),current)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -906,5 +931,18 @@ mod media_scope_tests{
         for action in ["play","pause","play_pause","next","previous","invalid"]{assert!(!media_action_visible(&p,action));}
         p.show_call=false;assert!(!media_action_visible(&p,"volume_up"));
         p.show_media=true;assert!(media_action_visible(&p,"volume_up"));assert!(media_action_visible(&p,"play"));assert!(!media_action_visible(&p,"invalid"));
+    }
+}
+
+#[cfg(test)]
+mod native_window_identity_tests{
+    use super::*;
+    #[test]fn native_window_identity_rejects_missing_replaced_and_null_handles(){
+        assert!(same_native_window(Some(10),Some(10)));
+        assert!(!same_native_window(Some(10),Some(11)));
+        assert!(!same_native_window(None,None));
+        assert!(!same_native_window(Some(0),Some(0)));
+        assert!(!same_native_window(Some(10),None));
+        assert!(!same_native_window(None,Some(10)));
     }
 }

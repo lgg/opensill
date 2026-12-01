@@ -45,8 +45,8 @@ impl Drop for Operation{
     }
 }
 #[tauri::command]
-pub fn cancel_image_operation(window:tauri::WebviewWindow,state:tauri::State<'_,Files>,operation_id:String)->Result<bool,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can cancel its operation".into());}
+pub fn cancel_image_operation(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,Files>,operation_id:String)->Result<bool,String>{
+    crate::require_utility_label(window.label(),"utility-files")?;crate::require_current_window(&app,&window)?;
     Ok(state.2.cancel(&operation_id))
 }
 impl Files{
@@ -164,8 +164,8 @@ pub async fn choose_images(app:AppHandle,window:tauri::WebviewWindow)->Result<Op
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn image_files(window:tauri::WebviewWindow,state:tauri::State<'_,Files>)->Result<ImageSelection,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can reload its batch".into());}
+pub fn image_files(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,Files>)->Result<ImageSelection,String>{
+    crate::require_utility_label(window.label(),"utility-files")?;crate::require_current_window(&app,&window)?;
     state.reload()
 }
 #[tauri::command]

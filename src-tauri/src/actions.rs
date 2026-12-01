@@ -116,7 +116,7 @@ impl ReviewGuard{
     }
     pub(crate) fn check(&self,app:&AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
         crate::ensure_running(app)?;
-        if self.panel!=window.label()||app.get_webview_window(window.label()).is_none(){return Err("Source panel closed or changed; choose the action again".into());}
+        if self.panel!=window.label()||!crate::current_window(app,window){return Err("Source panel closed or changed; choose the action again".into());}
         if app.state::<crate::displays::DisplayState>().topology_generation()!=self.display_epoch{return Err("Monitor configuration changed; choose the action again".into());}
         let (settings,revision)=app.state::<Preferences>().shared();
         if self.environment!=ReviewEnvironment::capture(&settings,window.label()){return Err("Action source or launch settings changed; choose the action again".into());}

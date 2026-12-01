@@ -96,8 +96,8 @@ pub async fn show_ai_settings(app:AppHandle,window:tauri::WebviewWindow)->Result
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn ai_seed(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>)->Result<Seed,String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can read its seed".into());}
+pub fn ai_seed(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,AiState>)->Result<Seed,String>{
+    crate::require_utility_label(window.label(),"utility-ai")?;crate::require_current_window(&app,&window)?;
     let mut editor=state.0.lock().map_err(|_|"AI unavailable")?;
     Ok(editor.new_page())
 }
@@ -189,8 +189,8 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn ai_cancel(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>,request_id:String)->Result<bool,String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can cancel its request".into());}
+pub fn ai_cancel(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,AiState>,request_id:String)->Result<bool,String>{
+    crate::require_utility_label(window.label(),"utility-ai")?;crate::require_current_window(&app,&window)?;
     Ok(state.0.lock().map_err(|_|"AI unavailable")?.cancel(&request_id))
 }
 #[tauri::command]

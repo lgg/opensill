@@ -54,6 +54,7 @@ fn frozen_matches(focused:bool,label:&str,current:Option<&Frozen>,expected:&Froz
 pub(crate) fn usable_panel(app:&AppHandle,window:&WebviewWindow)->bool{
     !app.state::<crate::Lifecycle>().quitting.load(std::sync::atomic::Ordering::Acquire)
         &&window.label().starts_with("panel-")
+        &&crate::current_window(app,window)
         &&app.state::<Preferences>().shared().0.profile(window.label()).enabled
         &&app.state::<crate::displays::DisplayState>().usable(window.label())
         &&window.is_visible().unwrap_or(false)
