@@ -120,10 +120,10 @@ function render() {
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"])widgets[key]?.();
   group="actions";
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
-  for(const a of customActions){const expectedContext=signature;button(a.name,()=>invoke("run_action",{key:a.key,expectedContext}),a.key);}
+  const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
+  const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
+  for(const a of customActions){button(a.name,baseline=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)}),a.key);}
   for(const a of builtinActions){
-    const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
-    const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
     button(a.label,async baseline=>{
       const status=await invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)});
       if(status)$("status").textContent=status;

@@ -26,7 +26,7 @@ pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Ve
     };
     let transformable=c.text.len()<=crate::MAX_TRANSFORM_INPUT;
     if c.kind!=ContextKind::Empty{
-        if c.text.len()<=crate::MAX_COPY_TEXT{add(Id::Copy,Group::Text,"Copy","");}
+        if c.text.len()<=crate::MAX_COPY_TEXT{add(Id::Copy,Group::Text,"Copy text","");}
         if c.kind==ContextKind::Text&&transformable{
             for (name,id) in [("Trim whitespace","trim"),("Single line","single_line"),("Uppercase","uppercase"),("Lowercase","lowercase"),("Normalize line endings","normalize_lines")]{add(Id::Transform,Group::Text,name,id);}
         }

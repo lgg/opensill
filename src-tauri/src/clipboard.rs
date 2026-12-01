@@ -286,6 +286,13 @@ pub(crate) fn sequence() -> Option<u32> { None }
 /// of pointer-sized values at the JavaScript IPC boundary.
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct Version{pub sequence:u32,pub owner:String}
+/// Never replace a newer clipboard item with an asynchronous action result.
+/// The caller's observed version is only a compare-and-write baseline; it
+/// does not authorize input. A native clipboard snapshot must agree too.
+pub(crate) fn reviewed_output_version(snapshot:&Snapshot,expected:Option<Version>,before:Option<&Version>,after:Option<&Version>)->Option<Version>{
+    expected.filter(|v|v.sequence!=0&&before==Some(v)&&after==Some(v)
+        &&(snapshot.source!="clipboard"||snapshot.sequence==Some(v.sequence)))
+}
 pub(crate) fn version()->Option<Version>{
     let seq=sequence()?;
     let hwnd=owner();
@@ -482,5 +489,23 @@ mod privacy_tests{
     #[test]fn fail_closed_marker(){
         assert!(privacy_marker_allows(&[1,0,0,0]));
         for data in [&[][..],&[0,0,0,0],&[2,0,0,0],&[1,0,0]]{assert!(!privacy_marker_allows(data));}
+    }
+}
+
+#[cfg(test)]
+mod output_version_tests{
+    use super::*;
+    #[test]fn clipboard_output_baseline_requires_exact_owner_sequence_and_native_input(){
+        let first=Version{sequence:42,owner:"ab".into()};let changed=Version{sequence:42,owner:"cd".into()};
+        let mut snapshot=Snapshot::empty("ready");snapshot.sequence=Some(42);
+        assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
+        assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&changed)).is_none());
+        assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&changed),Some(&changed)).is_none());
+        assert!(reviewed_output_version(&snapshot,Some(first.clone()),None,Some(&first)).is_none());
+        snapshot.sequence=Some(41);assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)).is_none());
+        snapshot.source="selection".into();snapshot.sequence=None;
+        assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
+        let zero=Version{sequence:0,owner:"ab".into()};assert!(reviewed_output_version(&snapshot,Some(zero.clone()),Some(&zero),Some(&zero)).is_none());
+        assert!(reviewed_output_version(&snapshot,None,Some(&first),Some(&first)).is_none());
     }
 }

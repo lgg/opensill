@@ -120,13 +120,15 @@ impl ReviewGuard{
     }
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String)->Result<(),String>{
+pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String,expected_version:Option<crate::clipboard::Version>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
     let mut review=ReviewGuard::new(&app,key.clone());
+    let baseline=crate::clipboard::version();
     let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
     let facts=input_facts(&context.snapshot);
     review.bind_snapshot(&context.snapshot);
     review.check(&app,&window)?;
+    let version=crate::clipboard::reviewed_output_version(&context.snapshot,expected_version,baseline.as_ref(),crate::clipboard::version().as_ref());
     let text=context.snapshot.text;
     let files=actions::effective_paths(&text,context.snapshot.kind,&context.snapshot.files).into_owned();
     let executable=context.executable;
@@ -148,7 +150,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
         Action::PowerShell{template}=>crate::confirm_terminal_reviewed(app,window,template,target_token,Some(review)).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
-            let clipboard_version=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
+            let current_version=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
+            let clipboard_version=version.filter(|v|current_version.as_ref()==Some(v));
             if let Some((target,pid))=exact_target{
                 if crate::foreground::window_pid(target)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(target)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
                     return Err("Target application changed".into());
@@ -165,11 +168,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
                     let _lease=app.state::<crate::ActionResult>().1.acquire()?;
-                    match crate::clipboard_write::text_if_unchanged(&result,clipboard_version){
-                        Ok(true)=>Ok(()),
-                        Ok(false)=>show_result(&app,monitor,result),
-                        Err(error)=>{show_result(&app,monitor,result)?;Err(format!("Clipboard write failed; verify clipboard. Result opened: {error}"))}
-                    }
+                    publish_reviewed_text(&app,&window,monitor,result,clipboard_version,&review).map(|_|())
                 }
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};
@@ -260,6 +259,18 @@ fn decode_http_text(data:Vec<u8>)->Result<String,String>{
     let text=String::from_utf8(data).map_err(|_|"HTTP action response is not UTF-8 text")?;
     if text.contains('\0'){return Err("HTTP action response contains NUL; cannot copy as text".into());}
     Ok(text)
+}
+/// Caller holds the ActionResult lease. Revalidate before both clipboard
+/// publication and opening the manual-result window.
+pub(crate) fn publish_reviewed_text(app:&AppHandle,window:&tauri::WebviewWindow,monitor:Option<tauri::window::Monitor>,text:String,version:Option<crate::clipboard::Version>,review:&ReviewGuard)->Result<String,String>{
+    review.check(app,window)?;
+    let status=match crate::clipboard_write::text_if_unchanged(&text,version){
+        Ok(true)=>return Ok("Result copied to clipboard".into()),
+        Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
+        Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",
+    };
+    review.check(app,window)?;
+    show_result(app,monitor,text)?;Ok(status.into())
 }
 pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();

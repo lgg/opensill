@@ -168,7 +168,12 @@ async function panelSmoke(page){
  await click("Review code…");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="ai"&&c.args.value==="Review the selected code"&&c.args.expectedContext==="developer"&&!("text" in c.args)),"code review did not open the optional AI utility with exact input");
  ensure(!calls.some(c=>c.cmd==="ai_run"),"code review made an AI request without separate approval");
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
- ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,key"),"custom action trusted webview-supplied selection or target");
+ ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,key"),"custom action trusted webview-supplied selection or target");
+ const customVersion=calls.filter(c=>c.cmd==="run_action").at(-1).args.expectedVersion;
+ ensure(customVersion?.sequence===123&&customVersion.owner==="ab","custom action lost observed clipboard version");
+ responses.validate_panel_context={sequence:999,owner:"cd"};await click("Custom rule");
+ ensure(calls.filter(c=>c.cmd==="run_action").at(-1).args.expectedVersion===null,"custom action accepted changed clipboard version");
+ responses.validate_panel_context={sequence:123,owner:"ab"};
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"&&c.args.expectedPin==="panel-pin-review"),"pinned app did not dispatch with reviewed identity");
  ensure(nodes.get("preview").hidden,"private preview visible by default");

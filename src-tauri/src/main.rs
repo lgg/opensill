@@ -69,8 +69,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
     let context=panel_context::checked_builtin_context(&app,&window,&expected_context,id,&value)?;
     review.bind_snapshot(&context.snapshot);review.check(&app,&window)?;
     let snapshot=context.snapshot;
-    let version=expected_version.filter(|v|baseline.as_ref()==Some(v)&&clipboard::version().as_ref()==Some(v)
-        &&(snapshot.source!="clipboard"||snapshot.sequence==Some(v.sequence)));
+    let version=clipboard::reviewed_output_version(&snapshot,expected_version,baseline.as_ref(),clipboard::version().as_ref());
     let monitor=utility::anchor(&app,Some(&window));
     match id{
         Id::Ai=>{
@@ -108,8 +107,8 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
             match id{
                 Id::Copy|Id::CopyPaths=>{
                     let output=if id==Id::Copy{text.to_string()}else{snapshot.files.join("\n")};
-                    review.check(&app,&window)?;
-                    clipboard_write::text(output)?;Ok("Copied".into())
+                    let _lease=app.state::<ActionResult>().1.acquire()?;
+                    actions::publish_reviewed_text(&app,&window,monitor.clone(),output,version,&review)
                 }
                 Id::Translate=>{
                     let url=translation_url(text,&value)?;
@@ -140,13 +139,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                     review.check(&app,&window)?;
                     if value=="json_validate"{return Ok(output);}
                     let _lease=app.state::<ActionResult>().1.acquire()?;
-                    let status=match clipboard_write::text_if_unchanged(&output,version){
-                        Ok(true)=>return Ok("Result copied to clipboard".to_owned()),
-                        Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
-                        Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",
-                    };
-                    review.check(&app,&window)?;
-                    actions::show_result(&app,monitor.clone(),output)?;Ok(status.into())
+                    actions::publish_reviewed_text(&app,&window,monitor.clone(),output,version,&review)
                 }
                 _=>Err("Invalid native action".into()),
             }
@@ -675,13 +668,7 @@ async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monit
         let value=String::from_utf8(bytes).map_err(|_|"Invalid service response")?;
         let result=shortener::response(selected,&value)?;
         check()?;
-        let status=match clipboard_write::text_if_unchanged(&result,expected_version){
-            Ok(true)=>return Ok("Result copied to clipboard".to_owned()),
-            Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
-            Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",
-        };
-        actions::show_result(&app,monitor,result)?;
-        Ok(status.to_owned())
+        actions::publish_reviewed_text(&app,&window,monitor,result,expected_version,&review)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
