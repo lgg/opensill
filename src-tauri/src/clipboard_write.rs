@@ -35,7 +35,7 @@ pub fn bundle(value:Bundle)->Result<(),String>{
     let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
     if writer.write(value,None)?{Ok(())}else{Err("Clipboard write refused".into())}
 }
-/// A delayed computation must never overwrite a newer clipboard item.
+/// Refuse automatic replacement when the native clipboard version changed.
 pub fn text_if_unchanged(text:&str,expected:Option<crate::clipboard::Version>)->Result<bool,String>{
     if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
     let Some(version)=expected.filter(|v|v.sequence!=0)else{return Ok(false);};

@@ -86,7 +86,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
         Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
-            let _=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
+            let clipboard_version=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
             if let Some((target,pid))=exact_target{
                 if crate::foreground::window_pid(target)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(target)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
                     return Err("Target application changed".into());
@@ -100,7 +100,12 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
-                    crate::clipboard_write::text(result)
+                    let _lease=app.state::<crate::ActionResult>().1.acquire()?;
+                    match crate::clipboard_write::text_if_unchanged(&result,clipboard_version){
+                        Ok(true)=>Ok(()),
+                        Ok(false)=>show_result(&app,monitor,result),
+                        Err(error)=>{show_result(&app,monitor,result)?;Err(format!("Clipboard write failed; verify clipboard. Result opened: {error}"))}
+                    }
                 }
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};

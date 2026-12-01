@@ -94,7 +94,7 @@ impl Allocation{
     }
 }
 /// An absent condition means an explicit, unconditional user copy. A
-/// conditional write is permitted only with a known matching native sequence.
+/// conditional write is permitted only with a known matching native version.
 fn version_allows_write(expected:Option<&crate::clipboard::Version>,actual:Option<&crate::clipboard::Version>)->bool{
     expected.is_none_or(|v|v.sequence!=0&&actual==Some(v))
 }

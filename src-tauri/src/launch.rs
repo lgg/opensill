@@ -91,7 +91,8 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     // Explicit executable, mutable command line, no inherited handles and
     // no shell. The child owns its lifetime; retain its process handle only
     // while a bounded GUI placement worker needs to verify its identity.
-    let input_baseline=if !console&&position.is_some(){placement::last_input()}else{None};
+    let target=if !console{position.and_then(placement::target_at)}else{None};
+    let input_baseline=if target.is_some(){placement::last_input()}else{None};
     let ok=unsafe{CreateProcessW(application.as_ptr(),line.as_mut_ptr(),null(),null(),0,
         flags,null(),directory.as_ref().map_or(null(),|p|p.as_ptr()),&startup,&mut process)};
     if ok==0{return Err(std::io::Error::last_os_error().to_string());}
@@ -101,7 +102,7 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     use std::os::windows::io::FromRawHandle;
     let handle=unsafe{std::os::windows::io::OwnedHandle::from_raw_handle(process.hProcess)};
     if !console{
-        if let (Some(point),Some(baseline))=(position,input_baseline){placement::schedule(handle,process.dwProcessId,point,baseline);return Ok(());}
+        if let (Some(target),Some(baseline))=(target,input_baseline){placement::schedule(handle,process.dwProcessId,target,baseline);return Ok(());}
     }
     drop(handle);
     Ok(())
@@ -140,7 +141,7 @@ mod tests{
 mod placement{
     use std::{os::windows::io::{AsRawHandle,OwnedHandle},sync::atomic::{AtomicUsize,Ordering},time::{Duration,Instant}};
     use windows_sys::Win32::{Foundation::{HWND,LPARAM,POINT,RECT,WAIT_TIMEOUT},
-        Graphics::Gdi::{MonitorFromPoint,MonitorFromWindow,GetMonitorInfoW,MONITORINFO,MONITOR_DEFAULTTONULL},
+        Graphics::Gdi::{MonitorFromPoint,MonitorFromWindow,GetMonitorInfoW,MONITORINFO,MONITORINFOEXW,MONITOR_DEFAULTTONULL},
         System::Threading::WaitForSingleObject,UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::{GetLastInputInfo,LASTINPUTINFO}}};
     static ACTIVE:AtomicUsize=AtomicUsize::new(0);
     struct Slot;
@@ -149,13 +150,25 @@ mod placement{
         let mut info=LASTINPUTINFO{cbSize:std::mem::size_of::<LASTINPUTINFO>() as u32,dwTime:0};
         if unsafe{GetLastInputInfo(&mut info)}==0{None}else{Some(info.dwTime)}
     }
-    pub(super) fn schedule(process:OwnedHandle,pid:u32,point:(i32,i32),baseline:u32){
+    pub(super) fn target_at(point:(i32,i32))->Option<super::PlacementTarget>{
+        let monitor=unsafe{MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)};
+        if monitor.is_null(){return None;}
+        let mut info:MONITORINFOEXW=unsafe{std::mem::zeroed()};
+        info.monitorInfo.cbSize=std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe{GetMonitorInfoW(monitor,(&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>())}==0{return None;}
+        let rect=|r:RECT|[r.left,r.top,r.right,r.bottom];
+        let bounds=rect(info.monitorInfo.rcMonitor);
+        let work=rect(info.monitorInfo.rcWork);
+        if bounds[2]<=bounds[0]||bounds[3]<=bounds[1]||work[2]<=work[0]||work[3]<=work[1]{return None;}
+        Some(super::PlacementTarget{point,handle:monitor as isize,device:info.szDevice,bounds,work})
+    }
+    pub(super) fn schedule(process:OwnedHandle,pid:u32,target:super::PlacementTarget,baseline:u32){
         if ACTIVE.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<4).then_some(n+1)).is_err(){return;}
         let slot=Slot;
         // The owned handle and slot are also dropped if thread creation fails.
         let _=std::thread::Builder::new().name("launch-placement".into()).spawn(move||{
             let _slot=slot;
-            place(process,pid,point,baseline);
+            place(process,pid,target,baseline);
         });
     }
     struct Search{pid:u32,first:HWND,count:u32}
@@ -184,7 +197,7 @@ mod placement{
             Some((search.first,rect))
         }
     }
-    fn place(process:OwnedHandle,pid:u32,point:(i32,i32),baseline:u32){
+    fn place(process:OwnedHandle,pid:u32,target:super::PlacementTarget,baseline:u32){
         if pid==0{return;}
         let deadline=Instant::now()+Duration::from_secs(2);
         let mut previous=None;
@@ -192,8 +205,7 @@ mod placement{
             // Do not compete with subsequent user interaction or placement.
             if last_input()!=Some(baseline){return;}
             if unsafe{WaitForSingleObject(process.as_raw_handle(),0)}!=WAIT_TIMEOUT{return;}
-            let target=unsafe{MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)};
-            if target.is_null(){return;}
+            if target_at(target.point).as_ref()!=Some(&target){return;}
             if let Some((hwnd,rect))=candidate(pid){
                 let key=(hwnd,rect.left,rect.top,rect.right,rect.bottom);
                 if previous==Some(key){
@@ -202,20 +214,17 @@ mod placement{
                         // before issuing a non-activating move request.
                         if WaitForSingleObject(process.as_raw_handle(),0)!=WAIT_TIMEOUT
                             ||crate::foreground::window_pid(hwnd as isize)!=Some(pid){return;}
-                        if MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL)==target{return;}
-                        let mut info:MONITORINFO=std::mem::zeroed();
-                        info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
-                        if GetMonitorInfoW(target,&mut info)==0{return;}
-                        let r=info.rcWork;
-                        let width=i64::from(r.right)-i64::from(r.left);
-                        let height=i64::from(r.bottom)-i64::from(r.top);
+                        if MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL) as isize==target.handle{return;}
+                        let [left,top,right,bottom]=target.work;
+                        let width=i64::from(right)-i64::from(left);
+                        let height=i64::from(bottom)-i64::from(top);
                         let w=i64::from(rect.right)-i64::from(rect.left);
                         let h=i64::from(rect.bottom)-i64::from(rect.top);
-                        if let Some((x,y))=super::move_origin(r.left,r.top,width,height,w,h){
+                        if let Some((x,y))=super::move_origin(left,top,width,height,w,h){
                             if last_input()!=Some(baseline)||candidate(pid).map(|(h,r)|(h,r.left,r.top,r.right,r.bottom))!=Some(key)
                                 ||WaitForSingleObject(process.as_raw_handle(),0)!=WAIT_TIMEOUT
                                 ||crate::foreground::window_pid(hwnd as isize)!=Some(pid)
-                                ||MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)!=target{return;}
+                                ||target_at(target.point).as_ref()!=Some(&target){return;}
                             let _=SetWindowPos(hwnd,std::ptr::null_mut(),x,y,0,0,
                                 SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_ASYNCWINDOWPOS);
                         }
@@ -228,6 +237,11 @@ mod placement{
         }
     }
 }
+/// Snapshot the actual native monitor before process creation. A handle or
+/// coordinate alone can be reused after a display reconfiguration.
+#[cfg(any(windows,test))]
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct PlacementTarget{point:(i32,i32),handle:isize,device:[u16;32],bounds:[i32;4],work:[i32;4]}
 #[cfg(any(windows,test))]
 fn move_origin(left:i32,top:i32,width:i64,height:i64,window_width:i64,window_height:i64)->Option<(i32,i32)>{
     if width<=0||height<=0||window_width<=0||window_height<=0{return None;}
@@ -238,6 +252,14 @@ fn move_origin(left:i32,top:i32,width:i64,height:i64,window_width:i64,window_hei
 #[cfg(test)]
 mod placement_tests{
     use super::*;
+    #[test]fn target_identity_includes_work_area_and_display_device(){
+        let target=PlacementTarget{point:(-1800,40),handle:10,device:[0;32],bounds:[-1920,0,0,1080],work:[-1920,0,0,1040]};
+        let mut next=target.clone();assert_eq!(next,target);
+        next.device[0]=1;assert_ne!(next,target);
+        next=target.clone();next.work[3]=1000;assert_ne!(next,target);
+        next=target.clone();next.handle=11;assert_ne!(next,target);
+        next=target.clone();next.bounds[2]=100;assert_ne!(next,target);
+    }
     #[test]fn moving_a_new_window_does_not_resize_or_overflow_the_origin(){
         assert_eq!(move_origin(-1920,-100,1920,1040,800,600),Some((-1872,-52)));
         assert_eq!(move_origin(100,50,400,300,390,299),Some((110,51)));
