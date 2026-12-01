@@ -87,6 +87,7 @@ impl Countdown{
         use tauri_plugin_dialog::DialogExt;
         std::thread::spawn(move||loop{
             std::thread::sleep(Duration::from_millis(500));
+            if crate::ensure_running(&app).is_err(){break;}
             if let Some(generation)=app.state::<Countdown>().expire(){
                 // A restart/stop between expiry and queued delivery invalidates
                 // the old alert. Already displayed native alerts remain dismissible.

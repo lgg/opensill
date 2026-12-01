@@ -158,9 +158,15 @@ impl History{
     fn changed(&self){self.revision.fetch_add(1,Ordering::AcqRel);}
     pub fn available(&self)->bool{self.available.load(Ordering::Acquire)}
     pub fn enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
-    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{
+    #[cfg(test)]
+    pub fn set_enabled(&self,enabled:bool)->Result<(),String>{self.set_enabled_checked(enabled,||Ok(()))}
+    pub fn set_enabled_checked(&self,enabled:bool,current:impl FnOnce()->Result<(),String>)->Result<(),String>{
         // Only wait for a commit already in flight, not a long history search.
         let _gate=self.commit_gate.lock().map_err(|_|"History unavailable")?;
+        // Enabling recording discloses future copies to local storage. Recheck
+        // after waiting for an existing commit, not just before taking the lock.
+        // An explicitly requested opt-out must finish even if its window closed.
+        if enabled{current()?;}
         if enabled&&!self.available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
         if self.enabled()!=enabled{
             // The currently copied item is not a future copy. Capture this
@@ -313,6 +319,21 @@ fn clear_tables(db:&mut Connection)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn revoked_opt_in_does_not_change_recording_epoch_and_opt_out_still_completes(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        let before=h.generation();let revision=h.revision();
+        assert_eq!(h.set_enabled_checked(true,||Err("source closed".into())).unwrap_err(),"source closed");
+        assert!(!h.enabled());assert_eq!(h.generation(),before);assert_eq!(h.revision(),revision);
+        h.set_enabled_checked(true,||Ok(())).unwrap();assert!(h.enabled());
+        let enabled=h.generation();
+        h.set_enabled_checked(false,||panic!("opt-out must not depend on window lifetime")).unwrap();
+        assert!(!h.enabled());assert_ne!(h.generation(),enabled);
+    }
+    #[test]fn opt_in_authorization_is_evaluated_under_commit_gate(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled_checked(true,||{assert!(matches!(h.commit_gate.try_lock(),Err(std::sync::TryLockError::WouldBlock)));Ok(())}).unwrap();
+        assert!(h.enabled());
+    }
     #[test]fn clear_without_database_does_not_create_one(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         let generation=h.generation();h.clear().unwrap();

@@ -52,7 +52,7 @@ fn refresh_context(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri
     require_recovery_panel(&app,&window)?;state.refresh();selected.invalidate();app.state::<panel_context::KeyboardContext>().discard_selection();Ok(())
 }
 #[tauri::command]
-fn clipboard_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.enabled())}
+fn clipboard_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.enabled())}
 #[tauri::command]
 async fn set_clipboard_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool)->Result<(),String> {
     panel_context::require_widget(&app,&window,|_|true)?;
@@ -347,7 +347,7 @@ async fn set_history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,st
     let h = state.inner().clone();
     // Opt-out must remain effective even if the user closes the window.
     if enabled{require_utility(&app,&window,"utility-history")?;}
-    tauri::async_runtime::spawn_blocking(move || {if enabled{require_utility(&app,&window,"utility-history")?;}h.set_enabled(enabled)}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || h.set_enabled_checked(enabled,||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<opensill_core::settings::HistoryPolicy,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.policy())}
@@ -754,7 +754,7 @@ fn countdown_stop(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::
     state.stop(&expected_token)
 }
 #[tauri::command]
-fn countdown_status(window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>)->Result<timer::CountdownStatus,String>{require_utility_label(window.label(),"utility-desktop")?;Ok(state.status())}
+fn countdown_status(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>)->Result<timer::CountdownStatus,String>{require_utility_label(window.label(),"utility-desktop")?;require_current_window(&app,&window)?;Ok(state.status())}
 #[tauri::command]
 fn quit(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{require_recovery_panel(&app,&window)?;quit_at(app);Ok(())}
 pub(crate) fn quit_at(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}

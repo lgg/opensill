@@ -124,14 +124,16 @@ setInterval(refreshIfChanged,1000);
 $("enabled").addEventListener("change",async()=>{
  if(document.hidden||!storageAvailable||!recordingKnown||recordingBusy)return;
  recordingBusy=true;$("enabled").disabled=true;dataEpoch++;closeDetail();
- const desired=$("enabled").checked;let failure=null;
+ const desired=$("enabled").checked,epoch=dataEpoch;let failure=null;
  try{await invoke("set_history_enabled",{enabled:desired});}
- catch(e){failure=e;$("enabled").checked=!desired;}
+ catch(e){failure=e;if(epoch===dataEpoch&&!document.hidden)$("enabled").checked=!desired;}
  finally{
   recordingBusy=false;$("enabled").disabled=document.hidden;dataEpoch++;revision=null;
-  $("status").textContent=failure?String(failure):(desired?"Recording future copies":"Recording disabled");
-  if(!busy)await run(load);
-  if(failure)$("status").textContent=String(failure);
+  if(!document.hidden){
+   $("status").textContent=failure?String(failure):(desired?"Recording future copies":"Recording disabled");
+   if(!busy)await run(load);
+   if(failure&&!document.hidden)$("status").textContent=String(failure);
+  }
  }
 });
 $("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
@@ -201,6 +203,7 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
 document.addEventListener("visibilitychange",()=>{
  if(document.hidden){
   dataEpoch++;invalidateRows();$("enabled").disabled=true;
+  $("status").textContent="History hidden";
   $("capture-state").textContent="Clipboard capture status unavailable";
   void hideNative();
  }else{revision=null;void refreshIfChanged();}
