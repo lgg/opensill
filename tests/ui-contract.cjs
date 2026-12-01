@@ -446,8 +446,8 @@ async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
- let failReload=false;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");return {items,folder:"C:\\Folder",omitted:3};}}}}};
+ let failReload=false,failGuard=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="validate_selected_paths"&&failGuard)throw Error("Selection changed");}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -471,7 +471,14 @@ async function pathsSmoke(page){
  ensure(nodes.get("copy-all").disabled&&nodes.get("images").disabled,"failed reload left stale actions enabled");
  failReload=false;await nodes.get("reload-paths").click();await settle();
  ensure(nodes.get("items").children.length===22&&!nodes.get("folder").hidden,"reload recovery failed");
- return 12;
+ ensure(calls.some(c=>c.cmd==="validate_selected_paths"&&c.args.expectedToken==="1"),"path action lost selection token");
+ const before=calls.filter(c=>c.cmd==="copy_text").length;
+ failGuard=true;await nodes.get("copy-all").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===before,"stale path list overwrote clipboard");
+ ensure(nodes.get("items").children.length===0&&nodes.get("folder").hidden&&nodes.get("copy-all").disabled,"stale path action did not invalidate view");
+ failGuard=false;await nodes.get("reload-paths").click();await settle();
+ ensure(nodes.get("items").children.length===22,"path list did not recover after stale token");
+ return 16;
 }
 async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

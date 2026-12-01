@@ -265,6 +265,7 @@ pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(exp
 #[tauri::command]
 pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
     let _lease=app.state::<Files>().1.acquire()?;
+    let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select images first".into());}
@@ -277,9 +278,10 @@ pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_to
         if paths.len()>20{return Err("Choose up to 20 local images per batch".into());}
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if paths.is_empty(){return Err("No supported images selected in Explorer".into());}
-        handle.state::<Files>().replace(FileBatch::local(paths))?;Ok::<(),String>(())
+        handle.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
-    show_files_at(&app,monitor,true)
+    if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
+    Ok(())
 }
 
 fn is_image(p:&Path)->bool{
@@ -288,15 +290,17 @@ fn is_image(p:&Path)->bool{
 #[tauri::command]
 pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>)->Result<(),String>{
     let _lease=app.state::<Files>().1.acquire()?;
+    let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
         let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
         if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
-        handle.state::<Files>().replace(FileBatch::local(paths))?;Ok::<(),String>(())
+        handle.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
-    show_files_at(&app,monitor,true)
+    if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
+    Ok(())
 }
 fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
@@ -325,6 +329,7 @@ pub async fn save_clipboard_image(app:AppHandle,expected_sequence:Option<u32>)->
 #[tauri::command]
 pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
     let _lease=app.state::<Files>().1.acquire()?;
+    let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let handle=app.clone();
     tauri::async_runtime::spawn_blocking(move||{
@@ -333,26 +338,42 @@ pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,exp
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
         // In-flight OCR/convert tasks retain an Arc to the temporary input.
-        handle.state::<Files>().replace(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()})?;
+        handle.state::<Files>().replace_at(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()},Some(revision))?;
         Ok::<(),String>(())
     }).await.map_err(|e|e.to_string())??;
-    show_files_at(&app,monitor,true)
+    if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
+    Ok(())
 }
 
 #[derive(Default)]
-pub struct SelectedPaths(Mutex<ExplorerContext>,crate::utility::Busy);
-impl SelectedPaths{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=ExplorerContext::default();}}
+pub struct SelectedPaths(Mutex<(ExplorerContext,u64)>,crate::utility::Busy);
+impl SelectedPaths{
+    pub fn clear(&self){
+        let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        let next=slot.1.wrapping_add(1);*slot=(ExplorerContext::default(),next);
+    }
+    fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Paths unavailable")?.1)}
+    fn replace_at(&self,value:ExplorerContext,expected:u64)->Result<(),String>{
+        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
+        if slot.1!=expected{return Err("Paths window closed or selection changed; reopen and choose again".into());}
+        let next=slot.1.wrapping_add(1);*slot=(value,next);Ok(())
+    }
+    fn check(&self,expected:&str)->Result<(),String>{
+        if self.revision()?.to_string()!=expected{return Err("File selection changed; reload paths before acting".into());}
+        Ok(())
+    }
+}
 #[derive(Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool,pub document:bool}
 #[derive(Serialize)]
-pub struct PathContext{items:Vec<PathItem>,folder:Option<String>,omitted:usize}
+pub struct PathContext{items:Vec<PathItem>,folder:Option<String>,omitted:usize,token:String}
 pub(crate) fn document_supported(path:&Path)->bool{
     let allowed=["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
     path.extension().is_some_and(|v|allowed.iter().any(|e|v.eq_ignore_ascii_case(e)))
 }
 #[tauri::command]
-pub async fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Result<PathContext,String>{
-    let (paths,folder,total)={let context=state.0.lock().map_err(|_|"Paths unavailable")?;(context.paths.clone(),context.folder.clone(),context.total)};
+pub async fn selected_paths(app:AppHandle)->Result<PathContext,String>{
+    let (paths,folder,total,revision)={let state=app.state::<SelectedPaths>();let slot=state.0.lock().map_err(|_|"Paths unavailable")?;(slot.0.paths.clone(),slot.0.folder.clone(),slot.0.total,slot.1)};
     tauri::async_runtime::spawn_blocking(move||{
         let items:Vec<_>=paths.iter().filter(|p|local(p)&&(p.is_file()||p.is_dir())).map(|p|PathItem{
             path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -360,8 +381,14 @@ pub async fn selected_paths(state:tauri::State<'_,SelectedPaths>)->Result<PathCo
         }).collect();
         let omitted=total.saturating_sub(items.len());
         let folder=folder.filter(|p|local(p)&&p.is_dir()).map(|p|p.to_string_lossy().into_owned());
-        PathContext{items,folder,omitted}
-    }).await.map_err(|e|e.to_string())
+        let token=revision.to_string();
+        app.state::<SelectedPaths>().check(&token)?;
+        Ok(PathContext{items,folder,omitted,token})
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub fn validate_selected_paths(state:tauri::State<'_,SelectedPaths>,expected_token:String)->Result<(),String>{
+    state.check(&expected_token)
 }
 fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),String>{
     crate::utility::show(app,monitor,"utility-paths","paths.html","OpenSill — Selected files",640.,510.,true)
@@ -369,6 +396,7 @@ fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),
 #[tauri::command]
 pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_token:String)->Result<(),String>{
     let _lease=app.state::<SelectedPaths>().1.acquire()?;
+    let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select files or folders".into());}
@@ -378,13 +406,15 @@ pub async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_tok
         let context=explorer_context(hwnd,true)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&handle,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if context.paths.is_empty()&&context.folder.is_none(){return Err("No local Explorer folder or selection".into());}
-        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=context;Ok::<(),String>(())
+        handle.state::<SelectedPaths>().replace_at(context,revision)
     }).await.map_err(|e|e.to_string())??;
-    show_paths(&app,monitor)
+    if let Err(e)=show_paths(&app,monitor){app.state::<SelectedPaths>().clear();return Err(e);}
+    Ok(())
 }
 #[tauri::command]
 pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>)->Result<(),String>{
     let _lease=app.state::<SelectedPaths>().1.acquire()?;
+    let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let clipboard=app.state::<crate::clipboard::ClipboardState>();
     let policy=app.state::<crate::settings::Preferences>().shared().0.capture_policy();
@@ -398,9 +428,10 @@ pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_
         let current_policy=handle.state::<crate::settings::Preferences>().shared().0.capture_policy();
         if current_policy!=policy{return Err("Capture policy changed; retry".into());}
         handle.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence,policy)?;
-        *handle.state::<SelectedPaths>().0.lock().map_err(|_|"Paths unavailable")?=ExplorerContext{folder:None,paths,total};Ok::<(),String>(())
+        handle.state::<SelectedPaths>().replace_at(ExplorerContext{folder:None,paths,total},revision)
     }).await.map_err(|e|e.to_string())??;
-    show_paths(&app,monitor)
+    if let Err(e)=show_paths(&app,monitor){app.state::<SelectedPaths>().clear();return Err(e);}
+    Ok(())
 }
 
 #[cfg(test)]
@@ -423,6 +454,16 @@ mod revision_tests{
         assert!(state.0.lock().unwrap().paths.is_empty());
         let next=state.revision().unwrap();
         assert!(state.replace_at(FileBatch::local(vec!["new.png".into()]),Some(next)).is_ok());
+    }
+    #[test]fn path_selection_revision_rejects_late_publication_and_old_actions(){
+        let state=SelectedPaths::default();let revision=state.revision().unwrap();
+        state.replace_at(ExplorerContext{paths:vec!["one.txt".into()],total:1,..Default::default()},revision).unwrap();
+        let token=state.revision().unwrap().to_string();
+        assert!(state.check(&token).is_ok());
+        state.clear();
+        assert!(state.check(&token).is_err());
+        assert!(state.replace_at(ExplorerContext{paths:vec!["late.txt".into()],total:1,..Default::default()},revision).is_err());
+        assert!(state.0.lock().unwrap().0.paths.is_empty());
     }
     #[test]fn replaced_and_closed_batches_reject_old_ui_tokens(){
         let state=Files::default();
