@@ -218,7 +218,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     review.check(&app,&window)?;
                     // Confirmation can change foreground: never send to an unrelated app.
                     if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
-                    crate::input::send_to_target(&keys,target,pid)
+                    crate::input::send_to_target_checked(&keys,target,pid,||review.check(&app,&window).is_ok()&&crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable))
                 }
                 Action::Rpc{executable:program,args,method}=>{
                     if !opensill_core::reviewable_confirmation(&program)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Plugin executable or arguments contain hidden or ambiguous characters".into());}

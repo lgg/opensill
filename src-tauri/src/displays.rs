@@ -436,6 +436,7 @@ pub fn start(app: AppHandle) {
     let pending = Arc::new(AtomicBool::new(false));
     let events=crate::display_listener::start();
     std::thread::spawn(move || loop {
+        if crate::ensure_running(&app).is_err(){break;}
         let prefs=app.state::<Preferences>().shared().0;
         let fast=matches!(prefs.mode,Mode::FollowFocus|Mode::Hybrid)||prefs.default_profile.autohide||prefs.profiles.values().any(|p|p.autohide);
         let wait=Duration::from_millis(if fast{250}else{1500});
@@ -445,6 +446,7 @@ pub fn start(app: AppHandle) {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{},
         }
+        if crate::ensure_running(&app).is_err(){break;}
         if pending.swap(true, Ordering::AcqRel) { continue; }
         let handle = app.clone();
         let guard = pending.clone();

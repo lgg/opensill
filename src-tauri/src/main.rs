@@ -421,7 +421,7 @@ async fn history_clear(app:tauri::AppHandle,window:tauri::WebviewWindow,state: t
     tauri::async_runtime::spawn_blocking(move || {require_utility(&app,&window,"utility-history")?;h.clear()}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send(&[0x5b,0x56])}
+fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send_checked(&[0x5b,0x56],||panel_context::require_widget(&app,&window,|p|p.show_windows_history).is_ok())}
 
 #[tauri::command]
 async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
@@ -474,16 +474,16 @@ async fn media_key(app:tauri::AppHandle,window:tauri::WebviewWindow,action:Strin
             }
         }
         panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-        media_key_fallback(action)
+        media_key_fallback(&action,||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_ok())
     }).await.map_err(|e|e.to_string())?
 }
-fn media_key_fallback(action:String)->Result<(),String>{
-    let key=match action.as_str(){
+fn media_key_fallback(action:&str,allowed:impl FnOnce()->bool)->Result<(),String>{
+    let key=match action{
         "play_pause"=>0xb3,"next"=>0xb0,"previous"=>0xb1,
         "mute"=>0xad,"volume_up"=>0xaf,"volume_down"=>0xae,
         _=>return Err("Unknown media action".into())
     };
-    input::send(&[key])
+    input::send_checked(&[key],allowed)
 }
 
 #[derive(serde::Serialize)]
@@ -736,10 +736,13 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
         }
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !confirm_native(&app,control.name,&question)?{return Ok(false);}
-        let prefs=app.state::<settings::Preferences>().shared().0;
-        if app.state::<displays::DisplayState>().topology_generation()!=topology||!current_window(&app,&window)||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls or display changed; no shortcut sent".into());}
+        let allowed=||{
+            let prefs=app.state::<settings::Preferences>().shared().0;
+            app.state::<displays::DisplayState>().topology_generation()==topology&&current_window(&app,&window)&&prefs.profile(window.label()).enabled&&prefs.profile(window.label()).show_call&&ensure_running(&app).is_ok()
+        };
+        if !allowed(){return Err("Call controls or display changed; no shortcut sent".into());}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
-        input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
+        input::send_to_target_checked(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid,||allowed()&&foreground::window_executable(target).eq_ignore_ascii_case(&executable))?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
 }

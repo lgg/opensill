@@ -14,10 +14,10 @@ impl Com{
 #[cfg(windows)]
 impl Drop for Com{fn drop(&mut self){unsafe{windows::Win32::System::WinRT::RoUninitialize()}}}
 fn bounded_media_label(value:String)->String{
-    value.chars().filter(|c|!c.is_control()).take(512).collect()
+    value.chars().filter(|c|!c.is_control()&&!opensill_core::hidden_review_char(*c)).take(512).collect()
 }
 pub(crate) fn valid_media_app(value:&str)->bool{
-    !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)
+    !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(|c|c.is_control()||opensill_core::hidden_review_char(c))
 }
 #[cfg(windows)]
 pub fn media()->Result<MediaInfo,String>{
@@ -74,12 +74,13 @@ pub fn ocr_languages()->Result<Vec<OcrLanguage>,String>{
 }
 #[cfg(not(windows))]
 pub fn ocr_languages()->Result<Vec<OcrLanguage>,String>{Err("Windows adapter only".into())}
+fn valid_ocr_size(size:u64)->bool{size>0&&size<=100*1024*1024}
 #[cfg(windows)]
 pub fn ocr(path:&std::path::Path,language:Option<&str>)->Result<String,String>{
     use windows::{core::HSTRING,Storage::{StorageFile,FileAccessMode},Graphics::Imaging::{BitmapDecoder,BitmapPixelFormat,BitmapAlphaMode},Media::Ocr::OcrEngine};
     // Revalidate inside the isolated worker, not only in the requesting UI process.
     if !crate::local_path::existing(path)||!path.is_file(){return Err("Image is not an existing local file".into());}
-    if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
+    if !valid_ocr_size(std::fs::metadata(path).map_err(|e|e.to_string())?.len()){return Err("Image is empty or exceeds 100 MB".into());}
     let _com=Com::init()?;
     let engine=if let Some(tag)=language{
         if !valid_ocr_language(tag){return Err("Invalid OCR language tag".into());}
@@ -89,6 +90,9 @@ pub fn ocr(path:&std::path::Path,language:Option<&str>)->Result<String,String>{
     }else{OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_|"Install a Windows OCR language pack")?};
     let file=StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_string_lossy().as_ref())).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let stream=file.OpenAsync(FileAccessMode::Read).and_then(|v|v.join()).map_err(|e|e.to_string())?;
+    // Inspect the actual opened WinRT stream, not just the earlier path.
+    let size=stream.Size().map_err(|e|e.to_string())?;
+    if !valid_ocr_size(size){return Err("Image is empty or exceeds 100 MB".into());}
     let decoder=BitmapDecoder::CreateAsync(&stream).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let max=OcrEngine::MaxImageDimension().map_err(|e|e.to_string())?;
     let width=decoder.PixelWidth().map_err(|e|e.to_string())?;
@@ -178,6 +182,8 @@ mod metadata_tests{
     #[test]fn bounds_metadata_without_truncating_identity(){
         assert_eq!(bounded_media_label("😀".repeat(513)).chars().count(),512);
         assert_eq!(bounded_media_label("a\0b".into()),"ab");
+        assert_eq!(bounded_media_label("song\u{202e}name\u{2069}".into()),"songname");
+        assert!(!valid_media_app("player\u{202e}.exe"));
         assert!(valid_media_app("player.exe"));
         assert!(!valid_media_app(" "));assert!(!valid_media_app("a\0b"));assert!(!valid_media_app(&"x".repeat(1025)));
     }
@@ -186,6 +192,9 @@ mod metadata_tests{
 #[cfg(test)]
 mod ocr_language_tests{
     use super::*;
+    #[test]fn ocr_encoded_size_checks_include_empty_and_opened_stream_boundary(){
+        assert!(!valid_ocr_size(0));assert!(valid_ocr_size(1));assert!(valid_ocr_size(100*1024*1024));assert!(!valid_ocr_size(100*1024*1024+1));assert!(!valid_ocr_size(u64::MAX));
+    }
     #[test]fn accepts_language_tags_not_paths_or_arbitrary_parameters(){
         for value in ["ru","ru-RU","en-US","zh-Hans-CN","es-419"]{assert!(valid_ocr_language(value));}
         for value in ["","-en","en-","en--US","en_US","../en","en\nUS","1en","русский"]{assert!(!valid_ocr_language(value),"{value}");}

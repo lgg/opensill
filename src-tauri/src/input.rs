@@ -8,8 +8,6 @@ fn sequence(keys:&[u16])->Result<Vec<(u16,bool)>,String>{
 }
 #[cfg(windows)]
 static INPUT_GATE:std::sync::Mutex<()>=std::sync::Mutex::new(());
-#[cfg(windows)]
-pub fn send(keys:&[u16])->Result<(),String>{send_checked(keys,||true)}
 /// Serialize all injected batches, including recovery releases after a partial
 /// SendInput. Revalidate a target immediately before injecting its chord.
 #[cfg(windows)]
@@ -30,7 +28,7 @@ pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
     };
     let items:Vec<_>=events.iter().copied().map(input).collect();
     let size=std::mem::size_of::<INPUT>() as i32;
-    if !allowed(){return Err("Target window lost focus; no shortcut sent".into());}
+    if !allowed(){return Err("Action authorization or target changed; no shortcut sent".into());}
     let sent=unsafe{SendInput(items.len() as u32,items.as_ptr(),size)} as usize;
     if sent!=items.len(){
         // Release only keys that our partial batch pressed but did not release.
@@ -45,16 +43,17 @@ pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
     Ok(())
 }
 #[cfg(not(windows))]
-pub fn send(_: &[u16])->Result<(),String>{Err("Windows adapter only".into())}
-#[cfg(not(windows))]
 pub fn send_checked(_: &[u16],_:impl FnOnce()->bool)->Result<(),String>{Err("Windows adapter only".into())}
 /// HWND and PID are both checked; a different window of the same application
 /// must not receive the approved action.
 fn target_matches(target:isize,pid:u32,foreground:Option<isize>,actual_pid:Option<u32>)->bool{
     target!=0&&pid!=0&&foreground==Some(target)&&actual_pid==Some(pid)
 }
-pub fn send_to_target(keys:&[u16],target:isize,pid:u32)->Result<(),String>{
-    send_checked(keys,||target_matches(target,pid,crate::foreground::target(),crate::foreground::window_pid(target)))
+fn authorized_target(allowed:impl FnOnce()->bool,live:impl FnOnce()->bool)->bool{allowed()&&live()}
+pub fn send_to_target_checked(keys:&[u16],target:isize,pid:u32,allowed:impl FnOnce()->bool)->Result<(),String>{
+    // Check policy inside the same gate as SendInput; obtain the actual
+    // foreground identity *after* the potentially slow policy review.
+    send_checked(keys,||authorized_target(allowed,||target_matches(target,pid,crate::foreground::target(),crate::foreground::window_pid(target))))
 }
 #[cfg(test)]
 mod tests{
@@ -65,6 +64,11 @@ mod tests{
         assert!(!target_matches(10,20,Some(10),Some(21)));
         assert!(!target_matches(10,20,None,Some(20)));
         assert!(!target_matches(0,0,Some(0),Some(0)));
+    }
+    #[test]fn revoked_policy_never_reads_or_injects_into_target(){
+        assert!(!authorized_target(||false,||panic!("revoked operation inspected target")));
+        assert!(!authorized_target(||true,||false));
+        assert!(authorized_target(||true,||true));
     }
     #[test]fn releases_in_reverse_order(){
         assert_eq!(sequence(&[17,18,77]).unwrap(),vec![(17,false),(18,false),(77,false),(77,true),(18,true),(17,true)]);

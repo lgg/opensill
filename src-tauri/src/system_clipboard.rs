@@ -14,7 +14,7 @@ impl Preview{
     fn publish(&mut self,revision:u64,items:Vec<Item>)->Result<PreviewView,String>{
         if self.revision!=revision{return Err("Windows history preview closed or changed".into());}
         let mut ids=std::collections::HashSet::new();
-        let items:Vec<_>=items.into_iter().filter(|item|valid_id(&item.id)&&ids.insert(item.id.clone())).take(100).collect();
+        let items:Vec<_>=items.into_iter().filter(|item|valid_id(&item.id)&&ids.insert(item.id.clone())).take(100).map(|mut item|{item.preview=preview_text(&item.preview);item}).collect();
         // Keep only identifiers for the actual displayed rows, not their content.
         self.ids=items.iter().map(|item|item.id.clone()).collect();
         Ok(PreviewView{token:self.token(),items})
@@ -40,7 +40,16 @@ impl PreviewState{
         else{Err("Windows history preview changed; load it again".into())}
     }
 }
-fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=1024&&!id.chars().any(char::is_control)}
+fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=1024&&!id.chars().any(|c|c.is_control()||opensill_core::hidden_review_char(c))}
+fn preview_text(text:&str)->String{
+    let mut out=String::new();let mut count=0;
+    for c in text.chars(){
+        if opensill_core::hidden_review_char(c)||c.is_control()&&!c.is_whitespace(){continue;}
+        if count==180{out.push('…');break;}
+        out.push(if c.is_whitespace(){' '}else{c});count+=1;
+    }
+    out
+}
 #[cfg(windows)]
 pub fn list()->Result<Vec<Item>,String>{
     use windows::ApplicationModel::DataTransfer::{Clipboard,ClipboardHistoryItemsResultStatus as Status,StandardDataFormats};
@@ -57,7 +66,7 @@ pub fn list()->Result<Vec<Item>,String>{
         if !valid_id(&id){continue;}
         let content=item.Content().map_err(|e|e.to_string())?;
         let preview=if content.Contains(&text_format).unwrap_or(false){
-            content.GetTextAsync().and_then(|v|v.join()).map(|v|v.to_string_lossy().chars().take(180).collect()).unwrap_or_else(|_|"Text unavailable".into())
+            content.GetTextAsync().and_then(|v|v.join()).map(|v|preview_text(&v.to_string_lossy())).unwrap_or_else(|_|"Text unavailable".into())
         }else{"Non-text item".into()};
         out.push(Item{id,preview});
     }Ok(out)
@@ -89,6 +98,13 @@ pub fn restore(_: &str)->Result<(),String>{Err("Windows adapter only".into())}
 mod preview_tests{
     use super::*;
     fn item(id:&str)->Item{Item{id:id.into(),preview:"private preview".into()}}
+    #[test]fn preview_text_is_bounded_and_cannot_reorder_visible_controls(){
+        assert_eq!(preview_text("a\n\u{202e}b\0c"),"a bc");
+        assert_eq!(preview_text(&"😀".repeat(181)).chars().count(),181);
+        assert!(!valid_id("id\u{202e}"));
+        let state=PreviewState::default();let v=state.publish(state.begin().unwrap(),vec![Item{id:"safe".into(),preview:"a\u{202e}b".into()}]).unwrap();
+        assert_eq!(v.items[0].preview,"ab");assert!(state.check(&v.token,"safe").is_ok());
+    }
     #[test]fn preview_only_authorizes_current_displayed_ids(){
         let state=PreviewState::default();let revision=state.begin().unwrap();
         let view=state.publish(revision,vec![item("a"),item("a"),item(""),item("bad\nid"),item("b")]).unwrap();
