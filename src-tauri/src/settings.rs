@@ -16,13 +16,69 @@ pub struct Preferences{
     path:Mutex<Option<PathBuf>>,
     writer:Mutex<()>,
 }
-/// Fingerprint only the fields edited by the general settings window. Saving AI,
-/// plugins, history or pinned apps in other windows cannot invalidate this editor.
+/// The general settings editor receives and can mutate only its own domain.
+/// AI endpoint configurations, custom rules, manifests, pins and retention
+/// policy are intentionally absent from this IPC DTO.
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelSettings{
+    pub mode:opensill_core::settings::Mode,
+    pub default_profile:opensill_core::settings::Profile,
+    pub profiles:std::collections::BTreeMap<String,opensill_core::settings::Profile>,
+    pub translation_language:String,
+    pub browser:String,
+    pub terminal_directory:String,
+    pub shortener:opensill_core::shortener::Provider,
+    pub excluded_apps:Vec<String>,
+    pub disabled_builtin_groups:Vec<opensill_core::builtins::Group>,
+    pub extra_translation_languages:Vec<String>,
+    pub shortcut:String,
+    pub clipboard_on_startup:bool,
+    pub selection_on_startup:bool,
+}
+impl From<&Settings> for PanelSettings{
+    fn from(s:&Settings)->Self{
+        Self{
+            mode:s.mode.clone(),
+            default_profile:s.default_profile.clone(),
+            profiles:s.profiles.clone(),
+            translation_language:s.translation_language.clone(),
+            browser:s.browser.clone(),
+            terminal_directory:s.terminal_directory.clone(),
+            shortener:s.shortener.clone(),
+            excluded_apps:s.excluded_apps.clone(),
+            disabled_builtin_groups:s.disabled_builtin_groups.clone(),
+            extra_translation_languages:s.extra_translation_languages.clone(),
+            shortcut:s.shortcut.clone(),
+            clipboard_on_startup:s.clipboard_on_startup.clone(),
+            selection_on_startup:s.selection_on_startup.clone(),
+        }
+    }
+}
+impl PanelSettings{
+    pub fn apply(self,s:&mut Settings){
+        s.mode=self.mode;
+        s.default_profile=self.default_profile;
+        s.profiles=self.profiles;
+        s.translation_language=self.translation_language;
+        s.browser=self.browser;
+        s.terminal_directory=self.terminal_directory;
+        s.shortener=self.shortener;
+        s.excluded_apps=self.excluded_apps;
+        s.disabled_builtin_groups=self.disabled_builtin_groups;
+        s.extra_translation_languages=self.extra_translation_languages;
+        s.shortcut=self.shortcut;
+        s.clipboard_on_startup=self.clipboard_on_startup;
+        s.selection_on_startup=self.selection_on_startup;
+    }
+    pub fn validate(&self)->Result<(),String>{
+        let mut candidate=Settings::default();self.clone().apply(&mut candidate);candidate.validate()
+    }
+}
+/// Saving unrelated settings cannot invalidate a general panel editor.
 pub fn editor_token(s:&Settings)->String{
     use sha2::{Sha256,Digest};
-    let fields=(&s.mode,&s.default_profile,&s.profiles,&s.translation_language,&s.browser,&s.terminal_directory,&s.shortener,
-        &s.excluded_apps,&s.disabled_builtin_groups,&s.extra_translation_languages,&s.shortcut,s.clipboard_on_startup,s.selection_on_startup);
-    let bytes=serde_json::to_vec(&fields).expect("serializable panel preferences");
+    let bytes=serde_json::to_vec(&PanelSettings::from(s)).expect("serializable panel preferences");
     format!("{:x}",Sha256::digest(bytes))
 }
 /// Separate optimistic concurrency token for custom actions and plugin manifests.
@@ -194,6 +250,21 @@ mod tests{
 #[cfg(test)]
 mod editor_tests{
     use super::*;
+    #[test]fn panel_editor_projection_does_not_expose_or_overwrite_other_domains(){
+        let mut settings=Settings::default();
+        settings.ai.model="private-model".into();
+        settings.ai.endpoint="https://private.example/v1".into();
+        settings.quick_apps.push(opensill_core::settings::QuickApp{id:"app-test".into(),name:"Private tool".into(),executable:"C:/private.exe".into()});
+        let original=settings.clone();let mut projection=PanelSettings::from(&settings);
+        let serialized=serde_json::to_value(&projection).unwrap();
+        for field in ["ai","ai_profiles","actions","plugins","quick_apps","history_policy"]{assert!(serialized.get(field).is_none(),"{field}");}
+        assert!(!serialized.to_string().contains("private.example"));
+        let mut invalid=serialized.clone();invalid["ai"]=serde_json::json!({});
+        assert!(serde_json::from_value::<PanelSettings>(invalid).is_err());
+        projection.translation_language="de".into();projection.apply(&mut settings);
+        assert_eq!(settings.translation_language,"de");assert_eq!(settings.ai,original.ai);
+        assert_eq!(settings.quick_apps,original.quick_apps);assert_eq!(settings.history_policy,original.history_policy);
+    }
     #[test]fn rejects_stale_display_edits_but_preserves_unrelated_changes(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
         let token=editor_token(&p.get());

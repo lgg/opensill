@@ -512,7 +512,7 @@ async function settingsSmoke(page){
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
  let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-   if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
+   if(cmd==="get_settings_editor")return {value:{...clone(value),ai:{endpoint:"private"},actions:[{secret:"private"}],quick_apps:[]},token,persistence_available:persistence};
    if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
    if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
@@ -539,6 +539,7 @@ async function settingsSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="first","editor token missing");
+ ensure(["ai","actions","plugins","quick_apps","history_policy"].every(k=>!(k in save.args.value)),"panel editor echoed unrelated private settings");
  ensure(save.args.value.shortener==="disabled","shortening opt-out not persisted");
  ensure(!save.args.value.clipboard_on_startup&&!save.args.value.selection_on_startup,"persistent no-capture startup choice lost");
  ensure(!calls.some(c=>c.cmd==="set_clipboard_enabled"||c.cmd==="set_selection_enabled"),"startup choices silently changed current session");

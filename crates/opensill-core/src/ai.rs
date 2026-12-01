@@ -61,7 +61,8 @@ pub fn response(provider:Provider,value:&Value)->Result<String,String>{
     // Do not publish partial tool requests or explicit refusals as if they
     // were a completed text transformation. Compatible endpoints may omit
     // finish metadata, so keep accepting a usable text-only response.
-    let finish=if provider==Provider::Anthropic{value.get("stop_reason")}else{value.pointer("/choices/0/finish_reason")}.and_then(Value::as_str);
+    let metadata=if provider==Provider::Anthropic{value.get("stop_reason")}else{value.pointer("/choices/0/finish_reason")};
+    let finish=metadata.and_then(Value::as_str);
     if matches!(finish,Some("length"|"content_filter"|"max_tokens"|"model_context_window_exceeded"|"tool_calls"|"function_call"|"tool_use"|"pause_turn"|"refusal")){
         return Err("Provider returned incomplete, non-text or refused output; adjust the model or input".into());
     }

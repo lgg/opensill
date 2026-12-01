@@ -487,13 +487,13 @@ fn media_key_fallback(action:String)->Result<(),String>{
 }
 
 #[derive(serde::Serialize)]
-struct SettingsEditor{value:opensill_core::settings::Settings,token:String,persistence_available:bool}
+struct SettingsEditor{value:settings::PanelSettings,token:String,persistence_available:bool}
 #[derive(Default)]
 struct SettingsSave(utility::Busy);
 #[tauri::command]
-fn get_settings_editor(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<SettingsEditor,String>{require_utility_label(window.label(),"utility-settings")?;require_current_window(&app,&window)?;let value=state.get();let token=settings::editor_token(&value);Ok(SettingsEditor{value,token,persistence_available:state.persistence_available()})}
+fn get_settings_editor(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<SettingsEditor,String>{require_utility_label(window.label(),"utility-settings")?;require_current_window(&app,&window)?;let live=state.shared().0;let token=settings::editor_token(&live);let value=settings::PanelSettings::from(live.as_ref());Ok(SettingsEditor{value,token,persistence_available:state.persistence_available()})}
 #[tauri::command]
-async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:opensill_core::settings::Settings,expected_token:String)->Result<String,String>{
+async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:settings::PanelSettings,expected_token:String)->Result<String,String>{
     require_utility(&app,&window,"utility-settings")?;
     value.validate()?;
     let lease=app.state::<SettingsSave>().0.acquire()?;
@@ -504,7 +504,8 @@ async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:op
         let prefs=clone.state::<settings::Preferences>();
         let current=prefs.get();
         if settings::editor_token(&current)!=expected_token{return Err("Panel settings changed elsewhere. Reload settings before saving.".to_owned());}
-        settings::validate_path_edits(&current,&value)?;
+        let mut proposed=current.clone();value.clone().apply(&mut proposed);proposed.validate()?;
+        settings::validate_path_edits(&current,&proposed)?;
         let capture_changed=current.excluded_apps!=value.excluded_apps;
         let old=current.shortcut;
         let new=value.shortcut.clone();
@@ -515,10 +516,7 @@ async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:op
         if newly_registered{register_shortcut(&clone,&new)?;}
         let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
             require_utility(&clone,&window,"utility-settings")?;
-            let token=prefs.update_editor_checked(&expected_token,|s|{
-                s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
-                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.clipboard_on_startup=value.clipboard_on_startup;s.selection_on_startup=value.selection_on_startup;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
-            },||require_utility(&clone,&window,"utility-settings"))?;
+            let token=prefs.update_editor_checked(&expected_token,|s|value.apply(s),||require_utility(&clone,&window,"utility-settings"))?;
             if capture_changed{
                 clone.state::<clipboard::ClipboardState>().refresh();
                 clone.state::<selection::SelectionState>().invalidate();
