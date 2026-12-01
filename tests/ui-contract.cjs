@@ -793,6 +793,14 @@ async function panelRaceSmoke(page){
  holdValidation=false;await api.poll();
  await nodes.get("actions").children[0].click();await settle();
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount+1,"fresh action did not recover after blur");
+ const oldCopy=nodes.get("actions").children[0],oldWidget=nodes.get("widgets").children.find(b=>b.textContent==="Desktop");
+ context.interactive=false;await api.poll();
+ ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent===""&&nodes.get("actions").children.length===0&&nodes.get("widgets").children.length===0,"collapsed panel retained sensitive content or widgets");
+ ensure(nodes.get("settings").disabled&&nodes.get("refresh").disabled&&nodes.get("microphone").disabled,"collapsed panel retained interactive controls");
+ const totalCalls=calls.length;await oldCopy.click();await oldWidget.click();await settle();
+ ensure(calls.length===totalCalls,"detached pre-collapse controls dispatched IPC");
+ context.interactive=true;await api.poll();
+ ensure(nodes.get("preview").textContent==="new context"&&!nodes.get("settings").disabled&&nodes.get("actions").children.length===1,"expanded panel did not restore fresh context");
  return tally.count();
 }
 async function aiSmoke(page){

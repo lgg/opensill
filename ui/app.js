@@ -11,15 +11,18 @@ let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,c
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
 let interactionEpoch=0;
-let polling = false,ready=false;
+let polling = false,ready=false,suspended=false;
 const stateControls=["capture","selection","source","microphone","timer"];
 for(const id of stateControls)$(id).disabled=true;
-function unavailable(){
+function unavailable(collapsed=false){
+ const changed=suspended!==collapsed||ready;
+ suspended=collapsed;
+ for(const id of ["refresh","settings","quit"])$(id).disabled=collapsed;
  ready=false;for(const id of stateControls)$(id).disabled=true;
  $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
  $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
  microphoneDevice=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
- clearContext();render();
+ clearContext();if(changed||!collapsed)render();
 }
 let capture = true;
 let selection = true;
@@ -42,6 +45,7 @@ function button(name, fn, identity=name) {
   b.textContent = name;b.dataset.actionKey=group+":"+identity;
   const expected=group==="actions"?signature:null;
   b.addEventListener("click", () => run(async()=>{
+    if(suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
     let baseline=null;
     if(expected!==null){
       try{
@@ -61,6 +65,7 @@ function render() {
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":Array.from(detail).slice(0,100).join("")+(Array.from(detail).length>100?"…":"");
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
+  if(suspended)return;
   const widgets={
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
@@ -156,10 +161,10 @@ async function poll(){
       // A native auto-hide strip or failed topology is not an actionable
       // webview. Revoke stale previews and widget handlers even if a CSS
       // breakpoint has not yet been applied by WebView2.
-      unavailable();$("status").textContent="Panel collapsed or unavailable";return;
+      unavailable(true);$("status").textContent="Panel collapsed or unavailable";for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
     }
-    let redraw=!ready;ready=true;redraw=applyProfile(data.profile)||redraw;
-    for(const id of ["capture","selection","source"])$(id).disabled=false;
+    let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
+    for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
     if(!timerBusy)$("timer").disabled=false;
     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
@@ -190,7 +195,7 @@ async function poll(){
   }catch(e){if(epoch===interactionEpoch){unavailable();$("status").textContent=String(e);}}
   finally{polling=false;}
 }
-$("refresh").addEventListener("click", () => run(async()=>{clearContext();render();await invoke("refresh_context");}));
+$("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
   if(!ready)return;const next=!capture;await invoke("set_clipboard_enabled",{enabled:next});capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
   clearContext();render();
@@ -204,8 +209,8 @@ $("source").addEventListener("click",()=>run(async()=>{
   preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
   clearContext();render();
 }));
-$("settings").addEventListener("click",()=>run(()=>invoke("show_settings")));
-$("quit").addEventListener("click", () => run(() => invoke("quit")));
+$("settings").addEventListener("click",()=>run(()=>{if(!suspended)return invoke("show_settings");}));
+$("quit").addEventListener("click", () => run(() => {if(!suspended)return invoke("quit");}));
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
