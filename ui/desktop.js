@@ -140,9 +140,9 @@ $("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
-let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false,pinEdit=null,visibilityEpoch=0;
-function resetPinDraft(){pinEdit=null;$("app-label").value="";$("app-path").value="";$("pin-app").textContent="Save pinned app";$("cancel-pin-edit").hidden=true;}
-function startPinEdit(item){pinEdit=item.id;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
+let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false,pinEdit=null,pinEditToken=null,visibilityEpoch=0;
+function resetPinDraft(){pinEdit=null;pinEditToken=null;$("app-label").value="";$("app-path").value="";$("pin-app").textContent="Save pinned app";$("cancel-pin-edit").hidden=true;}
+function startPinEdit(item){pinEdit=item.id;pinEditToken=item.review_token;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
 async function pinRun(fn){
  if(pinBusy||document.hidden)return;pinBusy=true;
  $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=true;
@@ -166,7 +166,7 @@ async function loadPins(){
   const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1,expectedList:token})));down.disabled=i===items.length-1;
   li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token})),pinButton("Edit",()=>startPinEdit(item)),up,down,pinButton("Remove",async()=>{await editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}));if(pinEdit===item.id)resetPinDraft();}));$("pinned").append(li);
  }
- if(pinEdit!==null&&!items.some(item=>item.id===pinEdit)){resetPinDraft();$("status").textContent="Edited pin no longer exists";}
+ if(pinEdit!==null&&!items.some(item=>item.id===pinEdit&&item.review_token===pinEditToken)){resetPinDraft();$("status").textContent="Edited pin changed; select it again";}
  pinReady=true;
 }
 $("pick-app").addEventListener("click",()=>pinRun(async()=>{const epoch=visibilityEpoch,p=await invoke("choose_quick_app");if(!p||document.hidden||epoch!==visibilityEpoch)return;$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
@@ -174,8 +174,7 @@ $("cancel-pin-edit").addEventListener("click",()=>{if(!pinBusy&&!document.hidden
 $("pin-app").addEventListener("click",()=>pinRun(async()=>{
  if(!pinReady)throw Error("Reload pinned apps first");
  const id=pinEdit,name=$("app-label").value,executable=$("app-path").value,expectedList=pinToken;
- await editPins(()=>id===null?invoke("add_quick_app",{name,executable,expectedList}):invoke("edit_quick_app",{id,name,executable,expectedList}));
- resetPinDraft();if(!document.hidden)$("status").textContent="Pinned app saved";
+ await editPins(async()=>{await (id===null?invoke("add_quick_app",{name,executable,expectedList}):invoke("edit_quick_app",{id,name,executable,expectedList}));resetPinDraft();});if(!document.hidden)$("status").textContent="Pinned app saved";
 }));
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{await loadPins();$("status").textContent="Pinned apps refreshed";}));
 document.addEventListener("visibilitychange",()=>{

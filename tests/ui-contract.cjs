@@ -655,7 +655,7 @@ async function settingsSmoke(page){
 async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
@@ -676,7 +676,7 @@ async function desktopSmoke(page){
      return {remaining:cmd==="countdown_start"?60:null,expired:false,token:timerToken};
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
-   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:"pin-1"}]};}
+   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:pinReview}]};}
    if(cmd==="edit_quick_app")return;
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
@@ -751,6 +751,8 @@ async function desktopSmoke(page){
   ensure(nodes.get("cancel-pin-edit").hidden&&nodes.get("app-label").value==="","saved pin left an edit draft");
   await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();await nodes.get("cancel-pin-edit").click();
   ensure(nodes.get("pin-app").textContent==="Save pinned app"&&nodes.get("app-path").value==="","cancelled edit retained original target");
+  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();nodes.get("app-label").value="Stale draft";pinReview="pin-new";await nodes.get("reload-pins").click();await settle();
+  ensure(nodes.get("cancel-pin-edit").hidden&&nodes.get("app-label").value==="","reload silently rebased stale edit onto changed pin");
   await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
   ensure(calls.some(c=>c.cmd==="remove_quick_app"&&c.args.expectedList==="list-1"),"pin deletion lost reviewed list identity");
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
