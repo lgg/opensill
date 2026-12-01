@@ -181,6 +181,7 @@ impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Orderin
 
 /// One explicit native approval at a time across every monitor and utility.
 fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,String>{
+    if !opensill_core::reviewable_confirmation(text){return Err("Confirmation contains hidden or ambiguous characters; review the original value first".into());}
     let state=app.state::<DialogBusy>();
     if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open; retry after closing it".into());}
     let _guard=DialogGuard(&state.0);
@@ -190,7 +191,7 @@ fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,Strin
 #[tauri::command]
 async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, text: String,target_token:Option<String>) -> Result<bool, String> {
     // A real native confirmation is mandatory; webview cannot pass a boolean to bypass it.
-    if text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+    if !opensill_core::reviewable_command(&text) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
     let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,&window,Some(token))?),None=>None}.filter(|(hwnd,_)|foreground::window_executable(*hwnd).eq_ignore_ascii_case("explorer.exe"));
@@ -209,6 +210,7 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
         }else{std::path::PathBuf::from(configured)};
         if !local_path::existing(&cwd) || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
+        if !opensill_core::reviewable_confirmation(&message){return Err("Working directory or command contains hidden or ambiguous characters".into());}
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
             if !local_path::existing(&cwd)||!cwd.is_dir(){return Err("Terminal directory changed; retry".into());}

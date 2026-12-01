@@ -188,6 +188,30 @@ pub fn qr_svg(text: &str) -> Result<String, String> {
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(180,180).build())
 }
 
+/// Characters that can hide or reorder parts of an approval message. Keep
+/// normal Unicode (including non-Latin letters), but refuse invisible format
+/// controls in executable text rather than silently changing the command.
+pub fn hidden_review_char(c:char)->bool{
+    matches!(c,'\u{00ad}'|'\u{061c}'|'\u{180e}'|'\u{200b}'..='\u{200f}'|
+        '\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
+}
+/// Native approval and the planner share the same eligibility check. CRLF
+/// is permitted, but a standalone carriage return can obscure a line.
+pub fn reviewable_command(command:&str)->bool{
+    if command.trim().is_empty()||command.chars().count()>500{return false;}
+    reviewable_confirmation(command)
+}
+/// Refuse ambiguous native confirmation text without modifying the reviewed
+/// value. This also covers file names and arguments in external actions.
+pub fn reviewable_confirmation(text:&str)->bool{
+    let mut chars=text.chars().peekable();
+    while let Some(c)=chars.next(){
+        if hidden_review_char(c)||(c=='\r'&&chars.peek()!=Some(&'\n'))||
+            (c.is_control()&&!matches!(c,'\r'|'\n'|'\t')){return false;}
+    }
+    true
+}
+
 /// Encode an explicitly approved PowerShell command as UTF-16LE, avoiding argument interpolation.
 pub fn powershell_payload(command: &str) -> Result<String, String> {
     if command.trim().is_empty() || command.len() > 8192 || command.contains('\0') {
@@ -279,5 +303,26 @@ mod lossless_transform_tests{
             assert!(safe_http_url(value).is_err());assert_ne!(classify(value),ContextKind::Url);
         }
         assert!(safe_http_url("HTTPS://example.org/a%20b").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod review_tests{
+    use super::*;
+    #[test]fn approval_accepts_visible_unicode_and_windows_line_endings(){
+        assert!(reviewable_command("Write-Output 'Привет'\r\nGet-Date"));
+        assert!(reviewable_command("Write-Output '日本語'"));
+        assert!(reviewable_command(&"я".repeat(500)));
+        assert!(!reviewable_command(&"я".repeat(501)));
+        assert!(!reviewable_command("  \r\n\t"));
+    }
+    #[test]fn approval_rejects_reordering_and_hidden_control_characters(){
+        for c in ['\u{00ad}','\u{061c}','\u{200b}','\u{200f}','\u{2028}',
+            '\u{202e}','\u{2066}','\u{2069}','\u{feff}','\u{001b}','\0','\r']{
+            let value=format!("Write-Output 'a{c}b'");
+            assert!(!reviewable_command(&value),"{c:?}");
+            assert!(!reviewable_confirmation(&value),"{c:?}");
+        }
+        assert!(reviewable_confirmation("Directory: C:\\Users\\Me\r\nGet-Date"));
     }
 }

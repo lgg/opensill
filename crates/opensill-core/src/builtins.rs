@@ -85,7 +85,7 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
         for (name,id) in [("Base64 encode","base64_encode"),("Base64 decode","base64_decode"),("URL encode","url_encode"),("URL decode","url_decode"),("SHA-256","sha256")]{
             add(Id::Transform,Group::Developer,name,id);
         }
-        if c.kind==ContextKind::Text&&c.text.chars().count()<=500{add(Id::Terminal,Group::Developer,"Run in PowerShell…","");}
+        if c.kind==ContextKind::Text&&crate::reviewable_command(c.text){add(Id::Terminal,Group::Developer,"Run in PowerShell…","");}
     }
     out
 }
@@ -145,5 +145,16 @@ mod json_action_tests{
     #[test]fn invalid_json_still_offers_validation(){
         let a=plan(Input{text:"{bad}",kind:ContextKind::Text,files:&[],image:false,executable:"",languages:&[],disabled:&[]});
         assert!(a.iter().any(|a|a.value=="json_validate"));assert!(!a.iter().any(|a|a.value=="json"));
+    }
+}
+
+#[cfg(test)]
+mod command_review_tests{
+    use super::*;
+    #[test]fn planner_never_advertises_unreviewable_terminal_text(){
+        for text in ["Get-Date","Get-Date\r\nGet-Location","Get-Date\u{202e}","Get-Date\rGet-Location","a\0b"]{
+            let actions=plan(Input{text,kind:ContextKind::Text,files:&[],image:false,executable:"",languages:&[],disabled:&[]});
+            assert_eq!(actions.iter().any(|a|a.id==Id::Terminal),crate::reviewable_command(text));
+        }
     }
 }
