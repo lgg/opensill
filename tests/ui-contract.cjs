@@ -330,13 +330,13 @@ async function historySmoke(page){
  await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
- let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false;
+ let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});
    if(cmd==="history_available"){if(availableFails)throw Error("IPC unavailable");return true;}
    if(cmd==="history_revision")return "1";
    if(cmd==="history_enabled")return true;
-   if(cmd==="history_entries")return [{id:9,kind:"text",preview:"retention-sensitive",copied_at:1}];
-   if(cmd==="history_detail")return {text:"retention-sensitive",files:[],formats:["Text"],thumbnail:null,image_error:null};
+   if(cmd==="history_entries")return [{id:9,kind:"text",preview:"retention-sensitive",copied_at:copiedAt}];
+   if(cmd==="history_detail"){if(holdDetail)await new Promise(r=>finishDetail=r);return {text:"retention-sensitive",files:[],formats:["Text"],thumbnail:null,image_error:null};}
    if(cmd==="history_policy"){if(policyFails)throw Error("policy unavailable");return policy;}
    if(cmd==="save_history_policy"){policy=args.policy;if(holdSave)await new Promise(r=>finishSave=r);if(saveFails)throw Error("cleanup failed");}
  }}},confirm:()=>true};
@@ -371,6 +371,17 @@ async function historySmoke(page){
  await expiry;await settle();
  ensure(recoveryCalls.filter(c=>c.cmd==="history_entries").length===expiryRead+1,"expiry with unchanged revision did not revalidate storage");
  ensure(recovery.nodes.get("entries").children.length===0,"late expired database response restored private preview");
+ // A detail read can already be in progress when its row crosses the TTL.
+ copiedAt=Math.floor(clock/1000);await recoveryIntervals[0]();await settle();
+ ensure(recovery.nodes.get("entries").children.length===1,"fresh record did not recover after expiry");
+ holdDetail=true;
+ const inspecting=recovery.nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ ensure(typeof finishDetail==="function","detail request was not pending");
+ clock+=(3*86400+1)*1000;
+ await recoveryIntervals[0]();
+ ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden,"pending detail prevented expiry");
+ finishDetail();await inspecting;await settle();
+ ensure(recovery.nodes.get("detail").hidden&&recovery.nodes.get("detail-text").textContent==="","late detail response restored expired data");
  return tally.count();
 }
 async function settingsSmoke(page){
