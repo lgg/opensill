@@ -23,8 +23,11 @@ impl Editor{
         self.request=None;self.result=None;self.last_request=0;
         Seed{text:self.text.clone(),instruction:self.instruction.clone(),editor_token:self.token()}
     }
+    fn check_editor(&self,editor:&str)->Result<(),String>{
+        if self.token()!=editor{return Err("AI editor changed; reopen AI tools".into());}Ok(())
+    }
     fn begin(&mut self,editor:&str,request:&str)->Result<String,String>{
-        if self.token()!=editor{return Err("AI editor changed; reopen before submitting".into());}
+        self.check_editor(editor)?;
         let suffix=request.strip_prefix(editor).and_then(|s|s.strip_prefix(':')).ok_or("Invalid AI request identity")?;
         if request.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid AI request identity".into());}
         let counter=suffix.parse::<u64>().map_err(|_|"Invalid AI request counter")?;
@@ -52,6 +55,7 @@ impl Editor{
 impl AiState{
     pub fn clear(&self){self.0.lock().unwrap_or_else(|e|e.into_inner()).replace(String::new(),String::new());}
     fn check(&self,id:&str)->Result<(),String>{self.0.lock().map_err(|_|"AI unavailable")?.check(id)}
+    fn check_editor(&self,token:&str)->Result<(),String>{self.0.lock().map_err(|_|"AI unavailable")?.check_editor(token)}
 }
 #[derive(Serialize)]
 pub struct Seed{pub text:String,pub instruction:String,pub editor_token:String}
@@ -109,22 +113,26 @@ fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
     keyring::Entry::new("OpenSill AI",&format!("{:?}:{}",config.provider,url)).map_err(|e|e.to_string())
 }
 #[tauri::command]
-pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,key:String)->Result<(),String>{
+pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,key:String,editor_token:String)->Result<(),String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
+        app.state::<AiState>().check_editor(&editor_token)?;
         if key.trim().is_empty()||key.len()>4096||key.chars().any(char::is_control){return Err("Invalid key".into());}
         #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
         #[cfg(not(windows))]{let _=(config,key);Err("Secure storage not available on this platform yet".into())}
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<(),String>{
+pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
+        app.state::<AiState>().check_editor(&editor_token)?;
         #[cfg(windows)]{match entry(&config)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
@@ -134,12 +142,14 @@ fn key(config:&AiConfig)->Result<Option<String>,String>{
     #[cfg(not(windows))]{let _=config;Ok(None)}
 }
 #[tauri::command]
-pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<bool,String>{
+pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<bool,String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can check credentials".into());}
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
+        app.state::<AiState>().check_editor(&editor_token)?;
         #[cfg(windows)]{key(&config).map(|value|value.is_some())}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
@@ -179,6 +189,7 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
         let text=app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.result.as_ref()
             .filter(|(token,_)|token==&expected_token).map(|(_,text)|text.clone());
         let Some(text)=text else{return Ok(false);};
@@ -189,12 +200,14 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
 #[tauri::command]
 pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->AiConfig{let s=state.get();provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai)}
 #[tauri::command]
-pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<(),String>{
+pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can save provider settings".into());}
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
+        app.state::<AiState>().check_editor(&editor_token)?;
         app.state::<crate::settings::Preferences>().update(|s|s.save_ai(config))
     }).await.map_err(|e|e.to_string())?
 }
@@ -322,5 +335,18 @@ mod editor_tests{
         });
         assert_eq!(result.unwrap_err(),"Cancelled");
         assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+    }
+}
+
+#[cfg(test)]
+mod editor_credential_tests{
+    use super::*;
+    #[test]fn editor_replacement_and_reload_revoke_credential_tokens(){
+        let mut editor=Editor::default();let first=editor.new_page().editor_token;
+        assert!(editor.check_editor(&first).is_ok());
+        let second=editor.new_page().editor_token;
+        assert!(editor.check_editor(&first).is_err());assert!(editor.check_editor(&second).is_ok());
+        editor.replace(String::new(),String::new());
+        assert!(editor.check_editor(&second).is_err());
     }
 }

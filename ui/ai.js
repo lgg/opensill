@@ -4,15 +4,17 @@ const providers=["ollama","llama_cpp","lm_studio","local_ai","open_ai","gemini",
 for(const p of providers){const o=document.createElement("option");o.value=p;o.textContent=p.replaceAll("_"," ");$("provider").append(o);}
 function config(){if(loadedProvider!==$("provider").value)throw Error("Load provider settings first");return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
 let busy=false,loadedProvider=null,loadedConfig=null,resultToken=null,resultEpoch=0,editorToken=null,requestCounter=0,activeRequest=null,keyEpoch=0;
+function editorIdentity(){if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");return editorToken;}
 function credentialUnknown(){
  keyEpoch++;$("key-status").textContent="Credential status unknown for this endpoint";
 }
 function credentialScope(){return JSON.stringify([$("provider").value,$("endpoint").value]);}
 async function checkKey(){
+ if(editorToken===null){credentialUnknown();return;}
  const configAtRequest=config(),scope=credentialScope(),epoch=++keyEpoch;
  $("key-status").textContent="Checking local credential storage…";
  try{
-  const stored=await invoke("ai_key_status",{config:configAtRequest});
+  const stored=await invoke("ai_key_status",{config:configAtRequest,editorToken:editorIdentity()});
   if(epoch!==keyEpoch||credentialScope()!==scope)return;
   if(typeof stored!=="boolean")throw Error("Unknown credential status");
   $("key-status").textContent=stored?"Stored key available for this endpoint":"No stored key for this endpoint";
@@ -35,7 +37,7 @@ const controls=["provider","endpoint","model","key","preset","instruction","text
 async function run(work){
  if(busy)return;busy=true;for(const id of controls)$(id).disabled=true;
  try{await work();}catch(e){$("status").textContent=String(e);}
- finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","check-key","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("run").disabled||=editorToken===null;$("copy").disabled=resultToken===null;}
+ finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","check-key","run","save"])$(id).disabled=loadedProvider!==$("provider").value||editorToken===null;$("copy").disabled=resultToken===null;}
 }
 async function loadProvider(selected,invalidateOnError=false){
  $("key").value="";credentialUnknown();
@@ -68,11 +70,11 @@ $("store").addEventListener("click",()=>run(async()=>{
  // Keep the password field available for retry on a failed credential
  // write. Clear it only after the native store acknowledges success.
  const reviewed=config(),scope=credentialScope();credentialUnknown();
- await invoke("ai_store_key",{config:reviewed,key});$("key").value="";
+ await invoke("ai_store_key",{config:reviewed,key,editorToken:editorIdentity()});$("key").value="";
  if(credentialScope()===scope)$("key-status").textContent="Stored key available for this endpoint";
  $("status").textContent="Key stored";
 }));
-$("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;const reviewed=config(),scope=credentialScope();credentialUnknown();await invoke("ai_delete_key",{config:reviewed});
+$("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;const reviewed=config(),scope=credentialScope();credentialUnknown();await invoke("ai_delete_key",{config:reviewed,editorToken:editorIdentity()});
  if(credentialScope()===scope)$("key-status").textContent="No stored key for this endpoint";
  $("status").textContent="Key deleted";}));
 $("run").addEventListener("click",()=>run(async()=>{
@@ -91,7 +93,7 @@ $("copy").addEventListener("click",()=>run(async()=>{
  if(await invoke("ai_copy_result",{expectedToken:resultToken})){$("status").textContent="Copied";return;}
  invalidateResult();$("status").textContent="Result no longer available; submit again";
 }));
-$("save").addEventListener("click",()=>run(async()=>{const saved=config();await invoke("save_ai_config",{config:saved});loadedConfig={endpoint:saved.endpoint,model:saved.model};$("status").textContent="Provider settings saved";}));
+$("save").addEventListener("click",()=>run(async()=>{const saved=config();await invoke("save_ai_config",{config:saved,editorToken:editorIdentity()});loadedConfig={endpoint:saved.endpoint,model:saved.model};$("status").textContent="Provider settings saved";}));
 run(async()=>{
  let seedError=null;
  try{

@@ -918,7 +918,7 @@ async function aiSmoke(page){
  approve=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("provider").value==="ollama"&&nodes.get("model").value==="unsaved","cancelled switch discarded unsaved model");
  await nodes.get("save").click();await settle();
- ensure(calls.some(c=>c.cmd==="save_ai_config"&&c.args.config.model==="unsaved"),"model save not dispatched");
+ ensure(calls.some(c=>c.cmd==="save_ai_config"&&c.args.config.model==="unsaved"&&c.args.editorToken==="7"),"model save lost reviewed editor identity");
  failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
  ensure(nodes.get("key-status").textContent==="Stored key available for this endpoint"&&nodes.get("key").value==="","stored credential indicator exposed key or failed to follow provider");
@@ -954,7 +954,7 @@ async function aiSmoke(page){
  ensure(nodes.get("key").value===""&&nodes.get("status").textContent==="Key stored","successful credential write did not clear password field");
  ensure(nodes.get("key-status").textContent==="Stored key available for this endpoint","successful credential write did not update status");
  const stores=calls.filter(c=>c.cmd==="ai_store_key");
- ensure(stores.length===2&&stores.every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry missing or used wrong endpoint");
+ ensure(stores.length===2&&stores.every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"&&c.args.editorToken==="7"),"key retry missing or used wrong endpoint/editor");
  approve=true;failCurrent=true;
  await nodes.get("reload-provider").click();await settle();
  ensure(nodes.get("run").disabled&&nodes.get("store").disabled&&nodes.get("copy").disabled,"failed current-provider reload retained active stale settings");
@@ -963,6 +963,16 @@ async function aiSmoke(page){
  ensure(calls.filter(c=>c.cmd==="ai_run").length===oldRequests,"unavailable provider submitted a request");
  failCurrent=false;await nodes.get("reload-provider").click();await settle();
  ensure(!nodes.get("run").disabled,"provider reload did not recover");
+ ensure(calls.filter(c=>c.cmd==="ai_key_status").every(c=>c.args.editorToken==="7"),"credential status not bound to editor");
+ await nodes.get("delete").click();await settle();
+ ensure(calls.some(c=>c.cmd==="ai_delete_key"&&c.args.editorToken==="7"),"credential deletion lost editor identity");
+ const failed=mockDom(page.html),failedCalls=[];
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async(cmd,args)=>{failedCalls.push({cmd,args});
+  if(cmd==="ai_seed")throw Error("editor unavailable");
+  if(cmd==="get_ai_config")return {provider:"ollama",endpoint:"http://localhost:11434",model:"model"};
+ }}},confirm:()=>true},failed.document);await settle();
+ ensure(["run","store","delete","check-key","save"].every(id=>failed.nodes.get(id).disabled),"missing editor identity enabled provider/credential mutations");
+ ensure(!failedCalls.some(c=>c.cmd==="ai_key_status"),"missing editor identity read credential status");
  return tally.count();
 }
 async function resultSmoke(page){
