@@ -68,7 +68,7 @@ renderCalendar();
 for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
  const b=document.createElement("button");b.textContent=name;b.addEventListener("click",async()=>{if(document.hidden)return;try{await invoke("quick_launch",{id});}catch(e){$("status").textContent=String(e);}});$("launch").append(b);
 }
-let commandBusy=false,aiOpening=false;
+let commandBusy=false,utilityOpening=false;
 $("run-command").addEventListener("click",async()=>{
  if(commandBusy||document.hidden)return;
  const text=$("command-text").value;
@@ -78,11 +78,17 @@ $("run-command").addEventListener("click",async()=>{
  catch(e){$("status").textContent=String(e);}
  finally{commandBusy=false;$("command-text").disabled=$("run-command").disabled=false;}
 });
-$("desktop-ai").addEventListener("click",async()=>{
- if(aiOpening||document.hidden)return;aiOpening=true;$("desktop-ai").disabled=true;
- try{await invoke("show_ai_settings");}catch(e){$("status").textContent=String(e);}
- finally{aiOpening=false;$("desktop-ai").disabled=false;}
-});
+const utilityButtons=["desktop-ai","desktop-history","desktop-files","desktop-actions"];
+function utilityControls(){for(const id of utilityButtons)$(id).disabled=utilityOpening||document.hidden;}
+async function openUtility(work){
+ if(utilityOpening||document.hidden)return;utilityOpening=true;utilityControls();const epoch=visibilityEpoch;
+ try{await work();}catch(e){if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=String(e);}
+ finally{utilityOpening=false;utilityControls();}
+}
+$("desktop-ai").addEventListener("click",()=>openUtility(()=>invoke("show_ai_settings")));
+$("desktop-history").addEventListener("click",()=>openUtility(()=>invoke("show_history")));
+$("desktop-files").addEventListener("click",()=>openUtility(()=>invoke("show_files")));
+$("desktop-actions").addEventListener("click",()=>openUtility(()=>invoke("show_actions")));
 async function tick(){
  const now=new Date();$("date").textContent=now.toLocaleString();
  if(!document.hidden&&renderedToday!==dateKey(now)){
@@ -184,6 +190,7 @@ $("pin-app").addEventListener("click",()=>pinRun(async()=>{
 }));
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{await loadPins();$("status").textContent="Pinned apps refreshed";}));
 document.addEventListener("visibilitychange",()=>{
+ utilityControls();
  if(document.hidden){
   visibilityEpoch++;calendarEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
   cancelDrag();volumeEpoch++;speakerDevice=null;speakerMuted=null;$("volume").disabled=$("speaker-mute").disabled=true;$("volume-value").textContent="";

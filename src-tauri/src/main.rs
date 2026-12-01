@@ -417,7 +417,7 @@ fn require_recovery_panel(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->R
 }
 #[tauri::command]
 async fn show_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|p|p.show_clipboard)?;
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_clipboard)?;
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-history","history.html","OpenSill — Clipboard",470.,520.,false)
 }
 #[tauri::command]
@@ -636,7 +636,7 @@ async fn show_settings_at(app:tauri::AppHandle,window:Option<tauri::WebviewWindo
 }
 #[tauri::command]
 async fn show_actions(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|_|true)?;
+    panel_context::require_desktop_or_widget(&app,&window,|_|true)?;
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-actions","actions.html","OpenSill — Custom actions",620.,700.,false)
 }
 #[derive(serde::Serialize)]

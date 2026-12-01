@@ -706,9 +706,10 @@ async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000;class TestDate extends Date{static now(){return clock;}}
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,resolveCommand,timerToken="0",pausedTimer=false,holdTimerState=false,speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,holdUtility=false,resolveUtility,resolveCommand,timerToken="0",pausedTimer=false,holdTimerState=false,speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
+   if(cmd==="show_history"&&holdUtility)return new Promise(r=>resolveUtility=r);
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.muted!==null){if(autoSpeakerMutation)return {volume:args.volume??70,muted:args.muted??false,device_token:speakerId};return new Promise(r=>resolveChange=r);}
      read++;if(read===1)return {volume:20,muted:false,device_token:"speaker-a"};
@@ -744,6 +745,12 @@ async function desktopSmoke(page){
  const accepted=nodes.get("run-command").click();await settle();resolveCommand(true);await accepted;await settle();
  ensure(nodes.get("status").textContent==="PowerShell launched","confirmed desktop command status missing");
  await nodes.get("desktop-ai").click();await settle();ensure(calls.some(c=>c.cmd==="show_ai_settings")&&!calls.some(c=>c.cmd==="ai_run"),"desktop AI tools did not open settings-only editor");
+ holdUtility=true;const opening=nodes.get("desktop-history").click();await settle();
+ ensure(nodes.get("desktop-files").disabled&&nodes.get("desktop-actions").disabled&&nodes.get("desktop-ai").disabled,"concurrent desktop utility opening allowed");
+ const openingCount=calls.length;await nodes.get("desktop-files").click();ensure(calls.length===openingCount,"second utility dispatched while opening history");
+ resolveUtility();await opening;holdUtility=false;await settle();
+ await nodes.get("desktop-files").click();await nodes.get("desktop-actions").click();await settle();
+ ensure(["show_history","show_files","show_actions"].every(cmd=>calls.some(c=>c.cmd===cmd&&c.args===undefined)),"desktop utilities were not routed through existing native entrypoints");
  nodes.get("calendar").value="2024-02-29";await nodes.get("calendar").events.change();
  const days=()=>nodes.get("calendar-grid").children.filter(n=>n.dataset.date);
  ensure(days().length===29&&days().at(-1).dataset.date==="2024-02-29","leap month rendered incorrectly");
@@ -826,7 +833,8 @@ async function desktopSmoke(page){
  const validMutations=mutations();nodes.get("volume").value="101";await nodes.get("volume").events.change();await settle();ensure(mutations()===validMutations,"invalid volume reached native dispatch");
  const beforeHidden=nodes.get("volume").value;autoSpeakerMutation=false;nodes.get("volume").value="45";const pendingSpeaker=nodes.get("volume").events.change();await settle();
  document.hidden=true;document.events.visibilitychange();const before=calls.length;for(const tick of intervals)await tick();await settle();
- ensure(calls.length===before,"hidden desktop continued polling");
+ await nodes.get("desktop-history").click();await nodes.get("desktop-files").click();
+ ensure(calls.length===before,"hidden desktop continued polling or opened utility");
  ensure(nodes.get("volume").disabled&&nodes.get("start").disabled&&nodes.get("pinned").children.length===0,"hidden desktop retained active controls");
  resolveChange({volume:45,muted:false,device_token:"obsolete"});await pendingSpeaker;await settle();
  ensure(nodes.get("volume").disabled&&nodes.get("volume-value").textContent==="","late speaker mutation restored hidden controls");

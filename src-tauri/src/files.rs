@@ -531,7 +531,7 @@ pub(crate) fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],curr
 }
 #[tauri::command]
 pub async fn show_files(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
-    crate::panel_context::require_widget(&app,&window,|p|p.show_files)?;
+    crate::panel_context::require_desktop_or_widget(&app,&window,|p|p.show_files)?;
     let _lease=app.state::<Files>().1.acquire()?;
     show_files_at(&app,crate::utility::anchor(&app,Some(&window)),false)
 }
