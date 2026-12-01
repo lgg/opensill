@@ -47,3 +47,5 @@ History item detail previews are bounded (64 KiB UTF-8 text and 64 KiB ordered w
 AI input shows the native UTF-8 byte limits; sending requires storing or clearing a typed API key. Settings distinguish inherited and overridden monitor profiles and remove a reset disconnected override from the selector after leaving it. Native confirmation focus changes retain only nonprivate operation receipts, not stale selection or paths.
 
 Transient history read errors preserve unsaved retention limits if the stored policy has not changed. Replacing a nonempty image selection from the panel or path utility requires explicit approval; cancellation keeps the current editor. Conversion completion and cancellation are verified against the exact native operation and result counts.
+
+Image encoding explicitly converts high-bit-depth inputs to the destination codec's supported sample precision (WebP/BMP 8-bit RGB(A), PNG integer precision up to 16-bit). Malformed media state does not expose playback controls; invalid or oversized result text cannot replace a reviewed native result.
