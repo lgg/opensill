@@ -183,7 +183,7 @@ async fn copy_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text: String
     require_utility(&app,&window,"utility-settings")?;
     tauri::async_runtime::spawn_blocking(move || {
         require_utility(&app,&window,"utility-settings")?;
-        clipboard_write::text(text)
+        clipboard_write::text_checked(text,||require_utility(&app,&window,"utility-settings").is_err())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -358,7 +358,7 @@ async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tau
         let bundle=h.get(id)?.copy_variant(mode.unwrap_or_default())?;
         h.check_restore(id)?;
         require_utility(&app,&window,"utility-history")?;
-        clipboard_write::bundle(bundle)
+        clipboard_write::bundle_checked(bundle,||require_utility(&app,&window,"utility-history").is_err())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -600,7 +600,7 @@ async fn copy_action_result(app:tauri::AppHandle,window:tauri::WebviewWindow,exp
         // webview value. Hold the publication lease until the write finishes.
         require_utility(&app,&window,"utility-result")?;
         if state.0.lock().map_err(|_|"Result unavailable")?.checked_text(&expected_token).as_deref()!=Some(text.as_str()){return Ok(false);}
-        clipboard_write::text(text)?;
+        clipboard_write::text_checked(text,||require_utility(&app,&window,"utility-result").is_err())?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
@@ -647,7 +647,7 @@ async fn native_history_restore(app:tauri::AppHandle,window:tauri::WebviewWindow
         let state=app.state::<system_clipboard::PreviewState>();
         state.check(&token,&id)?;
         require_utility(&app,&window,"utility-history")?;
-        let result=clipboard_write::native_history(&id);
+        let result=clipboard_write::native_history_checked(&id,||require_utility(&app,&window,"utility-history").is_err()||state.check(&token,&id).is_err());
         if result.is_err(){state.revoke(&token);}
         result
     }).await.map_err(|e|e.to_string())?

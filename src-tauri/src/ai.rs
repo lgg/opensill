@@ -198,7 +198,7 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
         let Some(text)=text else{return Ok(false);};
         crate::require_utility(&app,&window,"utility-ai")?;
         if !state.0.lock().map_err(|_|"AI unavailable")?.result.as_ref().is_some_and(|(token,_)|token==&expected_token){return Ok(false);}
-        crate::clipboard_write::text(text)?;Ok(true)
+        crate::clipboard_write::text_checked(text,||crate::require_utility(&app,&window,"utility-ai").is_err()||!state.0.lock().is_ok_and(|editor|editor.result.as_ref().is_some_and(|(token,_)|token==&expected_token)))?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 

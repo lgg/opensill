@@ -12,41 +12,47 @@ struct Writer{
 }
 impl Writer{
     const fn new()->Self{Self{#[cfg(windows)]client:None}}
-    fn write(&mut self,value:Bundle,expected_version:Option<crate::clipboard::Version>)->Result<bool,String>{
+    fn write(&mut self,value:Bundle,expected_version:Option<crate::clipboard::Version>,cancel:impl Fn()->bool)->Result<bool,String>{
         value.validate()?;
+        if cancel(){return Err("Clipboard write cancelled before dispatch".into());}
         if expected_version.as_ref().is_some_and(|v|v.sequence==0){return Ok(false);}
         #[cfg(windows)]{
             use crate::worker_ipc::{Client,TransportError};
             let client=self.client.get_or_insert_with(Client::default);
-            client.request("--opensill-clipboard-writer",WriteRequest{bundle:value,expected_version},MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3))
+            client.request_cancellable("--opensill-clipboard-writer",WriteRequest{bundle:value,expected_version},MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3),cancel)
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Clipboard write timed out; contents may have changed. Check before retrying.",
-                    TransportError::Unavailable|TransportError::Cancelled=>"Clipboard writer unavailable; retry.",
+                    TransportError::Unavailable=>"Clipboard writer unavailable; retry.",
+                    TransportError::Cancelled=>"Clipboard write cancelled; contents may have changed. Check before retrying.",
                 }.to_string())?
         }
         #[cfg(not(windows))]{let _=value;Err("Windows adapter only".into())}
     }
 }
-pub fn text(text:String)->Result<(),String>{
+pub fn text_checked(text:String,cancel:impl Fn()->bool)->Result<(),String>{
     if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
-    bundle(Bundle::text(&text))
+    bundle_checked(Bundle::text(&text),cancel)
 }
-pub fn bundle(value:Bundle)->Result<(),String>{
+pub fn bundle_checked(value:Bundle,cancel:impl Fn()->bool)->Result<(),String>{
+    if cancel(){return Err("Clipboard write cancelled before dispatch".into());}
     let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
-    if writer.write(value,None)?{Ok(())}else{Err("Clipboard write refused".into())}
+    if writer.write(value,None,cancel)?{Ok(())}else{Err("Clipboard write refused".into())}
 }
 /// Refuse automatic replacement when the native clipboard version changed.
-pub fn text_if_unchanged(text:&str,expected:Option<crate::clipboard::Version>)->Result<bool,String>{
+/// Cancellation is best effort once the native mutation has started.
+pub fn text_if_unchanged_checked(text:&str,expected:Option<crate::clipboard::Version>,cancel:impl Fn()->bool)->Result<bool,String>{
     if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
+    if cancel(){return Err("Clipboard write cancelled before dispatch".into());}
     let Some(version)=expected.filter(|v|v.sequence!=0)else{return Ok(false);};
     if crate::clipboard::version().as_ref()!=Some(&version){return Ok(false);}
     let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
-    writer.write(Bundle::text(text),Some(version))
+    writer.write(Bundle::text(text),Some(version),cancel)
 }
-pub fn native_history(id:&str)->Result<(),String>{
+pub fn native_history_checked(id:&str,cancel:impl Fn()->bool)->Result<(),String>{
     if id.is_empty()||id.len()>1024{return Err("Invalid Windows history item".into());}
+    if cancel(){return Err("Windows history restore cancelled before dispatch".into());}
     let _guard=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
-    crate::winrt_worker::Worker::default().restore(id)
+    crate::winrt_worker::Worker::default().restore_checked(id,cancel)
 }
 #[cfg(windows)]
 pub fn serve()->std::io::Result<()>{
@@ -72,15 +78,27 @@ pub fn serve()->std::io::Result<()>{
 pub fn serve()->std::io::Result<()>{Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Windows adapter only"))}
 #[cfg(test)]
 mod tests{
-    #[test]fn rejects_nul_before_native_write(){assert!(super::text("a\0b".into()).is_err());}
+    #[test]fn rejects_nul_before_native_write(){assert!(super::text_checked("a\0b".into(),||false).is_err());}
 }
 
 #[cfg(test)]
 mod conditional_tests{
     use super::*;
     #[test]fn unknown_sequence_refuses_without_invoking_native_writer(){
-        assert_eq!(text_if_unchanged("computed",None).unwrap(),false);
-        assert_eq!(text_if_unchanged("computed",Some(crate::clipboard::Version{sequence:0,owner:"0".into()})).unwrap(),false);
-        assert!(text_if_unchanged("bad\0text",None).is_err());
+        assert_eq!(text_if_unchanged_checked("computed",None,||false).unwrap(),false);
+        assert_eq!(text_if_unchanged_checked("computed",Some(crate::clipboard::Version{sequence:0,owner:"0".into()}),||false).unwrap(),false);
+        assert!(text_if_unchanged_checked("bad\0text",None,||false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests{
+    use super::*;
+    #[test]fn revoked_writes_never_acquire_native_writer(){
+        let _held=WRITER.lock().unwrap();
+        assert!(text_checked("value".into(),||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(bundle_checked(Bundle::text("value"),||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(native_history_checked("item",||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(text_if_unchanged_checked("value",None,||true).unwrap_err().contains("cancelled before dispatch"));
     }
 }

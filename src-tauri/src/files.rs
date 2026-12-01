@@ -413,7 +413,7 @@ pub async fn copy_ocr_text(app:AppHandle,window:tauri::WebviewWindow,expected_to
         crate::require_utility(&app,&window,"utility-files")?;
         let state=app.state::<Files>();let Some(text)=state.checked_ocr(&expected_token)? else{return Ok(false);};
         if state.checked_ocr(&expected_token)?.as_deref()!=Some(text.as_ref()){return Ok(false);}
-        crate::clipboard_write::text(text.to_string())?;Ok(true)
+        crate::clipboard_write::text_checked(text.to_string(),||crate::require_utility(&app,&window,"utility-files").is_err()||!state.checked_ocr(&expected_token).is_ok_and(|value|value.is_some()))?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]
@@ -659,7 +659,7 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
                     "copy_folder"=>view.folder()?.to_owned(),
                     _=>{if view.items.is_empty(){return Err("No local paths to copy".into());}view.items.iter().map(|item|item.path.as_str()).collect::<Vec<_>>().join("\n")},
                 };
-                current()?;crate::clipboard_write::text(text)?;Ok("Paths copied".into())
+                current()?;crate::clipboard_write::text_checked(text,||current().is_err())?;Ok("Paths copied".into())
             }
             "images"=>{
                 let paths=view.image_paths(index)?;

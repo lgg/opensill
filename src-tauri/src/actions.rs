@@ -280,7 +280,7 @@ fn decode_http_text(data:Vec<u8>)->Result<String,String>{
 /// publication and opening the manual-result window.
 pub(crate) fn publish_reviewed_text(app:&AppHandle,window:&tauri::WebviewWindow,monitor:Option<tauri::window::Monitor>,text:String,version:Option<crate::clipboard::Version>,review:&ReviewGuard)->Result<String,String>{
     review.check(app,window)?;
-    let status=match crate::clipboard_write::text_if_unchanged(&text,version){
+    let status=match crate::clipboard_write::text_if_unchanged_checked(&text,version,||review.check(app,window).is_err()){
         Ok(true)=>return Ok("Result copied to clipboard".into()),
         Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
         Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",

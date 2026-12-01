@@ -92,8 +92,8 @@ impl Worker{
     pub fn history(&mut self)->Result<Vec<Item>,String>{
         match self.ask(Request::History,5)?{Response::History(v)=>Ok(v),_=>Err("Invalid history response".into())}
     }
-    pub fn restore(&mut self,id:&str)->Result<(),String>{
-        match self.ask(Request::Restore(id.into()),5)?{Response::Restored=>Ok(()),_=>Err("Invalid history response".into())}
+    pub fn restore_checked(&mut self,id:&str,cancel:impl Fn()->bool)->Result<(),String>{
+        match self.ask_cancellable(Request::Restore(id.into()),Duration::from_secs(5),cancel).map_err(|e|if e=="Windows operation cancelled"{"Windows history restore cancelled; clipboard may have changed. Check before retrying.".into()}else{e})?{Response::Restored=>Ok(()),_=>Err("Invalid history response".into())}
     }
 }
 #[cfg(test)]
