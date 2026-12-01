@@ -72,30 +72,46 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
         // The folder picker can outlive the image utility. Do not start writing
         // a batch that was cleared while the dialog was open.
         app.state::<Files>().checked(&expected_token)?;
+        let state=app.state::<Files>();
+        let current=||ensure_batch_revision(state.revision()?,batch.revision);
         let mut output=ImageOutput::default();
         if format=="pdf"{
             let pages=paths.iter().map(|p|{
+                current()?;
                 if !local(p)||!p.is_file(){return Err(format!("Image no longer available locally: {}",p.display()));}
                 images::load(p).and_then(|img|images::resize(img,width,height)).map_err(|e|format!("{}: {e}",p.display()))
             });
             let bytes=images::pdf_iter(paths.len(),pages,quality)?;
-            output.saved.push(write_new(&folder,"OpenSill","pdf",&bytes)?);
+            output.saved.push(write_new_checked(&folder,"OpenSill","pdf",&bytes,&current)?);
         }else{
             for p in paths {
+                if current().is_err(){output.cancelled=true;break;}
                 let result=(||->Result<String,String>{
                     if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
                     let img=images::resize(images::load(p)?,width,height)?;
                     let bytes=images::encode(&img,&format,quality)?;
                     let stem=p.file_stem().unwrap_or_default().to_string_lossy();
-                    write_new(&folder,&format!("{stem}-opensill"),&format,&bytes)
+                    write_new_checked(&folder,&format!("{stem}-opensill"),&format,&bytes,&current)
                 })();
-                match result{Ok(path)=>output.saved.push(path),Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error})}
+                match result{
+                    Ok(path)=>output.saved.push(path),
+                    Err(_) if current().is_err()=>{output.cancelled=true;break;}
+                    Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error}),
+                }
             }
         }
         Ok(output)
     }).await.map_err(|e|e.to_string())?
 }
+fn ensure_batch_revision(actual:u64,expected:u64)->Result<(),String>{
+    if actual!=expected{return Err("Image selection changed or window closed; conversion cancelled".into());}
+    Ok(())
+}
 fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>{
+    write_new_checked(folder,stem,ext,bytes,||Ok(()))
+}
+fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],current:impl Fn()->Result<(),String>)->Result<String,String>{
+    current()?;
     let stem:String=stem.chars().take(100).collect();
     if stem.is_empty()||stem.contains(['\\','/'])||!matches!(ext,"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Invalid output filename".into());}
     if !crate::local_path::new_file(&folder.join(format!("{stem}.{ext}"))){return Err("Invalid local output destination".into());}
@@ -105,6 +121,10 @@ fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>
         let filename=if i==0{format!("{stem}.{ext}")}else{format!("{stem}-{i}.{ext}")};
         let path=folder.join(filename);
         if !crate::local_path::new_file(&path){return Err("Output destination no longer available locally".into());}
+        // Encoding and flushing the temporary file can outlive the window.
+        // Recheck immediately before publication; on cancellation the temp
+        // file is dropped and already committed outputs remain untouched.
+        current()?;
         match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{tmp=e.file;},Err(e)=>return Err(e.error.to_string())}
     }
     Err("No free output filename".into())
@@ -125,6 +145,18 @@ mod tests{
         assert!(write_new(dir.path(),"../escaped","png",b"data").is_err());
         assert!(write_new(dir.path(),"NUL","png",b"data").is_err());
         assert!(write_new(dir.path(),"test","exe",b"data").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
+    }
+    #[test]fn closing_batch_before_publication_discards_temporary_output(){
+        let dir=tempfile::tempdir().unwrap();
+        let state=Files::default();let revision=state.revision().unwrap();
+        let calls=std::cell::Cell::new(0);
+        let error=write_new_checked(dir.path(),"test","png",b"data",||{
+            calls.set(calls.get()+1);
+            if calls.get()==2{state.clear();}
+            ensure_batch_revision(state.revision()?,revision)
+        }).unwrap_err();
+        assert!(error.contains("cancelled"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
     }
     #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
