@@ -215,3 +215,8 @@ Baseline `b17c38b`, source head `f5daccf`. Migrate one legacy payload at a time 
 ## History expiry checkpoint — 2026-12-01
 
 Baseline `82eb4fb`, source/test head `8a81cc8`. Hide expired local history previews/details even without a database revision change; revalidate storage and reject late expired list/detail responses. Eight new mock assertions; negative-control test failed on the baseline and passed after the correction. All 244 mock assertions, five checker self-checks and static IPC checks passed. No Rust source changes, CI or runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Settings round-trip and deletion recovery checkpoint — 2026-12-01
+
+Baseline `05967a0`, source/test head `c704a9e`. Settings persistence uses compact JSON fallback within the shared read/write budget. History deletion invalidates displayed private data before IPC and revalidates after acknowledgement loss. Six new mock assertions; negative-control test failed on baseline and passed on corrected code. All 250 mock assertions, five checker self-checks and static IPC checks passed. One Rust regression written, not executed. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
