@@ -50,7 +50,16 @@ function actionCount(){return rules.length+plugins.reduce((sum,p)=>sum+p.actions
 function canAddRules(count){return rules.length+count<=100&&actionCount()+count<=250;}
 function validRule(r){
  const id=typeof r?.id==="string"&&/^[A-Za-z0-9_.-]{1,64}$/.test(r.id);
- return id&&typeof r.name==="string"&&r.name.trim()&&Object.hasOwn(triggerHelp,r.trigger?.type)&&Object.hasOwn(actionHelp,r.action?.type)&&(r.enabled===undefined||typeof r.enabled==="boolean");
+ if(!id||typeof r.name!=="string"||!r.name.trim()||!Object.hasOwn(triggerHelp,r.trigger?.type)||!Object.hasOwn(actionHelp,r.action?.type)||!(r.enabled===undefined||typeof r.enabled==="boolean"))return false;
+ const t=r.trigger,a=r.action;
+ if(Object.hasOwn(fields,t.type)&&typeof t[fields[t.type]]!=="string")return false;
+ if(t.type==="kind"&&!["empty","text","url","path","json"].includes(t.kind))return false;
+ if(t.type==="source"&&!["selection","clipboard"].includes(t.source))return false;
+ if(a.type==="program"||a.type==="rpc")return typeof a.executable==="string"&&Array.isArray(a.args)&&a.args.every(x=>typeof x==="string")&&(a.type!=="rpc"||typeof a.method==="string");
+ if(a.type==="http")return typeof a.url==="string"&&["get","post"].includes(a.method);
+ if(a.type==="ai")return typeof a.instruction==="string";
+ if(a.type==="shortcut")return typeof a.chord==="string";
+ return typeof a.template==="string";
 }
 function validManifest(p){
  return p?.schema===1&&typeof p.id==="string"&&/^[A-Za-z0-9_.-]{1,64}$/.test(p.id)&&typeof p.name==="string"&&p.name.trim()&&typeof p.version==="string"&&p.version.trim()&&(p.enabled===undefined||typeof p.enabled==="boolean")&&Array.isArray(p.actions)&&p.actions.length<=40&&p.actions.every(validRule)&&new Set(p.actions.map(r=>r.id)).size===p.actions.length;
@@ -128,10 +137,11 @@ $("test-rule").addEventListener("click",()=>run(async()=>{
  clearSampleResult();if(!loaded)return;
  const epoch=visibilityEpoch,sampleVersion=sampleEpoch,rule=draftRule();
  const sample={text:$("sample-text").value,executable:$("sample-app").value.trim(),files:$("sample-files").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),source:$("sample-source").value||null,image:$("sample-image").checked};
- const result=await invoke("preview_custom_rule",{rule,sample});
+ // Test a disabled draft without enabling it in the catalog.
+ const result=await invoke("preview_custom_rule",{rule:{...rule,enabled:true},sample});
  if(epoch!==visibilityEpoch||sampleVersion!==sampleEpoch||document.hidden)return;
- if(typeof result?.matches!=="boolean"||typeof result.message!=="string")throw Error("Invalid preview response");
- $("sample-result").textContent=(result.matches?"Matches":"Does not match")+" · "+result.kind+"\n"+result.message+(result.plan?"\n\n"+JSON.stringify(result.plan,null,2):"");
+ if(typeof result?.matches!=="boolean"||typeof result.message!=="string"||!["empty","text","url","path","json"].includes(result.kind))throw Error("Invalid preview response");
+ $("sample-result").textContent=(result.matches?"Matches":"Does not match")+" · "+result.kind+"\n"+(rule.enabled===false?"Testing disabled draft only; activation unchanged.\n":"")+result.message+(result.plan?"\n\n"+JSON.stringify(result.plan,null,2):"");
 }));
 function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
 function reset(){clearSampleResult();editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();updateAction();}

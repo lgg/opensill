@@ -289,8 +289,8 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview,holdImport=false,resolveImport,malformedImport=false,blockedStore=false,fullCatalog=false;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:fullCatalog?Array.from({length:100},(_,i)=>({...rule,id:"rule-"+i})): [rule],plugins:[],token:"initial",persistence_available:!blockedStore};}if(cmd==="save_extensions")return "updated";if(cmd==="export_manifest")return true;if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):malformedImport?{...manifest,actions:[rule,rule]}:{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
+ let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview,holdImport=false,resolveImport,malformedImport=false,blockedStore=false,fullCatalog=false,malformedRule=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:fullCatalog?Array.from({length:100},(_,i)=>({...rule,id:"rule-"+i})): [rule],plugins:[],token:"initial",persistence_available:!blockedStore};}if(cmd==="save_extensions")return "updated";if(cmd==="export_manifest")return true;if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):malformedImport?{...manifest,actions:[rule,rule]}:malformedRule?{...manifest,actions:[{...rule,action:{type:"program",executable:"C:/tool.exe",args:null}}]}:{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -387,7 +387,11 @@ async function actionSmoke(page){
  const originalCount=nodes.get("rules").children.length,firstRow=nodes.get("rules").children[0],firstLabel=firstRow.children[0].textContent;
  await firstRow.children.find(b=>b.textContent==="Duplicate").click();await settle();
  ensure(nodes.get("rules").children.length===originalCount+1&&nodes.get("rules").children[1].children[0].textContent===firstLabel+" (disabled)","duplicated rule was not inserted disabled");
- const duplicate=nodes.get("rules").children[1];await duplicate.children.find(b=>b.textContent==="Up").click();await settle();
+ holdPreview=false;const duplicate=nodes.get("rules").children[1];await duplicate.children.find(b=>b.textContent==="Edit").click();await nodes.get("test-rule").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="preview_custom_rule").at(-1).args.rule.enabled===true&&nodes.get("sample-result").textContent.includes("Testing disabled draft"),"disabled duplicate could not be tested safely");
+ await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ ensure(nodes.get("rules").children[1].children[0].textContent.endsWith("(disabled)"),"preview activated disabled rule");
+ await nodes.get("rules").children[1].children.find(b=>b.textContent==="Up").click();await settle();
  ensure(nodes.get("rules").children[0].children[0].textContent.endsWith("(disabled)"),"rule reorder did not change panel order");
  nodes.get("rule-filter").value="Search";await nodes.get("rule-filter").events.input();
  ensure(nodes.get("rules").children.every(li=>li.children.find(b=>b.textContent==="Up").disabled&&li.children.find(b=>b.textContent==="Down").disabled),"filtered list offered ambiguous ordering");
@@ -415,6 +419,7 @@ async function actionSmoke(page){
  document.hidden=false;document.events.visibilitychange();await staleRule.click();
  ensure(!nodes.get("editor").hidden&&nodes.get("rules").children.length===count,"obsolete extension row survived visibility transition");
  malformedImport=true;await nodes.get("import").click();await settle();ensure(nodes.get("accept-import").hidden&&nodes.get("status").textContent.includes("Invalid plugin"),"malformed import offered approval");malformedImport=false;
+ malformedRule=true;await nodes.get("import").click();await settle();ensure(nodes.get("accept-import").hidden&&nodes.get("status").textContent.includes("Invalid plugin"),"malformed rule arguments offered import approval");malformedRule=false;
  await nodes.get("import").click();await nodes.get("accept-import").click();await settle();
  const priorRules=nodes.get("rules").children.length;
  await nodes.get("plugins").children[0].children.find(b=>b.textContent==="Copy actions").click();
