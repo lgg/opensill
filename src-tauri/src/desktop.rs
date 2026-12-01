@@ -34,10 +34,11 @@ impl Desktop{
     }
     pub fn metrics(&self)->Option<Metrics>{self.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
 }
-pub fn launch(id:&str,position:Option<(i32,i32)>)->Result<(),String>{
+fn launch(id:&str,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
     let name=match id{"explorer"=>"explorer.exe","notepad"=>"System32/notepad.exe","calculator"=>"System32/calc.exe","task_manager"=>"System32/Taskmgr.exe",_=>return Err("Unknown application".into())};
-    crate::launch::spawn(&std::path::PathBuf::from(root).join(name),None,&[],false,position)
+    crate::launch::spawn(&std::path::PathBuf::from(root).join(name),None,&[],false,position,current)
 }
 
 use opensill_core::settings::QuickApp;
@@ -157,7 +158,8 @@ mod tests{
         move_pin(&mut items,"a",-1).unwrap();assert_eq!(items[0].id,"a");
     }
 }
-pub fn launch_configured(app:&AppHandle,id:&str,expected_pin:Option<&str>,position:Option<(i32,i32)>)->Result<(),String>{
+pub fn launch_configured(app:&AppHandle,id:&str,expected_pin:Option<&str>,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;
     if id=="terminal"{
         let prefs=app.state::<crate::settings::Preferences>().shared().0;
         // The desktop terminal has no selected path. Honor the configured
@@ -166,14 +168,23 @@ pub fn launch_configured(app:&AppHandle,id:&str,expected_pin:Option<&str>,positi
             app.path().home_dir().map_err(|e|e.to_string())?
         }else{std::path::PathBuf::from(&prefs.terminal_directory)};
         if !crate::local_path::existing(&cwd)||!cwd.is_dir(){return Err("Terminal directory is unavailable; update Settings".into());}
-        return crate::launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position);
+        let reviewed=crate::local_path::checked_directory(&cwd)?;
+        return crate::launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position,||{
+            current()?;
+            if app.state::<crate::settings::Preferences>().shared().0.terminal_directory!=prefs.terminal_directory||crate::local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; retry".into());}Ok(())
+        });
     }
-    if !id.starts_with("app-"){return launch(id,position);}
+    if !id.starts_with("app-"){return launch(id,position,current);}
     let prefs=app.state::<crate::settings::Preferences>().shared().0;
     let item=prefs.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
     check_pin(item,expected_pin)?;
     item.validate()?;
     let path=std::path::Path::new(&item.executable);
     let cwd=crate::local_path::executable_directory(path)?;
-    crate::launch::spawn(path,Some(&cwd),&[],false,position)
+    crate::launch::spawn(path,Some(&cwd),&[],false,position,||{
+        current()?;
+        let live=app.state::<crate::settings::Preferences>().shared().0;
+        let item=live.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+        check_pin(item,expected_pin)
+    })
 }

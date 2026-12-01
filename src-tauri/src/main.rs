@@ -128,7 +128,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                     shell_open::folder(directory,position(),move||review.check(&app,&window))?;Ok("Opened folder".into())
                 }
                 Id::Reveal=>{reveal_local(text,position(),move||review.check(&app,&window))?;Ok("Revealed path".into())}
-                Id::TerminalHere=>{terminal_here_local(text,position())?;Ok("PowerShell launched".into())}
+                Id::TerminalHere=>{terminal_here_local(text,position(),||review.check(&app,&window))?;Ok("PowerShell launched".into())}
                 Id::OpenDocument=>{
                     let path=existing_local_path(text)?;let reviewed=files::checked_document(&path)?;
                     if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
@@ -154,7 +154,7 @@ fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>,current:impl 
     let path=std::path::Path::new(browser);
     let cwd=local_path::executable_directory(path)?;
     current()?;
-    launch::spawn(path,Some(&cwd),&[&url],false,position)
+    launch::spawn(path,Some(&cwd),&[&url],false,position,current)
 }
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
     let text=opensill_core::unquote_path(text);
@@ -176,11 +176,12 @@ fn reveal_local(text:&str,position:Option<(i32,i32)>,current:impl Fn()->Result<(
     if path.is_dir(){return shell_open::folder(directory,position,current);}
     shell_open::reveal(path,position,current)
 }
-fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
+fn terminal_here_local(text:&str,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;
     let path=existing_local_path(&text)?;
     let cwd=local_directory_for(&path)?;
     // Start a normal interactive shell, without executing selected content.
-    launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position)
+    launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position,current)
 }
 #[tauri::command]
 async fn copy_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text: String) -> Result<(), String> {
@@ -191,9 +192,9 @@ async fn copy_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text: String
     }).await.map_err(|e| e.to_string())?
 }
 
-fn terminal(text:String,cwd:std::path::PathBuf,position:Option<(i32,i32)>)->Result<(),String>{
+fn terminal(text:String,cwd:&std::path::Path,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
     let payload=opensill_core::powershell_payload(&text)?;
-    launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile","-NoExit","-EncodedCommand",&payload],position)
+    launch::powershell(Some(cwd),&["-NoLogo","-NoProfile","-NoExit","-EncodedCommand",&payload],position,current)
 }
 
 #[derive(Default)]
@@ -267,7 +268,12 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
                 return Err("Terminal settings or source window changed; review again".into());
             }
             if local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; review again".into());}
-            terminal(text,cwd,launch::position(&app,monitor))?;
+            terminal(text,&cwd,launch::position(&app,monitor),||{
+                ensure_running(&app)?;
+                if let Some(review)=&review{review.check(&app,&window)?;}else{require_utility(&app,&window,"utility-desktop")?;}
+                if app.state::<settings::Preferences>().shared().0.terminal_directory!=configured||local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; review again".into());}
+                Ok(())
+            })?;
         }
         Ok(yes)
     }).await.map_err(|e| e.to_string())?
@@ -549,7 +555,7 @@ async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String
     let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
-        desktop::launch_configured(&app,&id,expected_pin.as_deref(),launch::position(&app,monitor))
+        desktop::launch_configured(&app,&id,expected_pin.as_deref(),launch::position(&app,monitor),||panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]

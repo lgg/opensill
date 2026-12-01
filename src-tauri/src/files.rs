@@ -681,7 +681,7 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
                 let shell_app=app.clone();let shell_window=window.clone();let shell_token=expected_token.clone();
                 let shell_current=move||{crate::require_utility(&shell_app,&shell_window,"utility-paths")?;shell_app.state::<SelectedPaths>().check(&shell_token)};
                 match action.as_str(){
-                    "terminal"=>crate::terminal_here_local(path,position)?,
+                    "terminal"=>crate::terminal_here_local(path,position,&current)?,
                     "reveal"=>crate::reveal_local(path,position,shell_current)?,
                     "open_folder"=>{
                         let path=crate::existing_local_path(path)?;

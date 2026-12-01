@@ -22,10 +22,11 @@ pub fn position(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>)->O
     origin(Rect{x:a.position.x,y:a.position.y,width:a.size.width,height:a.size.height})
 }
 
-pub fn powershell(cwd:Option<&Path>,args:&[&str],position:Option<(i32,i32)>)->Result<(),String>{
+pub fn powershell(cwd:Option<&Path>,args:&[&str],position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
     let exe=std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    spawn(&exe,cwd,args,true,position)
+    spawn(&exe,cwd,args,true,position,current)
 }
 
 // Quote an argument using the Windows CRT/CommandLineToArgvW convention.
@@ -63,12 +64,25 @@ fn command_line(exe:&[u16],args:&[&str])->Result<Vec<u16>,String>{
     out.push(0);Ok(out)
 }
 
+#[derive(Debug,PartialEq,Eq)]
+struct SpawnIdentity{exe:crate::local_path::ExecutableIdentity,cwd:Option<std::path::PathBuf>}
+impl SpawnIdentity{
+    fn read(exe:&Path,cwd:Option<&Path>)->Result<Self,String>{
+        Ok(Self{exe:crate::local_path::review_executable(exe)?,cwd:cwd.map(crate::local_path::checked_directory).transpose()?})
+    }
+    fn check(&self,exe:&Path,cwd:Option<&Path>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+        current()?;
+        if &Self::read(exe,cwd)?!=self{return Err("Launch executable or working directory changed; retry".into());}
+        current()
+    }
+}
 #[cfg(windows)]
-pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Option<(i32,i32)>)->Result<(),String>{
+pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
     use std::{os::windows::ffi::OsStrExt,ptr::null};
     use windows_sys::Win32::{Foundation::CloseHandle,System::Threading::{
         CreateProcessW,CREATE_NEW_CONSOLE,STARTF_USEPOSITION,STARTUPINFOW,PROCESS_INFORMATION}};
-    if !exe.is_absolute(){return Err("Executable must be an absolute path".into());}
+    current()?;
+    let reviewed=SpawnIdentity::read(exe,cwd)?;
     let mut application:Vec<u16>=exe.as_os_str().encode_wide().collect();
     let mut line=command_line(&application,args)?;
     application.push(0);
@@ -93,6 +107,7 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     // while a bounded GUI placement worker needs to verify its identity.
     let target=if !console{position.and_then(placement::target_at)}else{None};
     let input_baseline=if target.is_some(){placement::last_input()}else{None};
+    reviewed.check(exe,cwd,&current)?;
     let ok=unsafe{CreateProcessW(application.as_ptr(),line.as_mut_ptr(),null(),null(),0,
         flags,null(),directory.as_ref().map_or(null(),|p|p.as_ptr()),&startup,&mut process)};
     if ok==0{return Err(std::io::Error::last_os_error().to_string());}
@@ -108,13 +123,24 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     Ok(())
 }
 #[cfg(not(windows))]
-pub fn spawn(_: &Path,_:Option<&Path>,_:&[&str],_:bool,_:Option<(i32,i32)>)->Result<(),String>{
-    Err("Windows adapter only".into())
+pub fn spawn(_: &Path,_:Option<&Path>,_:&[&str],_:bool,_:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;Err("Windows adapter only".into())
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn revoked_process_launch_never_attempts_native_creation(){
+        assert_eq!(spawn(Path::new("missing.exe"),None,&[],false,None,||Err("revoked".into())).unwrap_err(),"revoked");
+    }
+    #[test]fn spawn_identity_rechecks_caller_after_validating_local_paths(){
+        let d=tempfile::tempdir().unwrap();let exe=d.path().join("tool.exe");std::fs::write(&exe,b"fixture").unwrap();
+        let reviewed=SpawnIdentity::read(&exe,Some(d.path())).unwrap();let checks=std::cell::Cell::new(0);
+        assert_eq!(reviewed.check(&exe,Some(d.path()),||{checks.set(checks.get()+1);if checks.get()==2{Err("revoked".into())}else{Ok(())}}).unwrap_err(),"revoked");
+        let other=d.path().join("other");std::fs::create_dir(&other).unwrap();
+        assert!(reviewed.check(&exe,Some(&other),||Ok(())).unwrap_err().contains("changed"));
+        std::fs::remove_file(&exe).unwrap();assert!(reviewed.check(&exe,Some(d.path()),||Ok(())).is_err());
+    }
     #[test]fn placement_uses_physical_work_area_including_negative_coordinates(){
         assert_eq!(origin(Rect{x:-1920,y:-1080,width:1920,height:1040}),Some((-1872,-1032)));
         assert_eq!(origin(Rect{x:0,y:0,width:16,height:8}),Some((2,1)));

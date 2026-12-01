@@ -244,7 +244,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let position=crate::launch::position(&app,monitor);
                     reviewed.check(path)?;
                     review.check(&app,&window)?;
-                    crate::launch::spawn(path,Some(&reviewed.identity.directory),&args,false,position)
+                    crate::launch::spawn(path,Some(&reviewed.identity.directory),&args,false,position,||{reviewed.check(path)?;review.check(&app,&window)})
                 }
                 _=>Err("Invalid action".into())
             }
