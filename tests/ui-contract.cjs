@@ -872,7 +872,7 @@ async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let holdProgress=false,resolveProgress,progressReply=null;
  let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
- let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply=null,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
+ let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
@@ -884,7 +884,7 @@ async function filesSmoke(page){
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
  if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
  if(cmd==="append_images")return appendReply;
- if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
+ if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");if(rejectChoose)return {status:"rejected",message:"Choose up to 20 local image files"};chosen=true;return {status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};}
  if(cmd==="process_images"){if(cancelFolder)return {saved:[],failed:[],cancelled:true,token:null,preserved:true};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
  }}}};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
@@ -1023,9 +1023,11 @@ async function filesSmoke(page){
  await nodes.get("output").children[0].children[1].click();await settle();
  ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===operation,"revealed output lost native operation identity");
  await nodes.get("append-images").click();await settle();ensure(calls.filter(c=>c.cmd==="append_images").at(-1).args.expectedToken==="2"&&nodes.get("output").children.length===1,"cancelled add invalidated completed output");
- appendReply={files:[{path:"new.png"}],token:"2"};await nodes.get("append-images").click();await settle();ensure(nodes.get("output").children.length===1&&nodes.get("status").textContent==="No new images added","duplicate selection invalidated results");
- appendReply={files:[{path:"new.png"},{path:"added.png"}],token:"4"};await nodes.get("append-images").click();await settle();ensure(nodes.get("files").children.length===2&&nodes.get("files").children[1].children[0].textContent==="2. added.png"&&nodes.get("output").children.length===0,"append did not retain order or invalidate obsolete output");
- appendReply={files:Array.from({length:20},(_,i)=>({path:i+".png"})),token:"5"};await nodes.get("append-images").click();await settle();ensure(nodes.get("append-images").disabled,"full image batch still offered add");
+ appendReply={status:"rejected",message:"Choose up to 20 images in total"};await nodes.get("append-images").click();await settle();ensure(nodes.get("output").children.length===1&&nodes.get("status").textContent.includes("20 images"),"rejected append invalidated reviewed output");
+ rejectChoose=true;await nodes.get("choose").click();await settle();rejectChoose=false;ensure(nodes.get("output").children.length===1&&nodes.get("status").textContent.includes("20 local image"),"rejected replacement discarded reviewed output");
+ appendReply={status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("output").children.length===1&&nodes.get("status").textContent==="No new images added","duplicate selection invalidated results");
+ appendReply={status:"selected",selection:{files:[{path:"new.png"},{path:"added.png"}],token:"4"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("files").children.length===2&&nodes.get("files").children[1].children[0].textContent==="2. added.png"&&nodes.get("output").children.length===0,"append did not retain order or invalidate obsolete output");
+ appendReply={status:"selected",selection:{files:Array.from({length:20},(_,i)=>({path:i+".png"})),token:"5"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("append-images").disabled,"full image batch still offered add");
  const appendCount=calls.filter(c=>c.cmd==="append_images").length;await nodes.get("append-images").click();await settle();ensure(calls.filter(c=>c.cmd==="append_images").length===appendCount,"full batch attempted to append");
  return tally.count();
 }

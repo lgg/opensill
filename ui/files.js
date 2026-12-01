@@ -123,22 +123,28 @@ async function inspectImage(reviewed,epoch,index){
 function expected(){if(!hasImages||token===null)throw Error("Choose or reload images first");return token;}
 function list(id,values){$(id).replaceChildren(...values.map(v=>{const li=document.createElement("li");li.textContent=v;return li;}));}
 async function run(fn,initial=false){if(busy||document.hidden&&!initial)return;busy=true;updateControls();try{await fn();}catch(e){status(String(e));}finally{busy=false;updateControls();}}
+function pickedSelection(reply){
+ if(reply?.status==="cancelled"){status("Cancelled");return null;}
+ if(reply?.status==="rejected"&&typeof reply.message==="string"){status(reply.message);return null;}
+ if(reply?.status==="selected"&&reply.selection)return reply.selection;
+ throw Error("Invalid image picker response");
+}
 $("choose").addEventListener("click",()=>run(async()=>{
  let picked;
- try{picked=await invoke("choose_images");}
+ try{picked=pickedSelection(await invoke("choose_images"));}
  catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
- if(picked===null){status("Cancelled");return;}applySelection(picked);
+ if(picked===null)return;applySelection(picked);
 }));
 $("append-images").addEventListener("click",()=>run(async()=>{
  if(token===null||(selectionModel?.files.length??0)>=20)return;
  const expectedToken=token;let picked;
- try{picked=await invoke("append_images",{expectedToken});}
+ try{picked=pickedSelection(await invoke("append_images",{expectedToken}));}
  catch(e){
   // A lost acknowledgement may have changed the native revision. Reload
   // rather than allowing actions on obsolete results.
   resetSelection();try{await reload();}catch(_){}throw e;
  }
- if(picked===null){status("Cancelled");return;}
+ if(picked===null)return;
  if(picked.token===expectedToken){status("No new images added");return;}
  applySelection(picked);
 }));
