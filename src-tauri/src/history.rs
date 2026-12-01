@@ -108,8 +108,15 @@ impl History{
         });
     }
     fn purge_existing(&self)->Result<(),String>{
-        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
-        self.purge_locked(&mut store)
+        let result=(||{
+            let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
+            self.purge_locked(&mut store)
+        })();
+        // A failed maintenance pass can mean expired data is still present.
+        // Notify revision-based readers so they revalidate retention and hide
+        // old previews when the database cannot safely serve them.
+        if result.is_err(){self.changed();}
+        result
     }
     fn purge_locked(&self,store:&mut Store)->Result<(),String>{
         if store.connection.is_none(){
@@ -397,6 +404,27 @@ mod connection_tests{
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         h.purge_existing().unwrap();
         assert!(!d.path().join("clipboard.sqlite3").exists());
+    }
+    #[test]fn failed_expiration_maintenance_invalidates_reader_revision(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();
+        h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        h.record_bundle(&Bundle::text("expired")).unwrap();
+        let before=h.revision();
+        {
+            let store=h.inner.lock().unwrap();
+            let db=store.connection.as_ref().unwrap();
+            db.execute("UPDATE history_v2 SET copied_at=?1",[now()-h.policy().ttl_seconds()-1]).unwrap();
+            db.execute_batch("CREATE TRIGGER reject_expiry BEFORE DELETE ON history_v2 BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        }
+        assert!(h.purge_existing().is_err());
+        assert_ne!(h.revision(),before);
+        assert!(h.entries().is_err());
+        {
+            let store=h.inner.lock().unwrap();
+            store.connection.as_ref().unwrap().execute_batch("DROP TRIGGER reject_expiry;").unwrap();
+        }
+        h.purge_existing().unwrap();
+        assert!(h.entries().unwrap().is_empty());
     }
     #[test]fn idle_reads_and_maintenance_do_not_change_revision(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
