@@ -282,7 +282,7 @@ async function actionSmoke(page){
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
  let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview,holdImport=false,resolveImport;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="export_manifest")return true;if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -387,6 +387,18 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  const reordered=calls.filter(c=>c.cmd==="save_extensions").at(-1).args.actions;
  ensure(reordered[0].enabled===false&&reordered[1].id==="rule"&&reordered[0].id!=="rule"&&JSON.stringify(reordered[0].action)===JSON.stringify(reordered[1].action),"duplicate/reorder not persisted with independent identity");
+ const beforeExport=calls.filter(c=>c.cmd==="export_manifest").length,saveCount=calls.filter(c=>c.cmd==="save_extensions").length;
+ ensure(nodes.get("export-custom").disabled,"empty export selection offered save");
+ await nodes.get("export-all").click();ensure(nodes.get("export-count").textContent===reordered.length+" selected","export selection omitted rules");
+ const check=nodes.get("export-rules").children[0].children[0].children[0];
+ check.checked=false;await check.events.change();
+ nodes.get("export-id").value="bad id";nodes.get("export-name").value="My tools";nodes.get("export-version").value="1.0.0";
+ await nodes.get("export-custom").click();ensure(calls.filter(c=>c.cmd==="export_manifest").length===beforeExport,"invalid manifest identity reached native export");
+ nodes.get("export-id").value="my-tools";await nodes.get("export-custom").click();await settle();
+ const exported=calls.filter(c=>c.cmd==="export_manifest").at(-1).args.manifest;
+ ensure(exported.schema===1&&exported.enabled===false&&exported.id==="my-tools"&&exported.actions.length===reordered.length-1&&exported.actions[0].id===reordered[1].id,"export lost reviewed selection or order");
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===saveCount&&!calls.some(c=>c.cmd==="run_action"),"export saved settings or executed action");
+ await nodes.get("export-clear").click();ensure(nodes.get("export-custom").disabled&&nodes.get("export-count").textContent==="0 selected","clear export selection left action enabled");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
