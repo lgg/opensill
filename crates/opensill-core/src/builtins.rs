@@ -18,6 +18,20 @@ pub fn has_extension(path:&str,extensions:&[&str])->bool{
     // Match Path::extension semantics for dotfiles as well as ordinary names.
     name.rsplit_once('.').is_some_and(|(stem,ext)|!stem.is_empty()&&extensions.iter().any(|e|ext.eq_ignore_ascii_case(e)))
 }
+/// GitHub actions carry a fixed destination kind, never the captured URL.
+/// Resolve the repository from the checked native snapshot at dispatch.
+pub fn github_destination(text:&str,destination:&str)->Result<String,String>{
+    if !matches!(destination,"issues"|"pulls"|"releases"){return Err("Unknown GitHub destination".into());}
+    let canonical=crate::safe_http_url(text)?;
+    let url=url::Url::parse(&canonical).map_err(|_|"Invalid GitHub URL")?;
+    if url.host_str()!=Some("github.com")||url.port().is_some(){return Err("Not a GitHub repository URL".into());}
+    let mut parts=url.path_segments().ok_or("Missing GitHub repository")?;
+    let owner=parts.next().ok_or("Missing GitHub owner")?;
+    let repo=parts.next().ok_or("Missing GitHub repository")?;
+    let valid=|s:&str|!s.is_empty()&&!matches!(s,"."|"..")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'));
+    if !valid(owner)||!valid(repo){return Err("Invalid GitHub repository path".into());}
+    Ok(format!("https://github.com/{owner}/{repo}/{destination}"))
+}
 pub fn plan(c:Input<'_>)->Vec<Item>{plan_with_shortener(c,crate::shortener::Provider::default())}
 pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Vec<Item>{
     let mut out=Vec::new();
@@ -54,13 +68,8 @@ pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Ve
         if canonical.len()<=crate::shortener::MAX_INPUT{
             if let Some(host)=shortener.host(){add(Id::Shorten,Group::Links,&format!("Shorten ({host})…"),host);}
         }
-        if let Ok(u)=url::Url::parse(c.text.trim()){
-            let parts:Vec<_>=u.path_segments().into_iter().flatten().filter(|s|!s.is_empty()).take(2).collect();
-            if u.host_str()==Some("github.com")&&parts.len()==2&&parts.iter().all(|s|s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'))){
-                for (name,path) in [("Issues","issues"),("Pull requests","pulls"),("Releases","releases")]{
-                    add(Id::GitHub,Group::Links,name,&format!("https://github.com/{}/{}/{path}",parts[0],parts[1]));
-                }
-            }
+        for (name,destination) in [("Issues","issues"),("Pull requests","pulls"),("Releases","releases")]{
+            if github_destination(&canonical,destination).is_ok(){add(Id::GitHub,Group::Links,name,destination);}
         }
     }
     if c.executable.eq_ignore_ascii_case("explorer.exe"){add(Id::Explorer,Group::Files,"Explorer selection…","");}
@@ -102,6 +111,23 @@ mod tests{
         let mut c=input("https://github.com/lgg/opensill/issues/1",ContextKind::Url);
         let a=plan(Input{..c});assert_eq!(a.iter().filter(|a|a.id==Id::GitHub).count(),3);
         c.disabled=&[Group::Links];assert!(!plan(c).iter().any(|a|a.group==Group::Links));
+    }
+    #[test]fn github_buttons_do_not_serialize_captured_repository_or_query(){
+        let text="https://github.com/private-owner/private-repo/issues/1?secret=token#fragment";
+        let items=plan(input(text,ContextKind::Url));
+        let destinations:Vec<_>=items.iter().filter(|a|a.id==Id::GitHub).map(|a|a.value.as_str()).collect();
+        assert_eq!(destinations,vec!["issues","pulls","releases"]);
+        let serialized=serde_json::to_string(&items).unwrap();
+        for secret in ["private-owner","private-repo","secret=token","fragment"]{assert!(!serialized.contains(secret));}
+        assert_eq!(github_destination(text,"issues").unwrap(),"https://github.com/private-owner/private-repo/issues");
+        assert!(github_destination(text,"https://other.example").is_err());
+    }
+    #[test]fn github_destinations_reject_wrong_authority_and_ambiguous_paths(){
+        for text in ["https://github.com.evil.example/a/b","https://github.com:444/a/b","https://github.com/a","https://github.com//a/b","https://github.com/a//b","https://github.com/a/%2Fb","https://user:pass@github.com/a/b"]{
+            assert!(github_destination(text,"pulls").is_err(),"{text}");
+            assert!(!plan(input(text,ContextKind::Url)).iter().any(|a|a.id==Id::GitHub),"{text}");
+        }
+        assert_eq!(github_destination("https://GITHUB.COM/Owner/repo.git/tree/main","releases").unwrap(),"https://github.com/Owner/repo.git/releases");
     }
     #[test]fn images_without_history(){
         let files=vec!["C:\\a.png".into(),"C:\\b.JPG".into()];

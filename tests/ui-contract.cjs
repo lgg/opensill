@@ -123,7 +123,7 @@ async function panelSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
- const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
+ const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
@@ -131,7 +131,7 @@ async function panelSmoke(page){
  await settle();
  const click=async name=>{const el=nodes.get("actions").children.find(b=>b.textContent===name);ensure(el,"missing action "+name);await el.click();await settle();};
  await click("Copy");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="copy"&&c.args.expectedContext==="first"&&!("text" in c.args)),"copy did not pass exact text");
- await click("Issues");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="git_hub"&&c.args.value===builtins[1].value),"GitHub link not dispatched");
+ await click("Issues");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="git_hub"&&c.args.value==="issues"&&!("text" in c.args)),"GitHub link not dispatched");
  await click("Translate");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="translate"&&c.args.value==="de"),"configured translation language ignored");
  await click("SHA-256");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="transform"&&c.args.value==="sha256"),"transform missing");
  const priorPublications=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").length;

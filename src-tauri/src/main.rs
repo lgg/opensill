@@ -116,7 +116,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                     open_browser(url,&prefs.browser,position())?;Ok("Opened Google Translate".into())
                 }
                 Id::OpenLink|Id::GitHub=>{
-                    let url=safe_http_url(if id==Id::GitHub{&value}else{text})?;
+                    let url=if id==Id::GitHub{opensill_core::builtins::github_destination(text,&value)?}else{safe_http_url(text)?};
                     review.check(&app,&window)?;
                     open_browser(url,&prefs.browser,position())?;Ok("Opened URL".into())
                 }
