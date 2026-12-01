@@ -423,3 +423,17 @@ Baseline `24b3c4e`; corrected source head `64b150e` (intermediate `1e2fdd7`). No
 | Failed expiration maintenance | A failed periodic cleanup previously left the revision unchanged, allowing revision-based readers to continue displaying their old snapshot. Publish revision invalidation on a failed maintenance pass; ordinary successful no-change maintenance remains revision-stable. Backend reads still enforce expiration. |
 
 Independent local SQLite check reproduced a deletion-trigger failure on an expired record and confirmed successful deletion after removing the trigger. This does not execute the Rust integration test. All 221 reported mock UI checks (panel 34, races 29, actions 19, history 42, paths 16, files 12, desktop 25, settings 17, AI 16, QR 5, result 6) and five checker self-tests passed on `64b150e`. 110 literal IPC references, 418 DOM references, 97 registered Rust handlers and 109 literal argument lists (one nonliteral list) matched. Four new mock checks cover inspection, immediate retention invalidation, failed cleanup and recovery. Two Rust regression tests written (invalid monitor inventory, failed expiration maintenance); not executed. Local Linux environment has Node but no Cargo/rustc; probing the Rust distribution server failed at DNS resolution. Native compilation, dependency resolution, Cargo.lock and Windows acceptance remain pending. No acceptance criterion closed.
+
+
+## Manifest round-trip and built-in action eligibility — 2026-12-01
+
+Baseline `04240d0`; corrected source head `70f16ea`. Reviewed native clipboard allocation, history retention and recording, monitor context, worker IPC, image conversion, settings persistence and the extension/action paths. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| Manifest round-trip | A schema-valid plugin could be exported above the importer's 128 KiB limit. Share the file size limit, prefer pretty JSON, fall back to compact JSON when necessary, and reject oversized exports before opening the save dialog. |
+| Built-in text actions | The planner could advertise transformations beyond the 256 KiB UTF-8 input budget (including non-ASCII text captured from UTF-16), and Copy beyond its own limit. Use the same input constants as the implementation. |
+| URL shortening | The raw URL length did not account for UTF-8 percent encoding during URL normalization. Check the normalized length, as the shortener does. |
+| Network paths | Forward-slash UNC paths could advertise local-only file actions despite the native local-path policy rejecting them. Suppress these actions for both UNC slash variants. |
+
+Independent Node check of the JSON fixture produced 168310 bytes for the oversized compact manifest and 131070 compact versus 134858 pretty bytes near the 131072-byte limit; the sample Unicode URL normalizes to 2420 bytes. These are independent boundary checks, not Rust test execution. All 221 existing mock UI checks and five checker self-tests passed on `70f16ea`; 97 registered Rust handlers, 110 literal IPC references, 418 DOM references and 109 literal argument lists (one nonliteral list) matched. Four Rust regression tests added, not executed. Local Linux toolchain probe confirmed Node but no Cargo/rustc. Native compilation, dependency resolution, Cargo.lock and Windows acceptance remain unverified. No acceptance criterion closed.

@@ -195,3 +195,8 @@ Baseline `d50f9b4`, source head `4a20774`. Initialize native clipboard allocatio
 ## Monitor and retention failure recovery checkpoint — 2026-12-01
 
 Baseline `24b3c4e`, source head `64b150e`. Revoke stale monitor context when enumeration is unavailable; invalidate history rows/detail before retention mutation; notify history readers on failed periodic cleanup. Independent SQLite failure/recovery reproduced. All 221 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal argument lists matched. Two new Rust tests written but not executed. Local toolchain absent and Rust distribution endpoint DNS inaccessible. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Manifest and action eligibility checkpoint — 2026-12-01
+
+Baseline `04240d0`, source head `70f16ea`. Keep exported manifests within the import size limit (compact fallback); align text transform and shortener action visibility with actual input budgets; reject forward-slash UNC paths in local action planning. Independent boundary check passed; 221 mock UI checks, five checker self-tests and static IPC checks passed. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
