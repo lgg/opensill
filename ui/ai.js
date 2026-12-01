@@ -6,7 +6,7 @@ function config(){if(loadedProvider!==$("provider").value)throw Error("Load prov
 let busy=false,loadedProvider=null,loadedConfig=null,resultToken=null,resultEpoch=0,editorToken=null,requestCounter=0,activeRequest=null,keyEpoch=0,cancelPending=false;
 const privateFields=["instruction","text","result"];
 const privateDraft=Object.fromEntries(privateFields.map(id=>[id,""]));
-let concealed=!!document.hidden,statusMessage="",keyMessage=$("key-status").textContent;
+let concealed=!!document.hidden,statusMessage="",keyMessage=$("key-status").textContent,seedDraftEdited=false;
 function field(id){return concealed?privateDraft[id]:$(id).value;}
 function setField(id,value){privateDraft[id]=value;if(!concealed)$(id).value=value;}
 function status(message){statusMessage=message;if(!concealed)$("status").textContent=message;}
@@ -47,6 +47,8 @@ function updateControls(){
  for(const id of ["store","delete","check-key","run","save"])$(id).disabled=busy||concealed||loadedProvider!==$("provider").value||editorToken===null;
  $("copy").disabled=busy||concealed||resultToken===null;
  $("cancel-ai").disabled=concealed||activeRequest===null||cancelPending;
+ $("retry-editor").hidden=editorToken!==null;
+ $("retry-editor").disabled=busy||concealed||editorToken!==null;
 }
 async function run(work,initial=false){
  if(busy||concealed&&!initial)return;busy=true;updateControls();
@@ -72,13 +74,13 @@ $("provider").addEventListener("change",()=>run(async()=>{
  if((dirtyConfig()||$("key").value)&&!window.confirm("Switch provider and discard unsaved endpoint/model changes and typed key?")){$("provider").value=loadedProvider;return;}
  await loadProvider(next);
 }));
-for(const id of ["model","instruction","text"])$(id).addEventListener("input",()=>{if(!concealed)invalidateResult();});
+for(const id of ["model","instruction","text"])$(id).addEventListener("input",()=>{if(!concealed){if(editorToken===null&&id!=="model")seedDraftEdited=true;invalidateResult();}});
 $("endpoint").addEventListener("input",()=>{if(!concealed){$("key").value="";credentialUnknown();invalidateResult();}});
 $("reload-provider").addEventListener("click",()=>run(async()=>{
  if(loadedProvider!==null&&!window.confirm("Reload provider settings and discard unsaved endpoint/model changes and typed key?"))return;
  await loadProvider(loadedProvider===null?null:$("provider").value,true);
 }));
-$("preset").addEventListener("change",()=>{if(!concealed){setField("instruction",$("preset").value);invalidateResult();}});
+$("preset").addEventListener("change",()=>{if(!concealed){if(editorToken===null)seedDraftEdited=true;setField("instruction",$("preset").value);invalidateResult();}});
 $("store").addEventListener("click",()=>run(async()=>{
  const key=$("key").value;
  // Keep the password field available for retry on a failed credential
@@ -113,14 +115,27 @@ $("copy").addEventListener("click",()=>run(async()=>{
  invalidateResult();status("Result no longer available; submit again");
 }));
 $("save").addEventListener("click",()=>run(async()=>{const saved=config();await invoke("save_ai_config",{config:saved,editorToken:editorIdentity()});loadedConfig={endpoint:saved.endpoint,model:saved.model};status("Provider settings saved");}));
+async function initializeEditor(){
+ const seed=await invoke("ai_seed");
+ if(typeof seed?.editor_token!=="string"||!seed.editor_token||typeof seed.text!=="string"||typeof seed.instruction!=="string")throw Error("AI editor identity unavailable");
+ editorToken=seed.editor_token;requestCounter=0;invalidateResult();
+ if(!seedDraftEdited){
+  setField("text",seed.text);setField("instruction",seed.instruction||$("preset").value);
+  if(seed.instruction)$("preset").value=Array.from($("preset").options||[]).some(o=>o.value===seed.instruction)?seed.instruction:"";
+ }
+}
+$("retry-editor").addEventListener("click",()=>run(async()=>{
+ if(editorToken!==null)return;
+ await initializeEditor();
+ if(loadedProvider===null)await loadProvider(null);else await checkKey();
+ status("AI editor recovered; review the draft before sending");
+}));
 run(async()=>{
  let seedError=null;
- try{
-  const seed=await invoke("ai_seed");if(typeof seed?.editor_token!=="string"||!seed.editor_token||typeof seed.text!=="string"||typeof seed.instruction!=="string")throw Error("AI editor identity unavailable");editorToken=seed.editor_token;setField("text",seed.text);setField("instruction",seed.instruction||$("preset").value);
-  if(seed.instruction){$("preset").value=Array.from($("preset").options).some(o=>o.value===seed.instruction)?seed.instruction:"";}
- }catch(e){seedError=e;setField("instruction",$("preset").value);}
+ try{await initializeEditor();}
+ catch(e){seedError=e;setField("instruction",$("preset").value);}
  await loadProvider(null);
- if(seedError)throw Error("Could not load AI editor; reopen AI tools. "+seedError);
+ if(seedError)throw Error("Could not load AI editor; retry initialization. "+seedError);
 },true);
 document.addEventListener("visibilitychange",()=>{
  const hidden=!!document.hidden;

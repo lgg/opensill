@@ -1458,13 +1458,22 @@ async function aiSmoke(page){
  await nodes.get("cancel-ai").click();await settle();
  resolveRun({token:lastRequest,text:"cancelled private result"});await active;holdRun=false;
  ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"cancel after reveal accepted obsolete result");
- const failed=mockDom(page.html),failedCalls=[];
+ const failed=mockDom(page.html),failedCalls=[];let seedReady=false;
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async(cmd,args)=>{failedCalls.push({cmd,args});
-  if(cmd==="ai_seed")return {editor_token:"",text:"unexpected",instruction:""};
+  if(cmd==="ai_seed")return {editor_token:seedReady?"recovered":"",text:"unexpected",instruction:""};
+  if(cmd==="ai_key_status")return false;
+  if(cmd==="ai_run")return {token:args.requestId,text:"recovered answer"};
   if(cmd==="get_ai_config")return {provider:"ollama",endpoint:"http://localhost:11434",model:"model"};
  }}},confirm:()=>true},failed.document);await settle();
  ensure(["run","store","delete","check-key","save"].every(id=>failed.nodes.get(id).disabled),"missing editor identity enabled provider/credential mutations");
  ensure(!failedCalls.some(c=>c.cmd==="ai_key_status"),"missing editor identity read credential status");
+ ensure(!failed.nodes.get("retry-editor").hidden&&!failed.nodes.get("retry-editor").disabled,"failed editor offered no initialization retry");
+ failed.nodes.get("text").value="user draft";await failed.nodes.get("text").events.input();
+ failed.nodes.get("instruction").value="user instruction";await failed.nodes.get("instruction").events.input();
+ seedReady=true;await failed.nodes.get("retry-editor").click();await settle();
+ ensure(failed.nodes.get("retry-editor").hidden&&!failed.nodes.get("run").disabled&&failed.nodes.get("text").value==="user draft"&&failed.nodes.get("instruction").value==="user instruction","recovered editor lost draft or failed to enable controls");
+ await failed.nodes.get("run").click();await settle();
+ ensure(failedCalls.some(c=>c.cmd==="ai_run"&&c.args.editorToken==="recovered"&&c.args.requestId==="recovered:1"&&c.args.text==="user draft"),"recovered editor did not use new native request identity");
  return tally.count();
 }
 async function resultSmoke(page){
