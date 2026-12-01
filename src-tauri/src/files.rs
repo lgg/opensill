@@ -464,9 +464,9 @@ pub(crate) fn document_supported(path:&Path)->bool{
 /// Return the canonical target so the caller can detect a changed alias
 /// after the native confirmation. This is not an atomic filesystem lock.
 pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
-    if !local(path)||!path.is_file()||!document_supported(path){return Err("Use Reveal in Explorer for this file type or unavailable file".into());}
-    let actual=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
-    if !document_supported(&actual){return Err("Document alias points to an unsupported file type".into());}
+    if !document_supported(path){return Err("Use Reveal in Explorer for this file type or unavailable file".into());}
+    let actual=crate::local_path::canonical_local(path)?;
+    if !actual.is_file()||!document_supported(&actual){return Err("Document alias points to an unsupported file type or unavailable file".into());}
     Ok(actual)
 }
 #[tauri::command]

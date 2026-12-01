@@ -2,15 +2,16 @@
 use serde_json::{json,Value};
 use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
 const LIMIT:u64=256*1024;
-pub fn execute(executable:&str,args:&[String],method:&str,text:&str,app:&str,files:&[String])->Result<String,String>{
+pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,args:&[String],method:&str,text:&str,app:&str,files:&[String])->Result<String,String>{
     let path=std::path::Path::new(executable);
-    let cwd=crate::local_path::executable_directory(path)?;
+    reviewed.check(path)?;
     if text.len()>64*1024||app.len()>260||files.len()>100||files.iter().map(|p|p.len()).sum::<usize>()>64*1024{return Err("Plugin input too large".into());}
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
     if payload.len()>LIMIT as usize{return Err("Encoded plugin input exceeds limit".into());}
-    let mut command=Command::new(path);command.current_dir(cwd).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut command=Command::new(path);command.current_dir(&reviewed.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
+    reviewed.check(path)?;
     let mut child=command.spawn().map_err(|e|e.to_string())?;
     if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
     let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){

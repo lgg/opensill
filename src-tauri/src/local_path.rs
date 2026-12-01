@@ -1,7 +1,7 @@
 //! Existing local file policy. Reject remote drive roots, device paths and
 //! alternate streams before opening. Re-check the canonical target to catch
 //! junctions to network shares. This is not a filesystem sandbox or race-proof.
-use std::path::Path;
+use std::path::{Path,PathBuf};
 
 // Windows interprets these aliases as devices even with extensions.
 fn normal_name(name:&str)->bool{
@@ -31,25 +31,44 @@ fn local_drive(letter:u8)->bool{
     let root=[u16::from(letter),b':' as u16,b'\\' as u16,0];
     matches!(unsafe{GetDriveTypeW(root.as_ptr())},DRIVE_FIXED|DRIVE_REMOVABLE|DRIVE_CDROM|DRIVE_RAMDISK)
 }
-pub fn existing(path:&Path)->bool{
-    #[cfg(windows)]{
-        if !drive(path,false).is_some_and(local_drive){return false;}
-        std::fs::canonicalize(path).ok().and_then(|p|drive(&p,true)).is_some_and(local_drive)
+/// Return the exact canonical path that passed the local-drive check.
+pub fn canonical_local(path:&Path)->Result<PathBuf,String>{
+    #[cfg(windows)]
+    if !drive(path,false).is_some_and(local_drive){return Err("Choose an unambiguous local absolute path".into());}
+    #[cfg(not(windows))]
+    if !path.is_absolute(){return Err("Choose an absolute path".into());}
+    let actual=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
+    #[cfg(windows)]
+    if !drive(&actual,true).is_some_and(local_drive){return Err("Resolved path is not a local drive path".into());}
+    Ok(actual)
+}
+pub fn existing(path:&Path)->bool{canonical_local(path).is_ok()}
+pub fn checked_directory(path:&Path)->Result<PathBuf,String>{
+    let actual=canonical_local(path)?;
+    if !actual.is_dir(){return Err("Local directory is unavailable".into());}
+    Ok(actual)
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct ExecutableIdentity{pub target:PathBuf,pub directory:PathBuf,pub resolved_directory:PathBuf}
+impl ExecutableIdentity{
+    pub fn check(&self,path:&Path)->Result<(),String>{
+        if &review_executable(path)?!=self{return Err("Executable or working directory changed; review again".into());}
+        Ok(())
     }
-    #[cfg(not(windows))]{path.is_absolute()&&path.exists()}
 }
 /// The original parent can be a remote junction even when the executable's
 /// canonical target is local. Check both before using it as a working directory.
 /// Also reject .exe aliases to files with a different canonical extension.
-pub fn executable_directory(path:&Path)->Result<std::path::PathBuf,String>{
+pub fn review_executable(path:&Path)->Result<ExecutableIdentity,String>{
     let exe=|p:&Path|p.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"));
-    if !existing(path)||!path.is_file()||!exe(path){return Err("Choose an existing local .exe file".into());}
-    let actual=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
-    if !exe(&actual){return Err("Executable target is not an .exe file".into());}
+    if !exe(path){return Err("Choose an existing local .exe file".into());}
+    let target=canonical_local(path)?;
+    if !target.is_file()||!exe(&target){return Err("Executable target is not an .exe file".into());}
     let parent=path.parent().ok_or("Executable has no parent directory")?;
-    if !existing(parent)||!parent.is_dir(){return Err("Executable working directory is not local".into());}
-    Ok(parent.to_owned())
+    let resolved_directory=checked_directory(parent)?;
+    Ok(ExecutableIdentity{target,directory:parent.to_owned(),resolved_directory})
 }
+pub fn executable_directory(path:&Path)->Result<PathBuf,String>{Ok(review_executable(path)?.directory)}
 /// Validate a destination before creating a new file. The caller must use
 /// non-clobbering creation; this check does not eliminate filesystem races.
 pub fn new_file(path:&Path)->bool{
@@ -98,5 +117,35 @@ mod tests{
         }
         assert_eq!(drive(Path::new(r"C:\a.txt"),false),Some(b'C'));
         assert_eq!(drive(Path::new(r"\\?\C:\a.txt"),true),Some(b'C'));
+    }
+}
+
+#[cfg(test)]
+mod review_tests{
+    use super::*;
+    #[test]fn checked_directory_and_executable_reject_removed_or_changed_targets(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("test.exe");std::fs::write(&file,b"fixture").unwrap();
+        let checked=review_executable(&file).unwrap();
+        assert_eq!(checked.target,canonical_local(&file).unwrap());
+        assert_eq!(checked.resolved_directory,checked_directory(dir.path()).unwrap());
+        assert!(checked.check(&file).is_ok());
+        assert!(checked_directory(&file).is_err());
+        let other=dir.path().join("other.exe");std::fs::write(&other,b"fixture").unwrap();
+        assert!(checked.check(&other).is_err());
+        std::fs::remove_file(&file).unwrap();assert!(checked.check(&file).is_err());
+    }
+    #[cfg(unix)]
+    #[test]fn approval_does_not_authorize_retargeted_executable_or_directory_alias(){
+        use std::os::unix::fs::symlink;
+        let dir=tempfile::tempdir().unwrap();let first=dir.path().join("first");let second=dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();std::fs::create_dir(&second).unwrap();
+        for folder in [&first,&second]{std::fs::write(folder.join("tool.exe"),b"fixture").unwrap();}
+        let alias=dir.path().join("alias");symlink(&first,&alias).unwrap();
+        let path=alias.join("tool.exe");let reviewed=review_executable(&path).unwrap();
+        let directory=checked_directory(&alias).unwrap();
+        std::fs::remove_file(&alias).unwrap();symlink(&second,&alias).unwrap();
+        assert_ne!(checked_directory(&alias).unwrap(),directory);
+        assert!(reviewed.check(&path).is_err());
     }
 }

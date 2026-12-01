@@ -122,7 +122,7 @@ async fn open_document(app:tauri::AppHandle,window:tauri::WebviewWindow,text:Str
         let path=existing_local_path(&text)?;
         // Never use the shell to launch unknown types, executables, scripts or shortcuts.
         let reviewed=files::checked_document(&path)?;
-        if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}",path.display()))?{return Ok(());}
+        if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok(());}
         shell_open::document(path,reviewed,launch::position(&app,monitor))
     }).await.map_err(|e|e.to_string())?
 }
@@ -212,12 +212,12 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}
         }else{std::path::PathBuf::from(configured)};
-        if !local_path::existing(&cwd) || !cwd.is_dir(){return Err("Terminal directory does not exist".into());}
-        let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\n\n{}", cwd.display(), text);
+        let reviewed=local_path::checked_directory(&cwd)?;
+        let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\nResolved directory: {}\n\n{}", cwd.display(),reviewed.display(), text);
         if !opensill_core::reviewable_confirmation(&message){return Err("Working directory or command contains hidden or ambiguous characters".into());}
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
-            if !local_path::existing(&cwd)||!cwd.is_dir(){return Err("Terminal directory changed; retry".into());}
+            if local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; review again".into());}
             terminal(text,cwd,launch::position(&app,monitor))?;
         }
         Ok(yes)
