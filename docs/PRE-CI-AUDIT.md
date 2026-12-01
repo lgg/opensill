@@ -333,3 +333,17 @@ Baseline `8b8bcb7`; corrected source head `8e092f7` (intermediate `a59b36d`, `70
 Verification on source head `8e092f7`: 202 reported mock UI checks (panel 34, races 22, actions 16, history 38, paths 16, files 12, desktop 23, settings 17, AI 13, QR 5, result 6) and five checker self-tests passed. 110 literal IPC references, 419 DOM references, 97 registered Rust command definitions and 109 literal argument lists (one nonliteral list) matched. Four Rust regression tests added: unknown sequence, late privacy revocation, reentrant AppBar notification and non-policy settings transition. Rust tests were written, not executed; local environment has no Cargo/rustc and no Windows. Native behavior, compilation, dependency resolution, Cargo.lock and acceptance remain unverified. No acceptance criterion closed.
 
 References: [GetClipboardSequenceNumber](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber), [Clipboard Operations](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations), [ABN_POSCHANGED](https://learn.microsoft.com/en-us/windows/win32/shell/abn-poschanged), [ABM_SETPOS](https://learn.microsoft.com/en-us/windows/win32/shell/abm-setpos).
+
+
+## Oversized history records and window lifecycle recovery — 2026-12-01
+
+Baseline `9d9055a`; corrected source head `fb29227` (intermediate `efe558d`, `1ba3f4c`). No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| History storage budget | A bundle at the 8 MiB raw payload limit exceeds the minimum 8 MiB storage budget after serialization. The cumulative SQL prune could remove the oversized newest row and all older unrelated records. Reject over-budget serialized records before inserting; during policy changes remove individually oversized rows before applying the item-count and cumulative-byte limits. |
+| Utility lifecycle | Failed placement/reload could leave partially initialized or obsolete utility windows around. Hide and destroy failed newly created/reloaded windows; preserve existing non-reloaded editors to avoid losing drafts. |
+| Private utility state | An unsuccessful AI, QR or custom-action result window open could retain unpublished content in shared state. Clear the corresponding payload on failure. |
+| Display and tray recovery | Last-window closure without a tray could terminate the app before the display reconciler recovered. Prevent implicit last-window exit; explicit quit is unchanged. Retry recovery settings when enumeration fails or returns empty, and throttle recovery creation attempts to five seconds. |
+
+Verification: independently reproduced the history prune defect in local SQLite using the previous count and cumulative-byte deletion statements; with an older valid row and an oversized newest row, both were deleted. With the new individual-size deletion first, the valid older row survived. All 202 reported mock UI checks and five checker self-tests passed on `fb29227`. All ten UI pages, 110 literal IPC references, 419 DOM references, 97 registered Rust handlers and 109 literal IPC argument lists (one nonliteral list) matched. Three Rust regression tests added (two storage-budget cases and failed-window cleanup policy). Rust tests not executed: Cargo/rustc and Windows unavailable locally. Real native window creation/destruction, focus, tray recovery and compilation remain unverified. No acceptance criterion closed.

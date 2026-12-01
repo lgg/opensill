@@ -165,3 +165,8 @@ Baseline `42c63fa`, source head `049dfab`. Custom actions derive native inputs f
 ## Clipboard sequence, AppBar and settings recovery checkpoint — 2026-12-01
 
 Baseline `8b8bcb7`, source head `8e092f7`. Fail closed when clipboard sequence is unknown; recheck observed owner/sequence before a worker read, verify privacy markers after delayed rendering and revoke a matching private preview. Preserve reentrant AppBar geometry invalidation. Do not invalidate capture/history epochs for unrelated settings edits; invalidate stale editor state after failed reload. All 202 reported mock UI checks and five checker self-tests passed; 97 registered Rust commands and 109 literal argument lists matched. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## History budget and utility lifecycle checkpoint — 2026-12-01
+
+Baseline `9d9055a`, source head `fb29227`. Reject individually oversized history records before insertion and prune them before cumulative limits; the old and corrected SQL behavior was reproduced in local SQLite. Clean up failed utility windows and unpublished AI/QR/result payloads. Retain recovery access after implicit last-window closure and transient monitor enumeration failures. 202 mock UI checks and five checker self-tests passed; 97 registered Rust handlers and 109 literal argument lists matched. Three new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
