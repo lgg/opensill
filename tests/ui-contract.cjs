@@ -106,6 +106,7 @@ function mockDom(html){
    constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.events={};this.value="";this.checked=false;this.hidden=false;this.disabled=false;this.textContent="";this.scrollLeft=0;}
    append(...children){this.children.push(...children);}
    replaceChildren(...children){this.children=children;}
+   replaceWith(node){for(const [id,old] of nodes){if(old===this){nodes.set(id,node);return;}}}
    addEventListener(name,fn){this.events[name]=fn;}
    setAttribute(){}
    removeAttribute(name){delete this[name];}
@@ -1098,11 +1099,23 @@ async function qrSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html);
  const svg='<svg xmlns="http://www.w3.org/2000/svg"></svg>';
- new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>svg}}},document);await settle();
+ let current=svg,hold=false,resolveQr;
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>hold?new Promise(r=>resolveQr=r):current}}},document);await settle();
  ensure(nodes.get("qr").hidden,"QR visible before image decode");
  ensure(nodes.get("qr").src==="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg),"QR source not safely encoded");
  nodes.get("qr").events.load();ensure(!nodes.get("qr").hidden,"loaded QR hidden");
  nodes.get("qr").events.error();ensure(nodes.get("qr").hidden&&nodes.get("status").textContent.includes("could not"),"QR decode error not surfaced");
+ const stale=nodes.get("qr");document.hidden=true;document.events.visibilitychange();
+ ensure(stale.hidden&&!stale.src,"hidden QR retained encoded content");
+ stale.events.load();ensure(stale.hidden,"hidden QR became visible from delayed decode");
+ current='<svg id="fresh"></svg>';document.hidden=false;document.events.visibilitychange();await settle();
+ const fresh=nodes.get("qr");ensure(fresh!==stale&&fresh.hidden&&fresh.src.endsWith(encodeURIComponent(current)),"QR reveal did not reload current data");
+ stale.events.error();ensure(!nodes.get("status").textContent.includes("could not"),"old QR error changed current status");
+ fresh.events.load();ensure(!fresh.hidden,"fresh QR did not display");
+ document.hidden=true;document.events.visibilitychange();hold=true;document.hidden=false;document.events.visibilitychange();await settle();
+ document.hidden=true;document.events.visibilitychange();resolveQr('<svg id="obsolete"></svg>');await settle();
+ ensure(nodes.get("qr").hidden&&!nodes.get("qr").src,"late QR response restored hidden content");
+ hold=false;document.hidden=false;document.events.visibilitychange();await settle();nodes.get("qr").events.load();ensure(!nodes.get("qr").hidden,"QR did not recover after obsolete load");
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");

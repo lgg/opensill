@@ -99,18 +99,19 @@ pub fn executable_directory(path:&Path)->Result<PathBuf,String>{Ok(review_execut
 #[derive(Debug,PartialEq,Eq)]
 pub struct ExecutableApproval{pub identity:ExecutableIdentity,digest:[u8;32]}
 const MAX_REVIEWED_EXE:u64=512*1024*1024;
-fn hash_executable(path:&Path)->Result<[u8;32],String>{
+fn hash_executable(path:&Path)->Result<[u8;32],String>{hash_executable_limited(path,MAX_REVIEWED_EXE)}
+fn hash_executable_limited(path:&Path,limit:u64)->Result<[u8;32],String>{
     use std::io::Read;
     use sha2::{Digest,Sha256};
     let mut file=std::fs::File::open(path).map_err(|e|format!("Read reviewed executable: {e}"))?;
     let before=file.metadata().map_err(|e|e.to_string())?;
-    if !before.is_file()||before.len()>MAX_REVIEWED_EXE{return Err("Reviewed executable exceeds 512 MiB or is not a regular file".into());}
+    if !before.is_file()||before.len()>limit{return Err("Reviewed executable exceeds 512 MiB or is not a regular file".into());}
     let mut hash=Sha256::new();let mut buffer=[0u8;64*1024];let mut bytes=0u64;
     loop{
         let n=file.read(&mut buffer).map_err(|e|e.to_string())?;
         if n==0{break;}
         bytes+=n as u64;
-        if bytes>MAX_REVIEWED_EXE{return Err("Reviewed executable exceeds 512 MiB".into());}
+        if bytes>limit{return Err("Reviewed executable exceeds 512 MiB".into());}
         hash.update(&buffer[..n]);
     }
     let after=file.metadata().map_err(|e|e.to_string())?;
@@ -238,7 +239,8 @@ mod executable_approval_tests{
     }
     #[test]fn approval_has_a_bounded_read_budget(){
         let d=tempfile::tempdir().unwrap();let path=d.path().join("large.exe");
-        let file=std::fs::File::create(&path).unwrap();file.set_len(MAX_REVIEWED_EXE+1).unwrap();drop(file);
-        assert!(approve_executable(&path).unwrap_err().contains("512 MiB"));
+        std::fs::write(&path,b"12345").unwrap();
+        assert!(hash_executable_limited(&path,4).is_err());
+        assert!(hash_executable_limited(&path,5).is_ok());
     }
 }

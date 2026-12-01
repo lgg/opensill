@@ -576,9 +576,10 @@ impl ResultSlot{
     fn view(&self)->Option<ResultView>{
         Some(ResultView{token:format!("{:016x}",self.revision),text:self.text.as_ref()?.clone()})
     }
+    fn copyable(&self,token:&str)->bool{token==format!("{:016x}",self.revision)&&self.text.as_ref().is_some_and(|s|!s.is_empty())}
     fn checked_text(&self,token:&str)->Option<String>{
-        if token!=format!("{:016x}",self.revision){return None;}
-        self.text.as_ref().filter(|s|!s.is_empty()).cloned()
+        if !self.copyable(token){return None;}
+        self.text.clone()
     }
 }
 #[tauri::command]
@@ -600,7 +601,7 @@ async fn copy_action_result(app:tauri::AppHandle,window:tauri::WebviewWindow,exp
         // webview value. Hold the publication lease until the write finishes.
         require_utility(&app,&window,"utility-result")?;
         if state.0.lock().map_err(|_|"Result unavailable")?.checked_text(&expected_token).as_deref()!=Some(text.as_str()){return Ok(false);}
-        clipboard_write::text_checked(text,||require_utility(&app,&window,"utility-result").is_err())?;
+        clipboard_write::text_checked(text,||require_utility(&app,&window,"utility-result").is_err()||!state.0.lock().is_ok_and(|slot|slot.copyable(&expected_token)))?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
@@ -614,7 +615,7 @@ mod result_slot_tests{
         slot.replace("new".into());let next=slot.view().unwrap();
         assert!(slot.checked_text(&old.token).is_none());
         assert_eq!(slot.checked_text(&next.token).as_deref(),Some("new"));
-        slot.clear();assert!(slot.checked_text(&next.token).is_none());
+        slot.clear();assert!(slot.checked_text(&next.token).is_none());assert!(!slot.copyable(&next.token));
         slot.replace("new".into());assert_ne!(slot.view().unwrap().token,next.token);
     }
     #[test]fn empty_response_remains_visible_but_cannot_replace_clipboard(){
