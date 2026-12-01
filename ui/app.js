@@ -195,7 +195,14 @@ function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {ho
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
-window.addEventListener("blur",()=>{pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;signature="";poll();});
+window.addEventListener("blur",()=>{
+  pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;
+  // Revoke the visible selection and action strip synchronously. A pending
+  // IPC read or native confirmation can defer the next poll.
+  clearContext();render();
+  if(!busy&&!micBusy&&!timerBusy)$("status").textContent="Refreshing context…";
+  poll();
+});
 function showMic(muted){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));

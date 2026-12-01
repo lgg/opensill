@@ -531,7 +531,7 @@ async function filesSmoke(page){
  return 12;
 }
 async function panelRaceSmoke(page){
- const {document,nodes}=mockDom(page.html),calls=[];
+ const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -539,7 +539,7 @@ async function panelRaceSmoke(page){
  if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return true;}
  if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
  if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true};}
- }}},addEventListener(){}};
+ }}},addEventListener:(name,fn)=>windowEvents[name]=fn};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
  await settle();
@@ -586,7 +586,18 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"unidentified session not explained");
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
- return 22;
+ context.profile.show_preview=true;context.context_stamp="selection";
+ context.context.snapshot={text:"private selection",kind:"text",status:"ready",source:"selection",files:[]};
+ context.context.builtins=[{id:"copy",label:"Copy",value:""}];
+ await api.poll();ensure(nodes.get("preview").textContent==="private selection"&&nodes.get("actions").children.length===1,"selection preview missing");
+ hold=true;const oldSelection=api.poll();await settle();
+ windowEvents.blur();
+ ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent===""&&nodes.get("actions").children.length===0,"blur retained selection or actions during pending IPC");
+ pending(context);await oldSelection;
+ ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"late pre-blur poll restored private selection");
+ hold=false;context.context_stamp="new";context.context.snapshot={text:"new context",kind:"text",status:"ready",files:[]};
+ await api.poll();ensure(nodes.get("preview").textContent==="new context","post-blur polling did not recover");
+ return 26;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true;
