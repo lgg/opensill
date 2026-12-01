@@ -25,3 +25,5 @@ Plugins: built-ins behind interfaces, custom action rules and manifest/SDK; no u
 Acceptance: core tests, local Windows build and smoke test, multi-monitor real testing including dock and mixed DPI; clipboard coexistence with PasteBar and Flow Launcher. No CI until explicit approval.
 
 Source status and reproducible acceptance steps: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). The acceptance requirements above are unchanged.
+
+Startup privacy: clipboard and selected-text capture can be independently disabled for subsequent launches in Settings. Runtime pause/resume remains separate. OCR supports the installed Windows recognizer languages and the default profile-language selection, with no automatic language-pack installation.
