@@ -61,7 +61,7 @@ impl AiState{
 pub struct Seed{pub text:String,pub instruction:String,pub editor_token:String}
 #[derive(Serialize)]
 pub struct AiResult{pub token:String,pub text:String}
-pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String,review:Option<(tauri::WebviewWindow,crate::actions::ReviewGuard)>)->Result<(),String>{
+pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String,review:Option<(tauri::WebviewWindow,crate::actions::ReviewGuard)>)->Result<bool,String>{
     if text.trim().is_empty()||text.len()>64*1024||instruction.len()>4096{return Err("Choose text up to 64 KB and instruction up to 4 KB".into());}
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
@@ -69,7 +69,7 @@ pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window
         crate::ensure_running(&app)?;
         if let Some((window,review))=&review{review.check(&app,window)?;}
         if app.get_webview_window("utility-ai").is_some(){
-            if !crate::confirm_native(&app,"OpenSill — replace AI input","Replace the current AI editor draft with this selection? Unsaved text, provider edits and results will be discarded.")?{return Ok(());}
+            if !crate::confirm_native(&app,"OpenSill — replace AI input","Replace the current AI editor draft with this selection? Unsaved text, provider edits and results will be discarded.")?{return Ok(false);}
         }
         crate::ensure_running(&app)?;
         if let Some((window,review))=&review{review.check(&app,window)?;}
@@ -77,7 +77,7 @@ pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window
         if let Err(e)=crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true){
             app.state::<AiState>().clear();return Err(e);
         }
-        Ok(())
+        Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 /// Configure an optional provider even when selection and clipboard are empty

@@ -34,6 +34,7 @@ $("cancel-ai").addEventListener("click",async()=>{
  try{
   const accepted=await invoke("ai_cancel",{requestId:id});
   if(activeRequest!==id)return;
+  if(typeof accepted!=="boolean")throw Error("Cancellation outcome unavailable; request may still be active");
   if(accepted){invalidateResult();status("Cancellation requested. A request already sent may still be processed by the provider.");}
   else{cancelPending=false;updateControls();status("Request not active or already complete");}
  }catch(e){if(activeRequest===id){cancelPending=false;updateControls();status(String(e));}}
@@ -91,11 +92,14 @@ $("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delet
  if(credentialScope()===scope)keyStatus("No stored key for this endpoint");
  status("Key deleted");}));
 $("run").addEventListener("click",()=>run(async()=>{
- status("Waiting for confirmation / response…");invalidateResult();const epoch=resultEpoch;
  if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");
+ const reviewed=config(),instruction=field("instruction"),text=field("text");
+ if(!reviewed.model.trim())throw Error("Configure a model first");
+ if(!instruction.trim()||!text.trim()||instruction.includes("\0")||text.includes("\0"))throw Error("Enter nonblank instruction and text without NUL");
+ status("Waiting for confirmation / response…");invalidateResult();const epoch=resultEpoch;
  const requestId=editorToken+":"+(++requestCounter);activeRequest=requestId;cancelPending=false;updateControls();
  try{
-  const result=await invoke("ai_run",{config:config(),instruction:field("instruction"),text:field("text"),editorToken,requestId});
+  const result=await invoke("ai_run",{config:reviewed,instruction,text,editorToken,requestId});
   if(epoch!==resultEpoch){status("Input changed or cancelled; previous response discarded");return;}
   if(result?.token!==requestId||typeof result.text!=="string"||!result.text.trim())throw Error("No usable response");
   resultToken=result.token;setField("result",result.text);status("Response received");
@@ -103,7 +107,9 @@ $("run").addEventListener("click",()=>run(async()=>{
 }));
 $("copy").addEventListener("click",()=>run(async()=>{
  if(resultToken===null)throw Error("No response to copy");
- if(await invoke("ai_copy_result",{expectedToken:resultToken})){status("Copied");return;}
+ const copied=await invoke("ai_copy_result",{expectedToken:resultToken});
+ if(typeof copied!=="boolean"){invalidateResult();throw Error("Copy outcome unavailable; submit again");}
+ if(copied){status("Copied");return;}
  invalidateResult();status("Result no longer available; submit again");
 }));
 $("save").addEventListener("click",()=>run(async()=>{const saved=config();await invoke("save_ai_config",{config:saved,editorToken:editorIdentity()});loadedConfig={endpoint:saved.endpoint,model:saved.model};status("Provider settings saved");}));

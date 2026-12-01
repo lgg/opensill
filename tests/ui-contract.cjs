@@ -1318,7 +1318,7 @@ async function panelRaceSmoke(page){
 }
 async function aiSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true,holdKeyStatus=false,resolveKeyStatus,malformedConfig=false;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true,holdKeyStatus=false,resolveKeyStatus,malformedConfig=false,unknownCopy=false,unknownCancel=false;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:"",editor_token:"7"};
@@ -1329,9 +1329,9 @@ async function aiSmoke(page){
    const provider=args?.provider||"ollama";if(malformedConfig)return {provider,endpoint:null,model:42};return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
   if(cmd==="ai_run"){lastRequest=args.requestId;if(holdRun)return new Promise(r=>resolveRun=r);return {token:lastRequest,text:"answer\r\nnext"};}
-  if(cmd==="ai_cancel")return true;
+  if(cmd==="ai_cancel")return unknownCancel?null:true;
   if(cmd==="ai_key_status"){if(holdKeyStatus)return new Promise(r=>resolveKeyStatus=r);return args.config.provider==="open_ai";}
-  if(cmd==="ai_copy_result")return copyAvailable&&args.expectedToken===lastRequest;
+  if(cmd==="ai_copy_result")return unknownCopy?"unexpected":copyAvailable&&args.expectedToken===lastRequest;
   if(cmd==="ai_store_key"&&failStore)throw Error("Credential storage unavailable");
  }}},confirm:()=>approve};
  new Function("window","document",page.js)(window,document);await settle();
@@ -1362,6 +1362,8 @@ async function aiSmoke(page){
  await nodes.get("run").click();await settle();ensure(!nodes.get("copy").disabled,"valid AI response cannot be copied");
  nodes.get("result").value="answer\nnext";await nodes.get("copy").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_copy_result"&&c.args.expectedToken===lastRequest)&&!calls.some(c=>c.cmd==="copy_text"),"AI result copy was not bound to native result identity");
+ unknownCopy=true;await nodes.get("copy").click();await settle();ensure(nodes.get("copy").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown copy acknowledgement appeared successful");unknownCopy=false;
+ const beforeBlank=calls.filter(c=>c.cmd==="ai_run").length;nodes.get("instruction").value=" ";await nodes.get("run").click();await settle();ensure(calls.filter(c=>c.cmd==="ai_run").length===beforeBlank&&nodes.get("status").textContent.includes("nonblank"),"blank instruction reached provider");nodes.get("instruction").value="Translate";
  holdRun=true;const pending=nodes.get("run").click();await settle();
  nodes.get("text").value="changed input";await nodes.get("text").events.input();
  resolveRun({token:lastRequest,text:"obsolete"});await pending;await settle();holdRun=false;
@@ -1370,6 +1372,7 @@ async function aiSmoke(page){
  ensure(!nodes.get("copy").disabled,"AI response did not recover after input change");
  holdRun=true;const cancelled=nodes.get("run").click();await settle();
  ensure(!nodes.get("cancel-ai").disabled&&nodes.get("run").disabled,"AI cancel unavailable during request");
+ unknownCancel=true;await nodes.get("cancel-ai").click();await settle();ensure(!nodes.get("cancel-ai").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown cancellation falsely acknowledged");unknownCancel=false;
  await nodes.get("cancel-ai").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_cancel"&&c.args.requestId===lastRequest),"AI cancel not bound to request");
  resolveRun({token:lastRequest,text:"cancelled response"});await cancelled;await settle();holdRun=false;

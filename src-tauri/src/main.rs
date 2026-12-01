@@ -75,8 +75,8 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
     let monitor=utility::anchor(&app,Some(&window));
     match id{
         Id::Ai=>{
-            ai::show_ai_with_instruction(app,monitor,snapshot.text,value,Some((window,review))).await?;
-            Ok(String::new())
+            let opened=ai::show_ai_with_instruction(app,monitor,snapshot.text,value,Some((window,review))).await?;
+            Ok(if opened{"AI editor opened"}else{"Cancelled"}.into())
         }
         Id::Terminal=>{
             let ran=confirm_terminal_reviewed(app,window,snapshot.text,context.target_token,Some(review)).await?;
@@ -85,17 +85,17 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
         Id::Shorten=>shorten_reviewed(app,window,monitor,prefs.shortener,snapshot.text,version,review).await,
         Id::Explorer=>{
             let target=context.target_token.ok_or("Explorer target unavailable")?;
-            files::explorer_paths(app,window,target,review).await?;Ok(String::new())
+            files::explorer_paths(app,window,target,review).await?;Ok("Explorer selection opened".into())
         }
         Id::ClipboardFiles=>{
-            files::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok(String::new())
+            files::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok("Clipboard paths opened".into())
         }
         Id::Images=>{
             let paths=if value=="clipboard"{snapshot.files}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
-            files::context_images(app,window,paths,snapshot.sequence,review).await?;Ok(String::new())
+            files::context_images(app,window,paths,snapshot.sequence,review).await?;Ok("Image tools opened".into())
         }
         Id::ClipboardImage=>{
-            files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;Ok(String::new())
+            files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;Ok("Image tools opened".into())
         }
         Id::SaveImage=>{
             let path=files::save_clipboard_image(app,window,snapshot.sequence,review).await?;
@@ -122,7 +122,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                     review.check(&app,&window)?;
                     open_browser(url,&prefs.browser,position(),move||review.check(&app,&window))?;Ok("Opened URL".into())
                 }
-                Id::Qr=>{show_qr(&app,monitor.clone(),text,||review.check(&app,&window))?;Ok(String::new())}
+                Id::Qr=>{show_qr(&app,monitor.clone(),text,||review.check(&app,&window))?;Ok("QR preview opened".into())}
                 Id::OpenFolder=>{
                     let path=existing_local_path(text)?;let directory=local_directory_for(&path)?;
                     review.check(&app,&window)?;
