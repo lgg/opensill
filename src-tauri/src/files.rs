@@ -152,15 +152,18 @@ impl Files{
         drop(batch);drop(released);Ok(selection)
     }
     fn begin_output(&self,expected:&str)->Result<FileBatch,String>{
-        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
-        if batch.revision.to_string()!=expected||batch.paths.is_empty(){return Err("Image selection changed; reload before processing".into());}
-        batch.output=None;Ok(batch.clone())
+        // Keep the last committed output until the new operation publishes.
+        // Every output mutation acquires the same exclusive utility lease.
+        // A failed PDF encoder or destination validation cannot erase a
+        // previously reviewed result that was already written to disk.
+        self.checked(expected)
     }
     fn publish_output(&self,revision:u64,operation:&str,paths:&[String])->Result<Option<String>,String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
         // Completed files remain on disk even when the editor has closed.
         // Never attach their buttons to the replacement batch or page.
-        if batch.revision!=revision||paths.is_empty(){return Ok(None);}
+        if batch.revision!=revision{return Ok(None);}
+        if paths.is_empty(){batch.output=None;return Ok(None);}
         let token=operation.to_owned();
         batch.output=Some(OutputRecord{token:token.clone(),paths:paths.to_vec()});Ok(Some(token))
     }
@@ -349,8 +352,8 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
         let reviewed_folder=crate::local_path::checked_directory(&folder)?;
         // The folder picker can outlive the image utility. Do not start writing
         // a batch that was cleared while the dialog was open.
-        // Revoke the previous result only when starting the new batch, not
-        // merely when the user opens a folder picker and then cancels it.
+        // The prior committed result remains available after a failed job.
+        // The exclusive lease prevents its actions during processing.
         if operation.cancelled(){return Ok(cancelled_before_start());}
         let batch=state.begin_output(&expected_token)?;let paths=&batch.paths;
         let cancelled=||operation.cancelled()||crate::ensure_running(&app).is_err()||state.revision().ok()!=Some(batch.revision);
@@ -404,10 +407,25 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
             }
         }
         output.cancelled|=cancelled();
-        if crate::ensure_running(&app).is_ok(){output.token=state.publish_output(batch.revision,&operation_id,&output.saved)?;}
+        if crate::ensure_running(&app).is_ok(){
+            if output.cancelled&&output.saved.is_empty()&&output.failed.is_empty(){
+                output.preserved=state.revision().ok()==Some(batch.revision);
+            }else{
+                output.token=state.publish_output(batch.revision,&operation_id,&output.saved)?;
+            }
+        }
         output.operation_id=Some(operation_id.clone());
         Ok(output)
     }).await.map_err(|e|e.to_string())?
+}
+/// Reconcile a lost/failed processing acknowledgement without writing the
+/// clipboard or accepting paths supplied by the UI. A still-running worker
+/// owns the utility lease and cannot be bypassed by this query.
+#[tauri::command]
+pub fn image_output_available(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,Files>,expected_token:String)->Result<bool,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let _lease=state.1.acquire()?;
+    Ok(state.output_paths(&expected_token).is_ok())
 }
 #[tauri::command]
 pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize)->Result<(),String>{
@@ -1372,16 +1390,36 @@ mod output_alias_tests{
 #[cfg(test)]
 mod output_identity_tests{
     use super::*;
-    #[test]fn outputs_are_bound_to_operation_and_revoked_by_reprocessing_or_reload(){
+    #[test]fn outputs_are_bound_to_committed_operation_and_revoked_by_publication_or_reload(){
         let state=Files::default();let selection=state.replace(FileBatch::local(vec!["a.png".into()])).unwrap();
         let batch=state.begin_output(&selection.token).unwrap();
         let first=state.publish_output(batch.revision,"1:1",&["one.png".into(),"two.png".into()]).unwrap().unwrap();
         assert_eq!(state.output_path(&first,1).unwrap(),"two.png");assert!(state.output_path(&first,2).is_err());
         state.begin_ocr(&selection.token).unwrap();assert_eq!(state.output_path(&first,0).unwrap(),"one.png");
-        state.begin_output(&selection.token).unwrap();assert!(state.output_path(&first,0).is_err());
+        state.begin_output(&selection.token).unwrap();assert_eq!(state.output_path(&first,0).unwrap(),"one.png");
         let second=state.publish_output(batch.revision,"1:2",&["new.png".into()]).unwrap().unwrap();
         assert!(state.output_path(&first,0).is_err());assert_eq!(state.output_path(&second,0).unwrap(),"new.png");
         state.reload().unwrap();assert!(state.output_path(&second,0).is_err());
         assert!(state.publish_output(batch.revision,"1:3",&["late.png".into()]).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod output_transaction_tests{
+    use super::*;
+    #[test]fn failed_processing_retains_committed_output_until_replacement_is_published(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
+        let batch=state.begin_output(&selection.token).unwrap();
+        let previous=state.publish_output(batch.revision,"1:1",&["old.png".into()]).unwrap().unwrap();
+        let lease=state.1.acquire().unwrap();
+        assert!(state.1.acquire().is_err());
+        let next=state.begin_output(&selection.token).unwrap();
+        drop(next);drop(lease); // Simulate an encoder/destination failure before publication.
+        assert_eq!(state.output_paths(&previous).unwrap(),vec!["old.png".to_owned()]);
+        let next=state.begin_output(&selection.token).unwrap();
+        assert!(state.publish_output(next.revision,"1:2",&[]).unwrap().is_none());
+        assert!(state.output_paths(&previous).is_err());
+        state.clear();
+        assert!(state.publish_output(next.revision,"1:3",&["late.png".into()]).unwrap().is_none());
     }
 }

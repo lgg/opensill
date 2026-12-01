@@ -1028,6 +1028,7 @@ async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let holdProgress=false,resolveProgress,progressReply=null;
  let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
+ let failProcess=false,previousAvailable=true;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,unknownCancel=false,unknownOutput=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
@@ -1043,7 +1044,8 @@ async function filesSmoke(page){
  if(cmd==="copy_output_paths")return "1 output path(s) copied";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");if(rejectChoose)return {status:"rejected",message:"Choose up to 20 local image files"};chosen=true;return {status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};}
- if(cmd==="process_images"){if(cancelFolder)return {saved:[],sizes:[],failed:[],cancelled:true,token:null,preserved:true,operation_id:args.operationId};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId,preserved:false,operation_id:args.operationId};}
+ if(cmd==="image_output_available")return previousAvailable;
+ if(cmd==="process_images"){if(failProcess)throw Error("Output processing failed");if(cancelFolder)return {saved:[],sizes:[],failed:[],cancelled:true,token:null,preserved:true,operation_id:args.operationId};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId,preserved:false,operation_id:args.operationId};}
  }}}};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
@@ -1102,6 +1104,12 @@ async function filesSmoke(page){
  cancelFolder=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();cancelFolder=false;
  ensure(nodes.get("output").children[0].children[0].textContent.includes("output.png")&&nodes.get("status").textContent.includes("previous results retained"),"cancelled folder picker lost previous committed output");
  await nodes.get("output").children[0].children[1].click();await settle();ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===conversion.args.operationId,"preserved result lost its native operation token");
+ failProcess=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(calls.filter(c=>c.cmd==="image_output_available").at(-1).args.expectedToken===conversion.args.operationId&&nodes.get("status").textContent.includes("previous results retained"),"failed job did not reconcile prior native output");
+ ensure(!nodes.get("copy-output-paths").disabled&&nodes.get("output").children[0].children[0].textContent.includes("output.png"),"verified prior output lost after failed job");
+ previousAvailable=false;await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(nodes.get("copy-output-paths").disabled&&nodes.get("output").children[0].children[1].disabled&&nodes.get("status").textContent.includes("without actions"),"unknown committed output became actionable");
+ failProcess=false;previousAvailable=true;
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
  const beforeInvalid=calls.filter(c=>c.cmd==="process_images").length;

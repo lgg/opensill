@@ -174,10 +174,21 @@ function validOutput(out,operation,format,count){
 $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{
  const options=imageOptions(),previous=outputModel,reviewed=token,count=selectionModel.files.length;
  status("Processing locally…");clearOutput();
- const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));
- if(reviewed!==token||!validOutput(out,reviewed+":"+jobCounter,options.format,count))throw Error("Invalid processing response");
- if(out.preserved&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}
- showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");
+ try{
+  const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));
+  if(reviewed!==token||!validOutput(out,reviewed+":"+jobCounter,options.format,count))throw Error("Invalid processing response");
+  if(out.preserved&&previous){showOutput(previous);status("Cancelled · previous results retained");return;}
+  showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");
+ }catch(e){
+  if(reviewed!==token||!previous)throw e;
+  // A transport error may hide a successful replacement. Never restore
+  // actionable paths from JS alone: the native committed token must agree.
+  let available=false;
+  try{if(previous.token&&!document.hidden)available=(await invoke("image_output_available",{expectedToken:previous.token}))===true;}catch(_){}
+  if(reviewed!==token)throw e;
+  showOutput(available?previous:{...previous,token:null});
+  status(String(e)+(available?" · previous results retained":" · previous result paths shown without actions; check the destination"));
+ }
 });});
 function showOutput(out){outputModel=out;renderOutput();}
 function sizeLabel(bytes){
