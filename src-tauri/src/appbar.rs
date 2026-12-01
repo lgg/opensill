@@ -120,6 +120,10 @@ mod native{
             // reentrantly while we are asking for a position.
             let Some(current)=bars.get(&handle)else{return false;};
             if !current.registered{return false;}
+            // ABN_POSCHANGED or a topology notification may arrive during
+            // ABM_QUERYPOS/SETPOS. Preserve that invalidation for the next
+            // pass rather than replacing it with the original clean entry.
+            entry.dirty|=current.dirty;
             bars.insert(handle,entry);true
         });
         if !saved{remove(handle);return Err("AppBar registration changed during positioning".into());}
