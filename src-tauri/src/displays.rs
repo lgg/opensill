@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
+pub struct DisplayState {reconciling:Mutex<()>,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -106,6 +106,9 @@ impl DisplayState {
 pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return Ok(());}
     let state=app.state::<DisplayState>();
+    // Native shell calls can dispatch nested Windows messages. Never
+    // reconcile the same inventory or AppBar entries recursively.
+    let Ok(_reconciling)=state.reconciling.try_lock()else{return Ok(());};
     let monitors = match app.available_monitors(){
         Ok(monitors)=>monitors,
         Err(e)=>{state.unavailable(app);return Err(e);}
@@ -299,7 +302,8 @@ pub fn start(app: AppHandle) {
         let fast=matches!(prefs.mode,Mode::FollowFocus|Mode::Hybrid)||prefs.default_profile.autohide||prefs.profiles.values().any(|p|p.autohide);
         let wait=Duration::from_millis(if fast{250}else{1500});
         match events.recv_timeout(wait){
-            Ok(())=>app.state::<DisplayState>().invalidate_identities(),
+            Ok(true)=>app.state::<DisplayState>().invalidate_identities(),
+            Ok(false)=>{},
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{},
         }
@@ -367,6 +371,7 @@ pub fn keyboard_focus(app:&AppHandle){
     let point=cursor_point();
     if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
     let state=app.state::<DisplayState>();
+    if state.reconciling.try_lock().is_err(){return;}
     let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&state.reachable(label)&&w.is_visible().unwrap_or(false)).collect();
     panels.sort_by_key(|(label,w)|{
         let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
