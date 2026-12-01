@@ -71,8 +71,16 @@ impl SelectionState{
         std::thread::spawn(move||{
             let mut reader=Reader::default();
             let mut failed:Option<(Target,Instant)>=None;let mut last_epoch=state.generation();let mut last_policy=None;let mut last_target=None;
-            loop{
-                if !state.enabled(){reader.reset();failed=None;std::thread::sleep(Duration::from_millis(450));continue;}
+            let mut active=false;
+            while crate::ensure_running(&app).is_ok(){
+                let demanded=state.enabled()&&crate::displays::demand(&app).selection;
+                if !demanded{
+                    if active{state.invalidate();app.state::<crate::panel_context::KeyboardContext>().discard_selection();active=false;}
+                    reader.reset();failed=None;last_target=None;
+                    if state.enabled(){state.set_status(state.generation(),"no selection-enabled panel");}
+                    std::thread::sleep(Duration::from_millis(450));continue;
+                }
+                active=true;
                 let epoch=state.generation();
                 let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
                 if epoch!=last_epoch||last_policy!=Some(policy){failed=None;last_epoch=epoch;last_policy=Some(policy);}
@@ -94,7 +102,7 @@ impl SelectionState{
                     std::thread::sleep(Duration::from_millis(450));continue;
                 }
                 let request=Request{target:id.hwnd,pid:id.pid,parent_pid:std::process::id(),excluded:prefs.excluded_apps.clone()};
-                match reader.read(request,||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy){
+                match reader.read(request,||crate::ensure_running(&app).is_err()||!state.enabled()||state.generation()!=epoch||target(crate::foreground::target())!=Some(id)||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy||!crate::displays::demand(&app).selection){
                     Ok(text)=>{
                         failed=None;
                         if target(crate::foreground::target())==Some(id){
@@ -112,6 +120,7 @@ impl SelectionState{
                 }
                 std::thread::sleep(Duration::from_millis(450));
             }
+            reader.reset();state.invalidate();
         });
     }
     #[cfg(not(windows))]

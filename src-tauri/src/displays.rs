@@ -12,15 +12,16 @@ pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub wi
 /// or in the open Desktop utility. Collapsed/autohide panels remain
 /// consumers so expanding them does not have to cold-start native audio.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub(crate) struct WidgetDemand{pub audio:bool,pub media:bool,pub metrics:bool}
+pub(crate) struct WidgetDemand{pub audio:bool,pub media:bool,pub metrics:bool,pub selection:bool}
 fn widget_demand<'a>(prefs:&opensill_core::settings::Settings,ids:impl IntoIterator<Item=&'a str>,desktop:bool)->WidgetDemand{
-    let mut result=WidgetDemand{audio:desktop,media:false,metrics:desktop};
+    let mut result=WidgetDemand{audio:desktop,media:false,metrics:desktop,selection:false};
     for id in ids{
         let profile=prefs.profile(id);
         if !profile.enabled{continue;}
         result.audio|=profile.show_call||profile.show_media;
         result.media|=profile.show_media;
         result.metrics|=profile.show_metrics;
+        result.selection|=profile.show_context&&profile.prefer_selection;
     }
     result
 }
@@ -549,18 +550,31 @@ mod demand_tests{
     use opensill_core::settings::{Settings,Profile};
     #[test]fn no_connected_consumers_means_no_polling(){
         let prefs=Settings::default();assert_eq!(widget_demand(&prefs,[],false),WidgetDemand::default());
-        assert_eq!(widget_demand(&prefs,[],true),WidgetDemand{audio:true,media:false,metrics:true});
-        assert_eq!(widget_demand(&prefs,["panel-a"],false),WidgetDemand{audio:true,media:true,metrics:false});
+        assert_eq!(widget_demand(&prefs,[],true),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
+        assert_eq!(widget_demand(&prefs,["panel-a"],false),WidgetDemand{audio:true,media:true,metrics:false,selection:true});
+    }
+    #[test]fn selection_requires_a_connected_enabled_selection_consumer(){
+        let mut prefs=Settings::default();
+        prefs.default_profile.prefer_selection=false;
+        assert!(!widget_demand(&prefs,["panel-a"],false).selection);
+        prefs.default_profile.prefer_selection=true;prefs.default_profile.show_context=false;
+        assert!(!widget_demand(&prefs,["panel-a"],true).selection);
+        prefs.mode=Mode::Hybrid;
+        prefs.profiles.insert("panel-b".into(),Profile::default());
+        assert!(!widget_demand(&prefs,["panel-a"],false).selection);
+        assert!(widget_demand(&prefs,["panel-a","panel-b"],false).selection);
+        prefs.profiles.get_mut("panel-b").unwrap().enabled=false;
+        assert!(!widget_demand(&prefs,["panel-a","panel-b"],false).selection);
     }
     #[test]fn independent_profiles_only_request_enabled_connected_widgets(){
         let mut prefs=Settings::default();prefs.mode=Mode::Independent;
-        prefs.default_profile.show_call=false;prefs.default_profile.show_media=false;
-        prefs.profiles.insert("panel-a".into(),Profile{show_call:true,show_media:false,show_metrics:true,..Default::default()});
+        prefs.default_profile.show_call=false;prefs.default_profile.show_media=false;prefs.default_profile.show_context=false;
+        prefs.profiles.insert("panel-a".into(),Profile{show_call:true,show_media:false,show_metrics:true,prefer_selection:false,..Default::default()});
         prefs.profiles.insert("panel-b".into(),Profile{enabled:false,..Default::default()});
         prefs.profiles.insert("panel-c".into(),Profile{show_call:false,show_media:true,..Default::default()});
         assert_eq!(widget_demand(&prefs,["panel-b"],false),WidgetDemand::default());
-        assert_eq!(widget_demand(&prefs,["panel-a","panel-b"],false),WidgetDemand{audio:true,media:false,metrics:true});
-        assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand{audio:true,media:true,metrics:true});
+        assert_eq!(widget_demand(&prefs,["panel-a","panel-b"],false),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
+        assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand{audio:true,media:true,metrics:true,selection:true});
         prefs.mode=Mode::Mirrored;assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand::default());
     }
 }

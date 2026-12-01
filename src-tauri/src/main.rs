@@ -42,12 +42,13 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
 #[tauri::command]
 fn set_selection_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, selection::SelectionState>, enabled: bool)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|_|true)?;state.set_enabled(enabled);Ok(())
+    panel_context::require_widget(&app,&window,|_|true)?;state.set_enabled(enabled);
+    if !enabled{app.state::<panel_context::KeyboardContext>().discard_selection();}Ok(())
 }
 
 #[tauri::command]
 fn refresh_context(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>)->Result<(),String>{
-    require_recovery_panel(&app,&window)?;state.refresh();selected.invalidate();Ok(())
+    require_recovery_panel(&app,&window)?;state.refresh();selected.invalidate();app.state::<panel_context::KeyboardContext>().discard_selection();Ok(())
 }
 #[tauri::command]
 fn clipboard_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.enabled())}
@@ -481,6 +482,7 @@ async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:op
             if capture_changed{
                 clone.state::<clipboard::ClipboardState>().refresh();
                 clone.state::<selection::SelectionState>().invalidate();
+                clone.state::<panel_context::KeyboardContext>().discard_selection();
             }
             Ok(token)
         });

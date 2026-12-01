@@ -13,7 +13,10 @@ impl KeyboardContext{
     pub fn capture(&self,app:&AppHandle,panel:&str){
         let data=crate::foreground::target().and_then(|target|{
             let pid=crate::foreground::window_pid(target)?;
-            let state=app.state::<SelectionState>();let selection_epoch=state.generation();let policy=app.state::<Preferences>().shared().0.capture_policy();let selection=state.for_target(Some(target),policy);
+            let state=app.state::<SelectionState>();let selection_epoch=state.generation();let prefs=app.state::<Preferences>().shared().0;let policy=prefs.capture_policy();
+            let profile=prefs.profile(panel);
+            let selection=if profile.show_context&&profile.prefer_selection{state.for_target(Some(target),policy)}else{None};
+            let selection=selection.filter(|_|state.enabled()&&state.generation()==selection_epoch);
             Some(Frozen{panel:panel.to_owned(),target,pid,selection_epoch,policy,selection})
         });
         let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
@@ -21,6 +24,13 @@ impl KeyboardContext{
         // external target. Never transfer a frozen selection to another panel.
         if data.is_none()&&slot.as_ref().is_some_and(|s|s.panel==panel&&crate::foreground::window_pid(s.target)==Some(s.pid)){return;}
         *slot=data;
+        // A pause/refresh may race with capture between reading the state and
+        // acquiring this slot. Preserve the target for call controls, not text.
+        let state=app.state::<SelectionState>();let policy=app.state::<Preferences>().shared().0.capture_policy();
+        if let Some(s)=slot.as_mut(){if !state.enabled()||s.selection_epoch!=state.generation()||s.policy!=policy{s.selection=None;}}
+    }
+    pub(crate) fn discard_selection(&self){
+        if let Some(s)=self.0.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){s.selection=None;}
     }
     pub fn clear(&self,panel:&str){
         let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
@@ -331,5 +341,17 @@ mod tests{
         assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,false,"panel-a",(1,2,3)));
         assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-b",(1,2,3)));
         for epochs in [(2,2,3),(1,3,3),(1,2,4)]{assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",epochs));}
+    }
+}
+
+#[cfg(test)]
+mod frozen_privacy_tests{
+    use super::*;
+    #[test]fn discarding_frozen_selection_retains_target_identity_only(){
+        let snapshot=Snapshot{text:"private".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None};
+        let state=KeyboardContext(Mutex::new(Some(Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:Some(snapshot)})));
+        state.discard_selection();state.discard_selection();
+        let guard=state.0.lock().unwrap();let value=guard.as_ref().unwrap();
+        assert!(value.selection.is_none());assert_eq!((value.target,value.pid),(1,2));assert_eq!(value.panel,"panel-a");
     }
 }
