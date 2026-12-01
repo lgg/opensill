@@ -60,9 +60,13 @@ fn expire(db:&Connection,policy:HistoryPolicy)->Result<usize,String>{
 }
 fn prune(db:&Connection,policy:HistoryPolicy)->Result<usize,String>{
     let expired=expire(db,policy)?;
+    // A single item larger than the entire budget can never be retained.
+    // Remove it before the running sum or item-count limit can evict
+    // unrelated, smaller records (including after a policy reduction).
+    let oversized=db.execute("DELETE FROM history_v2 WHERE length(payload)>?1",[policy.bytes()]).map_err(|e|e.to_string())?;
     let count=db.execute("DELETE FROM history_v2 WHERE id NOT IN (SELECT id FROM history_v2 ORDER BY copied_at DESC,id DESC LIMIT ?1)",[i64::from(policy.max_items)]).map_err(|e|e.to_string())?;
     let bytes=db.execute("DELETE FROM history_v2 WHERE id IN (SELECT id FROM (SELECT id,SUM(length(payload)) OVER (ORDER BY copied_at DESC,id DESC) AS total FROM history_v2) WHERE total>?1)",[policy.bytes()]).map_err(|e|e.to_string())?;
-    Ok(expired+count+bytes)
+    Ok(expired+oversized+count+bytes)
 }
 fn prune_transaction(db:&mut Connection,policy:HistoryPolicy)->Result<usize,String>{
     let tx=db.transaction().map_err(|e|e.to_string())?;
@@ -73,7 +77,10 @@ fn prune_transaction(db:&mut Connection,policy:HistoryPolicy)->Result<usize,Stri
 fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     bundle.validate()?;
     let bytes=codec().serialize(bundle).map_err(|e|e.to_string())?;
-    let digest=Sha256::digest(&bytes).to_vec();
+    insert_encoded(db,bundle,&bytes,at)
+}
+fn insert_encoded(db:&Connection,bundle:&Bundle,bytes:&[u8],at:i64)->Result<(),String>{
+    let digest=Sha256::digest(bytes).to_vec();
     let(kind,preview)=bundle.preview();
     db.execute("DELETE FROM history_v2 WHERE digest=?1",[&digest]).map_err(|e|e.to_string())?;
     db.execute("INSERT INTO history_v2(digest,payload,preview,kind,copied_at) VALUES(?1,?2,?3,?4,?5)",params![digest,bytes,preview,kind,at]).map_err(|e|e.to_string())?;
@@ -189,9 +196,13 @@ impl History{
         if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
         self.with_db(|db|{
             if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
+            let policy=self.policy();
+            bundle.validate()?;
+            let bytes=codec().serialize(bundle).map_err(|e|e.to_string())?;
+            if bytes.len() as i64>policy.bytes(){return Err("Clipboard item exceeds history storage budget".into());}
             let tx=db.transaction().map_err(|e|e.to_string())?;
-            insert(&tx,bundle,now())?;
-            prune(&tx,self.policy())?;
+            insert_encoded(&tx,bundle,&bytes,now())?;
+            prune(&tx,policy)?;
             let _gate=self.commit_gate.lock().unwrap_or_else(|e|e.into_inner());
             if !allowed()||!self.enabled()||self.generation()!=generation{return Ok(());}
             tx.commit().map_err(|e|e.to_string())?;self.changed();Ok(())
@@ -285,6 +296,27 @@ mod retention_tests{
 #[cfg(test)]
 mod configurable_tests{
     use super::*;
+    fn max_bundle()->Bundle{
+        use crate::clipboard_formats::{Format,Part};
+        // Encoding overhead makes a maximum raw bundle larger than 8 MiB.
+        Bundle{parts:vec![Part{format:Format::Png,bytes:vec![1;MAX_PAYLOAD]}]}
+    }
+    #[test]fn oversized_item_cannot_evict_unrelated_history(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();
+        h.apply_policy(HistoryPolicy{max_megabytes:8,..Default::default()}).unwrap();
+        h.record_bundle(&Bundle::text("keep")).unwrap();
+        assert!(h.record_bundle(&max_bundle()).unwrap_err().contains("budget"));
+        assert_eq!(h.entries().unwrap().iter().map(|e|e.preview.as_str()).collect::<Vec<_>>(),vec!["keep"]);
+    }
+    #[test]fn reducing_budget_removes_oversized_newest_item_before_cumulative_prune(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();
+        h.record_bundle(&Bundle::text("keep")).unwrap();h.record_bundle(&max_bundle()).unwrap();
+        assert_eq!(h.entries().unwrap().len(),2);
+        h.apply_policy(HistoryPolicy{max_megabytes:8,..Default::default()}).unwrap();
+        assert_eq!(h.entries().unwrap().iter().map(|e|e.preview.as_str()).collect::<Vec<_>>(),vec!["keep"]);
+    }
     #[test]fn reducing_policy_prunes_existing_records(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         h.set_enabled(true).unwrap();
