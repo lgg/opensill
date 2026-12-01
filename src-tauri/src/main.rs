@@ -30,6 +30,7 @@ mod system_clipboard;
 mod media_state;
 mod desktop;
 mod launch;
+mod shell_open;
 mod diagnostics;
 mod utility;
 mod local_path;
@@ -69,7 +70,7 @@ async fn open_link(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,
     tauri::async_runtime::spawn_blocking(move||open_browser(safe_http_url(&text)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
 fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>)->Result<(),String>{
-    if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
+    if browser.trim().is_empty(){return shell_open::url(url,position);}
     let path=std::path::Path::new(browser);
     let cwd=local_path::executable_directory(path)?;
     launch::spawn(path,Some(&cwd),&[&url],false,position)
@@ -81,12 +82,13 @@ async fn translate(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,
     tauri::async_runtime::spawn_blocking(move||open_browser(translation_url(&text,&target)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn open_folder(text:String)->Result<(),String>{
+async fn open_folder(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         let p=existing_local_path(&text)?;
         // Open a directory or its parent, never execute a selected file.
         let dir=local_directory_for(&p)?;
-        open::that_detached(dir).map_err(|e|e.to_string())
+        shell_open::folder(dir,launch::position(&app,monitor))
     }).await.map_err(|e|e.to_string())?
 }
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
@@ -110,23 +112,23 @@ async fn reveal_path(app:tauri::AppHandle,window:tauri::WebviewWindow,text:Strin
 fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let directory=local_directory_for(&path)?;
-    if path.is_dir(){return open::that_detached(directory).map_err(|e|e.to_string());}
+    if path.is_dir(){return shell_open::folder(directory,position);}
     #[cfg(windows)]{
         let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
         let path=path.to_str().ok_or("Unsupported path encoding")?;
         launch::spawn(&std::path::PathBuf::from(root).join("explorer.exe"),None,&["/select,",path],false,position)
     }
-    #[cfg(not(windows))]{let _=position;open::that_detached(directory).map_err(|e|e.to_string())}
+    #[cfg(not(windows))]{shell_open::folder(directory,position)}
 }
 #[tauri::command]
-async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
+async fn open_document(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         let path=existing_local_path(&text)?;
         // Never use the shell to launch unknown types, executables, scripts or shortcuts.
         let reviewed=files::checked_document(&path)?;
         if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}",path.display()))?{return Ok(());}
-        if files::checked_document(&path)?!=reviewed{return Err("Document target changed; retry".into());}
-        open::that_detached(path).map_err(|e|e.to_string())
+        shell_open::document(path,reviewed,launch::position(&app,monitor))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
