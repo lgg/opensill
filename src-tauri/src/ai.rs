@@ -138,14 +138,17 @@ fn key(config:&AiConfig)->Result<Option<String>,String>{
 }
 #[tauri::command]
 pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<bool,String>{
-    crate::require_utility(&app,&window,"utility-ai")?;
+    // Initial WebView loading can precede the native show() call. This is
+    // a boolean-only read, never a credential mutation or outbound request.
+    crate::require_utility_label(window.label(),"utility-ai")?;
+    crate::ensure_running(&app)?;
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::require_utility(&app,&window,"utility-ai")?;
-        app.state::<AiState>().check_editor(&editor_token)?;
-        #[cfg(windows)]{key(&config).map(|value|value.is_some())}
+        crate::ensure_running(&app)?;
+        let state=app.state::<AiState>();state.check_editor(&editor_token)?;
+        #[cfg(windows)]{let stored=key(&config)?.is_some();state.check_editor(&editor_token)?;Ok(stored)}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
 }
@@ -159,14 +162,18 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let state=app.state::<AiState>();
-        let current=||{crate::require_utility(&app,&window,"utility-ai")?;state.check(&request)};
+        let current=||{crate::ensure_running(&app)?;state.check(&request)};
+        // Require an interactive editor until transmission begins. After
+        // explicit approval and send, minimizing must not discard a valid
+        // response; closure, replacement and cancellation still revoke it.
+        let before_send=||{crate::require_utility(&app,&window,"utility-ai")?;current()};
         let result=(||{
-            current()?;
+            before_send()?;
             let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\nModel: {}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url,config.model);
             if !crate::confirm_native(&app,"OpenSill — AI request",&prompt)?{return Err("Cancelled".into());}
-            current()?;
+            before_send()?;
             let token=key(&config)?;
-            call_provider_checked(config.provider,url,body,token,&current)
+            call_provider_checked(config.provider,url,body,token,&current,&before_send)
         })();
         let result=result.and_then(|text|{current()?;Ok(text)});
         let published=state.0.lock().map_err(|_|"AI unavailable")?.finish(&request,result);
@@ -216,9 +223,9 @@ pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiC
 
 #[cfg(test)]
 fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>)->Result<String,String>{
-    call_provider_checked(provider,url,body,token,||Ok(()))
+    call_provider_checked(provider,url,body,token,||Ok(()),||Ok(()))
 }
-fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>,current:impl Fn()->Result<(),String>)->Result<String,String>{
+fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>,current:impl Fn()->Result<(),String>,before_send:impl Fn()->Result<(),String>)->Result<String,String>{
         current()?;
         let loopback=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
         let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none());
@@ -228,7 +235,7 @@ fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,t
             let token=token.ok_or("Store an Anthropic API key first")?;
             request=request.header("x-api-key",token).header("anthropic-version","2023-06-01");
         }else if let Some(token)=token{request=request.bearer_auth(token);}
-        current()?;
+        current()?;before_send()?;
         let res=request.send().map_err(|e|if e.is_timeout(){"AI request timed out"}else{"AI connection failed"})?;
         current()?;
         if !res.status().is_success(){return Err(format!("AI provider HTTP {}",res.status().as_u16()));}
@@ -325,6 +332,15 @@ mod editor_tests{
         assert!(!editor.cancel(&request));
         assert!(editor.finish(&next,Ok("new".into())).is_ok());
     }
+    #[test]fn hidden_editor_before_transmission_never_contacts_the_endpoint(){
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url=url::Url::parse(&format!("http://{}/v1/chat/completions",listener.local_addr().unwrap())).unwrap();
+        let result=call_provider_checked(Provider::Compatible,url,serde_json::json!({}),None,||Ok(()),||Err("Editor hidden".into()));
+        assert_eq!(result.unwrap_err(),"Editor hidden");
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+    }
     #[test]fn cancellation_before_send_never_contacts_the_endpoint(){
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
@@ -334,7 +350,7 @@ mod editor_tests{
         let result=call_provider_checked(Provider::Compatible,url,serde_json::json!({}),None,||{
             calls.set(calls.get()+1);
             if calls.get()==1{Ok(())}else{Err("Cancelled".into())}
-        });
+        },||Ok(()));
         assert_eq!(result.unwrap_err(),"Cancelled");
         assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
     }
