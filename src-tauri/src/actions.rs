@@ -6,7 +6,6 @@ use crate::settings::Preferences;
 const MANIFEST_LIMIT:usize=128*1024;
 #[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
-fn rules(app:&AppHandle)->Vec<(String,Rule)>{rules_from(&app.state::<Preferences>().shared().0)}
 // Bind the displayed action to the complete rule, not just its editable ID.
 fn versioned_key(prefix:&str,rule:&Rule)->String{
     use sha2::{Sha256,Digest};
@@ -17,6 +16,27 @@ fn rules_from(settings:&opensill_core::settings::Settings)->Vec<(String,Rule)>{
     let mut out:Vec<_>=settings.actions.iter().cloned().filter(|r|r.enabled).map(|r|(versioned_key(&format!("custom:{}",r.id),&r),r)).collect();
     for p in settings.plugins.iter().filter(|p|p.enabled){for r in p.actions.iter().cloned().filter(|r|r.enabled){out.push((versioned_key(&format!("plugin:{}:{}",p.id,r.id),&r),r));}}
     out
+}
+/// A dispatch guard may be called repeatedly while a native worker reads
+/// a response. Resolve one enabled rule by its unambiguous ID prefix and
+/// hash only that rule, rather than cloning and hashing the entire catalog.
+fn reviewed_rule<'a>(settings:&'a opensill_core::settings::Settings,key:&str)->Option<&'a Rule>{
+    let (prefix,digest)=key.rsplit_once(':')?;
+    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
+    let mut parts=prefix.split(':');
+    let kind=parts.next()?;
+    let first=parts.next()?;
+    let rule=match kind{
+        "custom" if parts.next().is_none()=>settings.actions.iter().find(|r|r.id==first&&r.enabled)?,
+        "plugin"=>{
+            let action=parts.next()?;
+            if parts.next().is_some(){return None;}
+            let plugin=settings.plugins.iter().find(|p|p.id==first&&p.enabled)?;
+            plugin.actions.iter().find(|r|r.id==action&&r.enabled)?
+        }
+        _=>return None,
+    };
+    (versioned_key(prefix,rule)==key).then_some(rule)
 }
 #[derive(Default)]
 pub struct ActionCatalog(std::sync::Mutex<Catalog>);
@@ -90,7 +110,7 @@ fn review_policy(settings:&opensill_core::settings::Settings,panel:&str,key:&str
     let profile=settings.profile(panel);
     if !profile.enabled||!profile.show_context{return Err("Context actions were disabled; choose the action again".into());}
     if settings.capture_policy()!=policy{return Err("Capture exclusions changed; choose the action again".into());}
-    if !rules_from(settings).iter().any(|(current,_)|current==key){return Err("Action was edited or disabled; choose it again".into());}
+    if reviewed_rule(settings,key).is_none(){return Err("Action was edited or disabled; choose it again".into());}
     Ok(())
 }
 fn builtin_review_policy(settings:&opensill_core::settings::Settings,panel:&str,policy:u64,expected:u64,actual:u64)->Result<(),String>{
@@ -150,7 +170,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     let executable=context.executable;
     let target_token=context.target_token;
     if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}
-    let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
+    let r=reviewed_rule(&app.state::<Preferences>().shared().0,&key).cloned().ok_or("Action was removed or edited")?;
     r.validate_authoring()?;
     let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
     if !r.matches_with_facts(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files,facts){return Err("Context no longer matches".into());}
@@ -528,5 +548,25 @@ mod manifest_roundtrip_tests{
         let bytes=encode_manifest(&value).unwrap();
         assert!(bytes.len()<=MANIFEST_LIMIT);
         assert_eq!(serde_json::from_slice::<Manifest>(&bytes).unwrap(),value);
+    }
+}
+
+#[cfg(test)]
+mod reviewed_rule_lookup_tests{
+    use super::*;
+    fn rule(id:&str)->Rule{Rule{id:id.into(),name:id.into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"{selection}".into()}}}
+    #[test]fn targeted_lookup_matches_catalog_and_rejects_stale_or_ambiguous_keys(){
+        let mut settings=opensill_core::settings::Settings::default();
+        settings.actions=vec![rule("shared"),rule("other")];
+        settings.plugins=vec![Manifest{schema:1,id:"plugin.one".into(),name:"Plugin".into(),version:"1".into(),enabled:true,actions:vec![rule("shared")]}];
+        let keys=rules_from(&settings);
+        for (key,value) in &keys{assert_eq!(reviewed_rule(&settings,key),Some(value));}
+        let custom=&keys[0].0;let plugin=&keys[2].0;
+        assert_ne!(custom,plugin);
+        for malformed in ["custom:shared","custom:shared:bad","plugin:plugin.one:shared:bad","other:shared:bad"]{assert!(reviewed_rule(&settings,malformed).is_none());}
+        settings.actions[1].name="Changed elsewhere".into();
+        assert!(reviewed_rule(&settings,custom).is_some());assert!(reviewed_rule(&settings,plugin).is_some());
+        settings.actions[0].name="Edited".into();assert!(reviewed_rule(&settings,custom).is_none());
+        settings.plugins[0].enabled=false;assert!(reviewed_rule(&settings,plugin).is_none());
     }
 }
