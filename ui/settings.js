@@ -48,8 +48,14 @@ const modeHelp={
  hybrid:"Per-monitor profiles and shared widgets; contextual actions follow the focused display."
 };
 function showModeHelp(){const mode=$("mode").value;$("mode-help").textContent=modeHelp[mode]||"";$("profile-mode-help").textContent=current&&(mode==="mirrored"||mode==="follow_focus")?"This monitor override is saved for Independent or Hybrid mode; the current mode uses the default profile.":"";}
+function validDisplay(d){
+ if(!profileId(d?.id)||typeof d.name!=="string"||!["width","height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)||!["x","y","work_x","work_y"].every(k=>Number.isSafeInteger(d[k]))||typeof d.panel_status!=="string"||typeof d.focused!=="boolean")return false;
+ const noWork=d.work_width===0&&d.work_height===0;
+ if(noWork)return ["invalid work area","disabled","monitor inventory unavailable"].includes(d.panel_status);
+ return Number.isFinite(d.scale)&&d.scale>0&&["work_width","work_height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)&&d.work_x>=d.x&&d.work_y>=d.y&&d.work_x+d.work_width<=d.x+d.width&&d.work_y+d.work_height<=d.y+d.height;
+}
 function renderDisplays(ids){
- if(!Array.isArray(ids)||ids.some(d=>!profileId(d?.id)||typeof d.name!=="string"||!["width","height","work_width","work_height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)||!["x","y"].every(k=>Number.isSafeInteger(d[k]))||!Number.isFinite(d.scale)||d.scale<=0)||new Set(ids.map(d=>d.id)).size!==ids.length)throw Error("Invalid monitor inventory");
+ if(!Array.isArray(ids)||ids.some(d=>!validDisplay(d))||new Set(ids.map(d=>d.id)).size!==ids.length)throw Error("Invalid monitor inventory");
  monitorIds=ids.map(d=>d.id);monitorInventory=ids;
  renderProfileOptions();
 }
@@ -59,7 +65,7 @@ function renderProfileOptions(){
  const known=new Set([...ids.map(d=>d.id),...Object.keys(settings.profiles),...(current?[current]:[])]);
  for(const id of known){
   const option=document.createElement("option");option.value=id;const d=ids.find(x=>x.id===id);
-  option.textContent=d?d.name+" · "+d.width+"×"+d.height+" @ ("+d.x+", "+d.y+") · "+Math.round(d.scale*100)+"% · work "+d.work_width+"×"+d.work_height+(d.focused?" · focused":"")+" · "+(d.panel_status||"unknown"):id.slice(0,24)+" (disconnected)";
+  option.textContent=d?d.name+" · "+d.width+"×"+d.height+" @ ("+d.x+", "+d.y+") · "+(Number.isFinite(d.scale)&&d.scale>0?Math.round(d.scale*100)+"%":"DPI unavailable")+" · "+(d.work_width===0?"work area unavailable":"work "+d.work_width+"×"+d.work_height)+(d.focused?" · focused":"")+" · "+(d.panel_status||"unknown"):id.slice(0,24)+" (disconnected)";
   options.push(option);
  }
  $("profile").replaceChildren(...options);$("profile").value=current;showProfileState();renderCopyTargets();
@@ -110,16 +116,19 @@ async function load(){
  if(loading||document.hidden)return;
  loading=true;const epoch=displayEpoch;invalidateEditor();editorControls();
  try{
-  const [editor,ids]=await Promise.all([invoke("get_settings_editor"),invoke("display_info")]);
+  const [editor,inventory]=await Promise.all([invoke("get_settings_editor"),invoke("display_info").then(ids=>({ids}),error=>({error}))]);
   if(epoch!==displayEpoch||document.hidden)return;
   if(editor?.persistence_available===false)throw Error("Settings file unavailable or invalid. Capture starts paused; repair the file and restart OpenSill before saving.");
   if(typeof editor?.token!=="string"||!editor.token||editor.persistence_available!==true)throw Error("Invalid settings editor response");
-  settings=panelSettings(editor.value);token=editor.token;renderDisplays(ids);
+  settings=panelSettings(editor.value);token=editor.token;
+  let displayWarning="";
+  try{if(inventory.error)throw inventory.error;renderDisplays(inventory.ids);}
+  catch(e){renderDisplays([]);displayWarning=" · Monitor inventory unavailable; edit defaults or saved profiles, then refresh monitors. "+String(e);}
   for(const k of ["mode","translation_language","browser","terminal_directory","shortcut","shortener"])$(k).value=settings[k];
   for(const k of startupFlags)$(k).checked=settings[k];
   $("excluded_apps").value=settings.excluded_apps.join("\n");$("extra_translation_languages").value=settings.extra_translation_languages.join(", ");
   for(const g of ["text","links","files","developer","ai"])$("builtin-"+g).checked=!settings.disabled_builtin_groups.includes(g);
-  $("profile").value="";display();statusFor(epoch,"Settings loaded");
+  $("profile").value="";display();statusFor(epoch,"Settings loaded"+displayWarning);
  }catch(e){if(epoch===displayEpoch&&!document.hidden){invalidateEditor();statusFor(epoch,String(e));}}
  finally{loading=false;editorControls();if(reloadOnReveal&&!document.hidden){reloadOnReveal=false;if(!settings)void load();}}
 }
