@@ -180,3 +180,8 @@ Baseline `a1ef687`, source head `25c76a2`. Explicit history deletion no longer r
 ## Legacy history erasure and document/extension validation checkpoint — 2026-12-01
 
 Baseline `b03c25b`, source head `4761fd9`. Explicit full history clear bypasses legacy decoding and atomically erases both schemas; independent SQLite reproduction passed. Document launch checks the canonical extension and reviewed target. JSON classification no longer unquotes non-path inputs. Failed extension reload invalidates the stale editor. 207 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. Five Rust tests written but not executed, including one Unix-only case. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Focus lifecycle and image cancellation checkpoint — 2026-12-01
+
+Baseline `9475e65`, source head `7244644`. Revalidate frozen focus and exact context slot; suppress context on obsolete/hidden panels, hide before destruction, and guard shutdown. Stop future image output publication after batch invalidation, preserving completed outputs. Clear selection/action preview immediately on blur and reject late replies. All 211 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal argument lists matched. Three Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
