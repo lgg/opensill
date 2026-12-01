@@ -1,17 +1,32 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
+let retentionDays=null;
+function unexpired(row){
+ return retentionDays===null||row.copied_at>=Math.floor(Date.now()/1000)-retentionDays*86400;
+}
+// Time passing does not itself change the native database revision. Hide
+// expired rows and detail even before an asynchronous SQLite read completes.
+function expireDisplayed(){
+ const retained=entries.filter(unexpired);
+ if(retained.length===entries.length)return;
+ entries=retained;revision=null;
+ if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
+ render();
+}
 $("enabled").disabled=true;
 function setStorageControls(available){
  storageAvailable=available;
- if(!available)policyKnown=false;
+ if(!available){policyKnown=false;retentionDays=null;}
  for(const id of ["search","full-search","clear"])$(id).disabled=!available;
  for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
 function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
-async function inspect(id){closeDetail();const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
+async function inspect(id){closeDetail();const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;
+ if(!entries.some(row=>row.id===id&&unexpired(row))){expireDisplayed();return;}
+ inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
 async function run(work){if(busy)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
@@ -66,12 +81,14 @@ async function loadState(epoch=dataEpoch){
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
   catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery){revision=null;entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
-  entries=rows;revision=rev;
+  entries=rows;revision=rev;expireDisplayed();
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
 }
 async function refreshIfChanged(){
-  if(document.hidden||busy||polling||recordingBusy)return;
+  if(document.hidden)return;
+  expireDisplayed();
+  if(busy||polling||recordingBusy)return;
   polling=true;const epoch=dataEpoch;
   try{
     const next=await invoke("history_revision");
@@ -126,7 +143,7 @@ async function loadPolicy(epoch=dataEpoch){
  const p=await invoke("history_policy");
  if(epoch!==dataEpoch||!storageAvailable)return;
  $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
- policyKnown=true;setStorageControls(true);
+ retentionDays=p.retention_days;policyKnown=true;setStorageControls(true);expireDisplayed();
 }
 $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!storageAvailable||!policyKnown)return;

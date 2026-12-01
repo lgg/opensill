@@ -239,6 +239,8 @@ async function actionSmoke(page){
 async function historySmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
+ let clock=1000*1000;
+ class TestDate extends Date{static now(){return clock;}}
  let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
@@ -250,7 +252,7 @@ async function historySmoke(page){
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
    if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};}
  }}},confirm:()=>true};
- new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
+ new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  ensure(nodes.get("entries").children.length===1,"initial history missing");
  const reads=calls.filter(c=>c.cmd==="history_entries").length;
  await intervals[0]();await settle();ensure(calls.filter(c=>c.cmd==="history_entries").length===reads,"unchanged revision reread database");
@@ -310,7 +312,7 @@ async function historySmoke(page){
   if(cmd==="history_entries")throw Error("database inaccessible");
   if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
  }}},confirm:()=>true};
- new Function("window","document","setInterval",page.js)(brokenWindow,broken.document,()=>0);await settle();
+ new Function("window","document","setInterval","Date",page.js)(brokenWindow,broken.document,()=>0,TestDate);await settle();
  ensure(broken.nodes.get("enabled").checked&&!broken.nodes.get("enabled").disabled,"database or capture-state error prevented opt-out");
  ensure(broken.nodes.get("capture-state").textContent.includes("unavailable"),"capture error displayed as a known state");
  ensure(String(broken.nodes.get("max-items").value)==="100","database error prevented retention settings load");
@@ -322,7 +324,7 @@ async function historySmoke(page){
   if(cmd==="history_revision")return "0";
   if(cmd==="native_history_entries")return [{id:"windows",preview:"independent"}];
  }}},confirm:()=>true};
- new Function("window","document","setInterval",page.js)(unavailableWindow,unavailable.document,()=>0);await settle();
+ new Function("window","document","setInterval","Date",page.js)(unavailableWindow,unavailable.document,()=>0,TestDate);await settle();
  ensure(unavailable.nodes.get("enabled").disabled&&unavailable.nodes.get("save-limits").disabled,"unavailable store left mutation controls active");
  ensure(!unavailableCalls.some(c=>c.cmd==="history_entries"||c.cmd==="history_policy"),"unavailable store was queried");
  await unavailable.nodes.get("native-load").click();await settle();
@@ -338,7 +340,7 @@ async function historySmoke(page){
    if(cmd==="history_policy"){if(policyFails)throw Error("policy unavailable");return policy;}
    if(cmd==="save_history_policy"){policy=args.policy;if(holdSave)await new Promise(r=>finishSave=r);if(saveFails)throw Error("cleanup failed");}
  }}},confirm:()=>true};
- new Function("window","document","setInterval",page.js)(recoveryWindow,recovery.document,fn=>recoveryIntervals.push(fn));await settle();
+ new Function("window","document","setInterval","Date",page.js)(recoveryWindow,recovery.document,fn=>recoveryIntervals.push(fn),TestDate);await settle();
  ensure(recovery.nodes.get("save-limits").disabled,"initial IPC failure enabled retention save");
  availableFails=false;await recoveryIntervals[0]();await settle();
  ensure(recovery.nodes.get("save-limits").disabled&&!recovery.nodes.get("enabled").disabled,"unknown policy allowed save or blocked opt-out");
@@ -358,6 +360,17 @@ async function historySmoke(page){
  ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden,"failed retention cleanup exposed old rows");
  holdSave=false;saveFails=false;await recoveryIntervals[0]();await settle();
  ensure(recovery.nodes.get("entries").children.length===1,"successful history read after failed cleanup did not recover");
+ await recovery.nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ clock=(1+3*86400)*1000;
+ await recoveryIntervals[0]();await settle();
+ ensure(recovery.nodes.get("entries").children.length===1&&!recovery.nodes.get("detail").hidden,"exact retention boundary expired too early");
+ clock+=1000;
+ const expiryRead=recoveryCalls.filter(c=>c.cmd==="history_entries").length;
+ const expiry=recoveryIntervals[0]();
+ ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden&&recovery.nodes.get("detail-text").textContent==="","expired private data remained visible before read");
+ await expiry;await settle();
+ ensure(recoveryCalls.filter(c=>c.cmd==="history_entries").length===expiryRead+1,"expiry with unchanged revision did not revalidate storage");
+ ensure(recovery.nodes.get("entries").children.length===0,"late expired database response restored private preview");
  return tally.count();
 }
 async function settingsSmoke(page){
