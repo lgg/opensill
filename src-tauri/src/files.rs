@@ -198,19 +198,25 @@ fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>
 }
 fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],current:impl Fn()->Result<(),String>)->Result<String,String>{
     current()?;
+    let reviewed=crate::local_path::checked_directory(folder)?;
+    let resolved=crate::local_path::resolved_directory(folder)?;
+    // Create and clean up temporary files at the resolved path, not through
+    // a mutable alias. Revalidate the original selection before publication.
+    if crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Output directory changed; choose it again".into());}
     let stem:String=stem.chars().take(100).collect();
     if stem.is_empty()||stem.contains(['\\','/'])||!matches!(ext,"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Invalid output filename".into());}
-    if !crate::local_path::new_file(&folder.join(format!("{stem}.{ext}"))){return Err("Invalid local output destination".into());}
-    let mut tmp=tempfile::NamedTempFile::new_in(folder).map_err(|e|e.to_string())?;
+    if !crate::local_path::new_file(&resolved.join(format!("{stem}.{ext}"))){return Err("Invalid local output destination".into());}
+    let mut tmp=tempfile::NamedTempFile::new_in(&resolved).map_err(|e|e.to_string())?;
     tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
     for i in 0..1000{
         let filename=if i==0{format!("{stem}.{ext}")}else{format!("{stem}-{i}.{ext}")};
-        let path=folder.join(filename);
+        let path=resolved.join(filename);
         if !crate::local_path::new_file(&path){return Err("Output destination no longer available locally".into());}
         // Encoding and flushing the temporary file can outlive the window.
         // Recheck immediately before publication; on cancellation the temp
         // file is dropped and already committed outputs remain untouched.
         current()?;
+        if crate::local_path::checked_directory(folder)?!=reviewed||crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Output directory changed; choose it again".into());}
         match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{tmp=e.file;},Err(e)=>return Err(e.error.to_string())}
     }
     Err("No free output filename".into())
@@ -724,5 +730,26 @@ mod cancellation_tests{
         assert!(result.cancelled);assert_eq!(result.recognized,1);
         assert_eq!(count.get(),2);assert!(result.text.contains("result-1"));
         assert!(!result.text.contains("result-2"));assert!(result.failed.is_empty());
+    }
+}
+
+#[cfg(all(test,unix))]
+mod output_alias_tests{
+    use super::*;
+    #[test]fn changed_alias_does_not_publish_or_strand_temporary_output(){
+        use std::os::unix::fs::symlink;
+        let root=tempfile::tempdir().unwrap();
+        let first=root.path().join("first");let second=root.path().join("second");
+        std::fs::create_dir(&first).unwrap();std::fs::create_dir(&second).unwrap();
+        let alias=root.path().join("alias");symlink(&first,&alias).unwrap();
+        let checks=std::cell::Cell::new(0);
+        let result=write_new_checked(&alias,"output","png",b"data",||{
+            checks.set(checks.get()+1);
+            if checks.get()==2{std::fs::remove_file(&alias).unwrap();symlink(&second,&alias).unwrap();}
+            Ok(())
+        });
+        assert!(result.unwrap_err().contains("changed"));
+        assert_eq!(std::fs::read_dir(&first).unwrap().count(),0);
+        assert_eq!(std::fs::read_dir(&second).unwrap().count(),0);
     }
 }

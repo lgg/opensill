@@ -48,6 +48,28 @@ pub fn checked_directory(path:&Path)->Result<PathBuf,String>{
     if !actual.is_dir(){return Err("Local directory is unavailable".into());}
     Ok(actual)
 }
+/// Convert a verified canonical local directory into ordinary drive syntax
+/// for operations whose returned paths must also be accepted by our UI.
+pub fn resolved_directory(path:&Path)->Result<PathBuf,String>{
+    let canonical=checked_directory(path)?;
+    #[cfg(windows)]
+    let resolved={
+        use std::path::{Component,Prefix};
+        let mut parts=canonical.components();
+        let Some(Component::Prefix(prefix))=parts.next()else{return Err("Invalid local directory prefix".into());};
+        let letter=match prefix.kind(){Prefix::Disk(c)|Prefix::VerbatimDisk(c)=>c,_=>return Err("Invalid local directory prefix".into())};
+        if !matches!(parts.next(),Some(Component::RootDir)){return Err("Invalid local directory root".into());}
+        let mut result=PathBuf::from(format!("{}:\\",char::from(letter)));
+        for component in parts{
+            match component{Component::Normal(name)=>result.push(name),_=>return Err("Invalid directory component".into())}
+        }
+        result
+    };
+    #[cfg(not(windows))]
+    let resolved=canonical.clone();
+    if checked_directory(&resolved)?!=canonical{return Err("Resolved directory changed; retry".into());}
+    Ok(resolved)
+}
 #[derive(Debug,PartialEq,Eq)]
 pub struct ExecutableIdentity{pub target:PathBuf,pub directory:PathBuf,pub resolved_directory:PathBuf}
 impl ExecutableIdentity{
@@ -147,5 +169,18 @@ mod review_tests{
         std::fs::remove_file(&alias).unwrap();symlink(&second,&alias).unwrap();
         assert_ne!(checked_directory(&alias).unwrap(),directory);
         assert!(reviewed.check(&path).is_err());
+    }
+}
+
+#[cfg(test)]
+mod resolved_directory_tests{
+    use super::*;
+    #[test]fn resolved_directory_is_an_ordinary_local_path_to_the_reviewed_target(){
+        let dir=tempfile::tempdir().unwrap();
+        let resolved=resolved_directory(dir.path()).unwrap();
+        assert_eq!(canonical_local(&resolved).unwrap(),checked_directory(dir.path()).unwrap());
+        assert!(new_file(&resolved.join("output.png")));
+        #[cfg(windows)]
+        assert!(drive(&resolved,false).is_some());
     }
 }

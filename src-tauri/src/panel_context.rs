@@ -121,7 +121,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let selection=selection.filter(|_|selected.enabled()&&selected.generation()==selection_epoch);
     // Focus can move to another OpenSill utility while the external HWND
     // remains alive and foreground::target() still returns None.
-    let still_usable=usable&&usable_panel(&app,&window);
+    let still_usable=usable&&profile.enabled&&usable_panel(&app,&window);
     let same=still_usable&&live==crate::foreground::target()&&target.and_then(token)==identity
         &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s));
     if !still_usable||(!same&&frozen.is_some()&&matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label())){profile.show_context=false;}
