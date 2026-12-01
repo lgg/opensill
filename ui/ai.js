@@ -33,7 +33,13 @@ $("reload-provider").addEventListener("click",()=>run(async()=>{
  await loadProvider(loadedProvider===null?null:$("provider").value);
 }));
 $("preset").addEventListener("change",()=>{$("instruction").value=$("preset").value;invalidateResult();});
-$("store").addEventListener("click",()=>run(async()=>{const key=$("key").value;$("key").value="";await invoke("ai_store_key",{config:config(),key});$("status").textContent="Key stored";}));
+$("store").addEventListener("click",()=>run(async()=>{
+ const key=$("key").value;
+ // Keep the password field available for retry on a failed credential
+ // write. Clear it only after the native store acknowledges success.
+ await invoke("ai_store_key",{config:config(),key});$("key").value="";
+ $("status").textContent="Key stored";
+}));
 $("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;await invoke("ai_delete_key",{config:config()});$("status").textContent="Key deleted";}));
 $("run").addEventListener("click",()=>run(async()=>{$("status").textContent="Waiting for confirmation / response…";$("result").value="";$("result").value=await invoke("ai_run",{config:config(),instruction:$("instruction").value,text:$("text").value});$("status").textContent="Response received";}));
 $("copy").addEventListener("click",()=>run(async()=>{const text=$("result").value;if(!text.trim())throw Error("No response to copy");await invoke("copy_text",{text});$("status").textContent="Copied";}));

@@ -154,7 +154,9 @@ impl History{
         }
         Ok(())
     }
-    pub fn recording_ticket(&self,sequence:Option<u32>)->Option<u64>{
+    /// Observe every known sequence, including ineligible baselines and
+    /// unchanged polls. Only an independently eligible copy can get a ticket.
+    pub fn recording_ticket(&self,sequence:Option<u32>,eligible:bool)->Option<u64>{
         let generation=self.generation();
         let sequence=sequence?;
         if !self.enabled()||sequence==0{return None;}
@@ -171,7 +173,7 @@ impl History{
             }
             return None;
         }
-        if baseline==u64::from(sequence)||self.generation()!=generation||!self.enabled(){return None;}
+        if !eligible||baseline==u64::from(sequence)||self.generation()!=generation||!self.enabled(){return None;}
         Some(generation)
     }
     fn with_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
@@ -537,19 +539,32 @@ mod explicit_delete_tests{
 #[cfg(test)]
 mod recording_baseline_tests{
     use super::*;
+    #[test]fn ineligible_observation_establishes_missing_baseline_without_losing_next_copy(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();
+        h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();h.enable_sequence.store(0,Ordering::Release);
+        assert_eq!(h.recording_ticket(None,false),None);
+        assert_eq!(h.recording_ticket(Some(42),false),None);
+        assert_eq!(h.enable_sequence.load(Ordering::Acquire),42);
+        assert_eq!(h.recording_ticket(Some(42),true),None);
+        assert_eq!(h.recording_ticket(Some(43),true),Some(h.generation()));
+        assert_eq!(h.recording_ticket(Some(44),false),None);
+        h.set_enabled(false).unwrap();
+        assert_eq!(h.recording_ticket(Some(45),true),None);
+    }
     #[test]fn opt_in_baseline_is_not_recordable(){
         let d=tempfile::tempdir().unwrap();let h=History::default();
         h.init(d.path().into()).unwrap();
-        assert_eq!(h.recording_ticket(Some(43)),None);
+        assert_eq!(h.recording_ticket(Some(43),true),None);
         h.set_enabled(true).unwrap();h.enable_sequence.store(42,Ordering::Release);
-        assert_eq!(h.recording_ticket(Some(42)),None);
-        assert_eq!(h.recording_ticket(None),None);
-        assert_eq!(h.recording_ticket(Some(43)),Some(h.generation()));
-        h.set_enabled(false).unwrap();assert_eq!(h.recording_ticket(Some(43)),None);
+        assert_eq!(h.recording_ticket(Some(42),true),None);
+        assert_eq!(h.recording_ticket(None,true),None);
+        assert_eq!(h.recording_ticket(Some(43),true),Some(h.generation()));
+        h.set_enabled(false).unwrap();assert_eq!(h.recording_ticket(Some(43),true),None);
         h.set_enabled(true).unwrap();h.enable_sequence.store(0,Ordering::Release);
-        assert_eq!(h.recording_ticket(None),None);
-        assert_eq!(h.recording_ticket(Some(44)),None);
-        assert_eq!(h.recording_ticket(Some(44)),None);
-        assert_eq!(h.recording_ticket(Some(45)),Some(h.generation()));
+        assert_eq!(h.recording_ticket(None,true),None);
+        assert_eq!(h.recording_ticket(Some(44),true),None);
+        assert_eq!(h.recording_ticket(Some(44),true),None);
+        assert_eq!(h.recording_ticket(Some(45),true),Some(h.generation()));
     }
 }

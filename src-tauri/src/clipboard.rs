@@ -133,14 +133,17 @@ impl ClipboardState {
                     let policy_changed=last_policy!=Some(policy);
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
-                    if force || policy_changed || seq != last || clipboard_owner!=last_owner || recovery || notified {
-                        let changed=seq!=last||clipboard_owner!=last_owner;
-                        // A queued notification or delayed-render notification
-                        // is a refresh hint, not proof of a new user copy.
-                        if let Some(record)=recording_decision(force||policy_changed,changed,observed_once,seq,history.enabled()){
-                            // A copy must have a new sequence, not merely a
-                            // different owner (e.g. the source window closed).
-                            let ticket=if record&&seq!=last{history.recording_ticket(seq)}else{None};
+                    let changed=seq!=last||clipboard_owner!=last_owner;
+                    let observe=force||policy_changed||changed||recovery||notified;
+                    // A queued notification or delayed-render notification
+                    // is a refresh hint, not proof of a new user copy.
+                    let decision=if observe{recording_decision(force||policy_changed,changed,observed_once,seq,history.enabled())}else{None};
+                    // Always establish a missing opt-in baseline on the first
+                    // known observation, even if it is not eligible for history.
+                    // Otherwise the *next* genuine copy would become the baseline.
+                    let ticket=history.recording_ticket(seq,decision==Some(true)&&seq!=last);
+                    if observe {
+                        if decision.is_some(){
                             record_change=ticket.is_some();
                             if let Some(ticket)=ticket{generation=ticket;}
                         }

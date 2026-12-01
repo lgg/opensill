@@ -611,7 +611,7 @@ async function panelRaceSmoke(page){
  return 29;
 }
 async function aiSmoke(page){
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:""};
@@ -621,6 +621,7 @@ async function aiSmoke(page){
    const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
   if(cmd==="ai_run")return "answer";
+  if(cmd==="ai_store_key"&&failStore)throw Error("Credential storage unavailable");
  }}},confirm:()=>approve};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("text").value==="selected text","initial config failure discarded seed");
@@ -646,7 +647,12 @@ async function aiSmoke(page){
  ensure(nodes.get("key").value===""&&nodes.get("copy").disabled,"endpoint edit retained key or stale result");
  nodes.get("key").value="new-key";approve=false;nodes.get("provider").value="ollama";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("provider").value==="open_ai"&&nodes.get("key").value==="new-key","cancelled provider switch discarded typed key");
- return 13;
+ await nodes.get("store").click();await settle();
+ ensure(nodes.get("key").value==="new-key"&&nodes.get("status").textContent.includes("Credential storage unavailable"),"failed key storage discarded retry input or hid error");
+ failStore=false;await nodes.get("store").click();await settle();
+ ensure(nodes.get("key").value===""&&nodes.get("status").textContent==="Key stored","successful credential write did not clear password field");
+ ensure(calls.filter(c=>c.cmd==="ai_store_key").every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry used wrong endpoint");
+ return 16;
 }
 async function resultSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let resolve;
