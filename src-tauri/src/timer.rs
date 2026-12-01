@@ -49,19 +49,29 @@ pub struct Countdown(Mutex<CountdownInner>);
 #[derive(Default)]
 struct CountdownInner{deadline:Option<SystemTime>,expired:bool,generation:u64}
 #[derive(Clone,serde::Serialize)]
-pub struct CountdownStatus{pub remaining:Option<u64>,pub expired:bool}
+pub struct CountdownStatus{pub remaining:Option<u64>,pub expired:bool,pub token:String}
+impl CountdownInner{
+    fn status(&self)->CountdownStatus{
+        CountdownStatus{remaining:self.deadline.map(|d|d.duration_since(SystemTime::now()).map(|t|t.as_secs()+u64::from(t.subsec_nanos()>0)).unwrap_or(0)),expired:self.expired,token:self.generation.to_string()}
+    }
+    fn check(&self,expected:&str)->Result<(),String>{
+        if self.generation.to_string()!=expected{return Err("Countdown changed; refresh and retry".into());}Ok(())
+    }
+}
 impl Countdown{
-    pub fn start(&self,minutes:u32)->Result<(),String>{
+    pub fn start(&self,minutes:u32,expected:&str)->Result<CountdownStatus,String>{
         if !(1..=1440).contains(&minutes){return Err("Choose 1–1440 minutes".into());}
         let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        state.check(expected)?;
         state.generation=state.generation.wrapping_add(1);
-        state.deadline=Some(SystemTime::now()+Duration::from_secs(u64::from(minutes)*60));state.expired=false;Ok(())
+        state.deadline=Some(SystemTime::now()+Duration::from_secs(u64::from(minutes)*60));state.expired=false;Ok(state.status())
     }
-    pub fn stop(&self){let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());let generation=state.generation.wrapping_add(1);*state=CountdownInner{generation,..Default::default()};}
-    pub fn status(&self)->CountdownStatus{
-        let s=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        CountdownStatus{remaining:s.deadline.map(|d|d.duration_since(SystemTime::now()).map(|t|t.as_secs()+u64::from(t.subsec_nanos()>0)).unwrap_or(0)),expired:s.expired}
+    pub fn stop(&self,expected:&str)->Result<CountdownStatus,String>{
+        let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        state.check(expected)?;
+        let generation=state.generation.wrapping_add(1);*state=CountdownInner{generation,..Default::default()};Ok(state.status())
     }
+    pub fn status(&self)->CountdownStatus{self.0.lock().unwrap_or_else(|e|e.into_inner()).status()}
     fn expire(&self)->Option<u64>{
         let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
         if s.deadline.is_some_and(|d|d<=SystemTime::now()){
@@ -93,13 +103,22 @@ impl Countdown{
 #[cfg(test)]
 mod countdown_tests{
     use super::*;
-    #[test]fn validation_and_stop(){let t=Countdown::default();assert!(t.start(0).is_err());t.start(1).unwrap();assert!(t.status().remaining.unwrap()>0);t.stop();assert!(t.status().remaining.is_none());}
+    #[test]fn validation_and_stop(){let t=Countdown::default();assert!(t.start(0,"0").is_err());let started=t.start(1,"0").unwrap();assert!(t.status().remaining.unwrap()>0);t.stop(&started.token).unwrap();assert!(t.status().remaining.is_none());}
+    #[test]fn stale_countdown_mutations_cannot_stop_or_restart_new_timer(){
+        let t=Countdown::default();let first=t.start(1,"0").unwrap();
+        assert!(t.start(2,"0").is_err());assert!(t.stop("0").is_err());
+        let next=t.start(5,&first.token).unwrap();
+        assert!(t.stop(&first.token).is_err());assert_eq!(t.status().token,next.token);
+        assert!(t.status().remaining.unwrap()>0);
+        let stopped=t.stop(&next.token).unwrap();assert!(stopped.remaining.is_none());
+        assert!(t.start(1,&next.token).is_err());
+    }
     #[test]fn expires_once(){let t=Countdown::default();t.0.lock().unwrap().deadline=Some(SystemTime::now()-Duration::from_secs(1));assert!(t.expire().is_some());assert!(t.expire().is_none());assert!(t.status().expired);}
     #[test]fn stop_or_restart_invalidates_queued_expiry(){
-        let t=Countdown::default();t.start(1).unwrap();
+        let t=Countdown::default();t.start(1,"0").unwrap();
         t.0.lock().unwrap().deadline=Some(SystemTime::now()-Duration::from_secs(1));
         let generation=t.expire().unwrap();assert!(t.current_expiration(generation));
-        t.stop();assert!(!t.current_expiration(generation));
-        t.start(1).unwrap();assert!(!t.current_expiration(generation));
+        let stopped=t.stop(&t.status().token).unwrap();assert!(!t.current_expiration(generation));
+        t.start(1,&stopped.token).unwrap();assert!(!t.current_expiration(generation));
     }
 }

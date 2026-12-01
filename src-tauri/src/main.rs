@@ -612,9 +612,15 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
 #[tauri::command]
 fn call_control(executable:String)->Option<String>{opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}
 #[tauri::command]
-fn countdown_start(state:tauri::State<'_,timer::Countdown>,minutes:u32)->Result<(),String>{state.start(minutes)}
+fn countdown_start(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>,minutes:u32,expected_token:String)->Result<timer::CountdownStatus,String>{
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_countdown)?;
+    state.start(minutes,&expected_token)
+}
 #[tauri::command]
-fn countdown_stop(state:tauri::State<'_,timer::Countdown>){state.stop();}
+fn countdown_stop(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>,expected_token:String)->Result<timer::CountdownStatus,String>{
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_countdown)?;
+    state.stop(&expected_token)
+}
 #[tauri::command]
 fn countdown_status(state:tauri::State<'_,timer::Countdown>)->timer::CountdownStatus{state.status()}
 #[tauri::command]

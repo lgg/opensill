@@ -1,6 +1,13 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let timerPolling=false,timerBusy=false,timerEpoch=0;
+let timerPolling=false,timerBusy=false,timerEpoch=0,timerToken=null;
+function showCountdown(s){
+ if(typeof s?.token!=="string"||!(s.remaining===null||Number.isSafeInteger(s.remaining)&&s.remaining>=0))throw Error("Countdown unavailable");
+ timerToken=s.token;const left=s.remaining;
+ $("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");
+ $("start").disabled=$("stop").disabled=timerBusy;
+}
+function unavailableCountdown(){timerToken=null;$("timer").textContent="Unavailable";$("start").disabled=$("stop").disabled=true;}
 
 function dateKey(d){return [String(d.getFullYear()).padStart(4,"0"),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");}
 function parseDate(value){
@@ -80,13 +87,14 @@ async function tick(){
   renderCalendar();
  }
  if(timerPolling||timerBusy||document.hidden)return;timerPolling=true;const epoch=timerEpoch;
- try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;const left=s.remaining;$("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");}catch(_){if(epoch===timerEpoch){$("timer").textContent="Unavailable";}}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}
+ try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;showCountdown(s);}catch(_){if(epoch===timerEpoch)unavailableCountdown();}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}
 }
 async function changeTimer(command,args){
- if(timerBusy)return;timerBusy=true;timerEpoch++;$("start").disabled=$("stop").disabled=true;
- try{await invoke(command,args);$("status").textContent=command==="countdown_start"?"Countdown running in OpenSill":"Countdown stopped";}
- catch(e){$("status").textContent=String(e);}
- finally{timerBusy=false;$("start").disabled=$("stop").disabled=false;tick();}
+ if(timerBusy||timerToken===null||document.hidden)return;const expectedToken=timerToken;
+ timerBusy=true;timerEpoch++;$("start").disabled=$("stop").disabled=true;
+ try{showCountdown(await invoke(command,{...args,expectedToken}));$("status").textContent=command==="countdown_start"?"Countdown running in OpenSill":"Countdown stopped";}
+ catch(e){unavailableCountdown();$("status").textContent=String(e);}
+ finally{timerBusy=false;$("start").disabled=$("stop").disabled=timerToken===null;tick();}
 }
 $("start").addEventListener("click",()=>changeTimer("countdown_start",{minutes:Number($("minutes").value)}));
 $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
@@ -121,20 +129,20 @@ $("volume").addEventListener("change",()=>{volumeDragging=false;const expected=d
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
-let pinBusy=false,pinReady=false;
+let pinBusy=false,pinReady=false,pinEpoch=0;
 async function pinRun(fn){
  if(pinBusy)return;pinBusy=true;
  $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=true;
  try{await fn();}catch(e){$("status").textContent=String(e);}
  finally{pinBusy=false;$("reload-pins").disabled=$("pick-app").disabled=false;$("pin-app").disabled=!pinReady;}
 }
-function pinButton(name,fn){const b=document.createElement("button");b.textContent=name;b.addEventListener("click",()=>pinRun(fn));return b;}
+function pinButton(name,fn){const b=document.createElement("button");b.textContent=name;const epoch=pinEpoch;b.addEventListener("click",()=>pinRun(async()=>{if(!pinReady||epoch!==pinEpoch||document.hidden)throw Error("Pinned list changed; choose a current entry");await fn();}));return b;}
 async function editPins(fn){
  try{await fn();}catch(e){try{await loadPins();}catch(_){}throw e;}
  await loadPins();
 }
 async function loadPins(){
- pinReady=false;$("pinned").replaceChildren();
+ pinReady=false;pinEpoch++;$("pinned").replaceChildren();
  const items=await invoke("quick_apps");
  for(const [i,item] of items.entries()){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=item.name+"\n"+item.executable;li.append(label);

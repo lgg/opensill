@@ -542,7 +542,7 @@ async function settingsSmoke(page){
 async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false,removed=false,resolveCommand;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,resolveCommand,timerToken="0";const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
@@ -554,7 +554,13 @@ async function desktopSmoke(page){
    if(cmd==="countdown_status"){
      if(failTimer)throw Error("timer error");
      timerReads++;if(timerReads===2)return new Promise(r=>resolveOldTimer=r);
-     return {remaining:null,expired:false};
+     return {remaining:null,expired:false,token:timerToken};
+   }
+   if(cmd==="countdown_stop"||cmd==="countdown_start"){
+     if(failTimerChange)throw Error("Countdown changed");
+     if(args.expectedToken!==timerToken)throw Error("Wrong timer generation");
+     timerToken=String(Number(timerToken)+1);
+     return {remaining:cmd==="countdown_start"?60:null,expired:false,token:timerToken};
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
    if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe"}];}
@@ -590,12 +596,18 @@ async function desktopSmoke(page){
  resolveChange({volume:70,muted:false,device_token:"speaker-a"});await change;await settle();
  ensure(nodes.get("volume").value==="70"&&!nodes.get("volume").disabled,"speaker change not published");
  const oldTimer=intervals[0]();await settle();await nodes.get("stop").click();await settle();
- resolveOldTimer({remaining:42,expired:false});await oldTimer;await settle();
+ resolveOldTimer({remaining:42,expired:false,token:"0"});await oldTimer;await settle();
  ensure(nodes.get("timer").textContent==="Stopped","stale countdown resurrected stopped timer");
+ ensure(calls.some(c=>c.cmd==="countdown_stop"&&c.args.expectedToken==="0"),"countdown stop not bound to observed generation");
+ failTimerChange=true;await nodes.get("start").click();await settle();
+ ensure(nodes.get("status").textContent.includes("Countdown changed"),"countdown conflict not surfaced");
+ failTimerChange=false;await nodes.get("start").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="countdown_start").at(-1).args.expectedToken==="1","countdown recovery lost current token");
  const actionStatus=nodes.get("status").textContent;
  failMetrics=true;await intervals[1]();ensure(nodes.get("metrics").textContent==="System metrics unavailable","failed metrics read retained stale values");
  ensure(nodes.get("status").textContent===actionStatus,"background metrics failure overwrote action status");
  failTimer=true;await intervals[0]();ensure(nodes.get("timer").textContent==="Unavailable","failed countdown read retained stale value");
+ ensure(nodes.get("start").disabled&&nodes.get("stop").disabled,"unknown countdown remained actionable");
  ensure(nodes.get("status").textContent===actionStatus,"background timer failure overwrote action status");
  failTimer=false;failMetrics=false;await intervals[0]();await intervals[1]();
  ensure(nodes.get("timer").textContent==="Stopped"&&nodes.get("metrics").textContent.includes("CPU"),"polling did not recover");
@@ -603,10 +615,13 @@ async function desktopSmoke(page){
  windowEvents.pointerup();await intervals[2]();ensure(read>prior,"release outside slider blocked polling");
  nodes.get("volume").events.pointerdown();const priorBlur=read;windowEvents.blur();await intervals[2]();ensure(read>priorBlur,"window blur left dragging state active");
  ensure(nodes.get("pinned").children.length===1,"initial pinned app missing");
+ const oldPin=nodes.get("pinned").children[0].children.find(b=>b.textContent==="Launch");
  failPins=true;await nodes.get("reload-pins").click();
  ensure(nodes.get("pinned").children.length===0&&nodes.get("pin-app").disabled,"failed pin load left stale actions");
  failPins=false;await nodes.get("reload-pins").click();
  ensure(nodes.get("pinned").children.length===1&&!nodes.get("pin-app").disabled,"pin reload did not recover");
+ const launches=calls.filter(c=>c.cmd==="quick_launch").length;await oldPin.click();await settle();
+ ensure(calls.filter(c=>c.cmd==="quick_launch").length===launches,"detached pinned app button remained actionable");
  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
