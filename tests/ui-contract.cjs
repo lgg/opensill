@@ -129,6 +129,29 @@ function backendContractSelfTest(){
  let failed=false;try{backendContract({main:"generate_handler![missing]"},{});}catch(_){failed=true;}ensure(failed,"missing annotated definition accepted");
  return 5;
 }
+// Preserve registration order for multiple listeners. The old mock silently
+// replaced the first listener when a second was registered on the same event.
+function registerListener(target,name,fn){
+ const prior=target.events[name];
+ if(!prior){target.events[name]=fn;return;}
+ target.events[name]=(...args)=>{
+  const first=prior.apply(target,args),second=fn.apply(target,args);
+  if(first?.then||second?.then)return Promise.all([first,second]);
+  return second;
+ };
+}
+async function mockDomSelfTest(){
+ const {document,nodes}=mockDom('<button id="sample"></button>'),b=nodes.get("sample"),seen=[];
+ b.addEventListener("click",()=>seen.push("first"));
+ b.addEventListener("click",async()=>{await Promise.resolve();seen.push("async");});
+ b.addEventListener("click",()=>seen.push("last"));
+ await b.click();ensure(seen.join(",")==="first,last,async","mock listener registration order/async completion broken");
+ b.disabled=true;await b.click();ensure(seen.length===3,"mock dispatched disabled control");
+ document.addEventListener("visibilitychange",()=>seen.push("hide1"));
+ document.addEventListener("visibilitychange",()=>seen.push("hide2"));
+ document.events.visibilitychange();ensure(seen.slice(-2).join(",")==="hide1,hide2","mock replaced document listener");
+ return 3;
+}
 function mockDom(html){
  const nodes=new Map();
  let document;
@@ -137,7 +160,7 @@ function mockDom(html){
    append(...children){this.children.push(...children);}
    replaceChildren(...children){this.children=children;}
    replaceWith(node){for(const [id,old] of nodes){if(old===this){nodes.set(id,node);return;}}}
-   addEventListener(name,fn){this.events[name]=fn;}
+   addEventListener(name,fn){registerListener(this,name,fn);}
    setAttribute(){}
    removeAttribute(name){delete this[name];}
    reset(){}
@@ -146,7 +169,7 @@ function mockDom(html){
  }
  for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],new Element("id"));
  const strip=new Element("div");
- document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){this.events[name]=fn;},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
+ document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){registerListener(this,name,fn);},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
  return {document,nodes};
 }
 async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
@@ -342,6 +365,10 @@ async function actionSmoke(page){
  ensure(previewCalls.length===1&&previewCalls[0].cmd==="preview_custom_rule"&&previewCalls[0].args.sample.text==="example & value"&&previewCalls[0].args.rule.action.template==="{selection}","preview did not use only draft and explicit sample");
  ensure(nodes.get("sample-result").textContent.includes("example & value"),"preview result not displayed");
  await nodes.get("sample-text").events.input();ensure(nodes.get("sample-result").textContent==="","old sample result survived input change");
+ await nodes.get("test-rule").click();await settle();
+ ensure(nodes.get("sample-result").textContent.includes("Matches"),"sample preview unavailable before form edit");
+ nodes.get("template").value="updated {selection}";await nodes.get("form").events.input();
+ ensure(nodes.get("sample-result").textContent==="","form dirty listener replaced preview invalidation listener");
  holdPreview=true;const changedSample=nodes.get("test-rule").click();await settle();nodes.get("sample-text").value="new sample";await nodes.get("sample-text").events.input();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await changedSample;await settle();ensure(nodes.get("sample-result").textContent==="","old preview survived changed sample");
  const pendingPreview=nodes.get("test-rule").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await pendingPreview;await settle();ensure(nodes.get("sample-result").textContent==="","obsolete sample preview published after visibility change");
  holdImport=true;const importing=nodes.get("import").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveImport(manifest);await importing;await settle();holdImport=false;
@@ -1376,7 +1403,7 @@ async function qrSmoke(page){
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
  return tally.count();
 }
-module.exports={contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
+module.exports={mockDomSelfTest,contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -1385,5 +1412,5 @@ if(typeof require==="function"&&require.main===module){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
  const sources=Object.fromEntries(fs.readdirSync(path.join(root,"src-tauri/src")).filter(p=>p.endsWith(".rs")).map(p=>[p.slice(0,-3),read("src-tauri/src/"+p)]));
- (async()=>{console.log("Local assets:",assetContract(pages,new Set(fs.readdirSync(path.join(root,"ui")))));console.log("Local asset self-checks:",assetContractSelfTest());console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log("Mock DOM self-checks:",await mockDomSelfTest());console.log("Local assets:",assetContract(pages,new Set(fs.readdirSync(path.join(root,"ui")))));console.log("Local asset self-checks:",assetContractSelfTest());console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
