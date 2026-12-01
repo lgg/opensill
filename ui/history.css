@@ -1,10 +1,80 @@
-*{box-sizing:border-box}body{font:14px system-ui;color:#edf3fb;background:#1b2434;margin:0;padding:16px}h1{font-size:20px;margin:0 0 10px}p{color:#bac9dc;line-height:1.4}button,input{font:inherit;color:inherit;background:#324056;border:1px solid #61728b;border-radius:5px;padding:6px}button{cursor:pointer}label{display:block;margin:12px 0}input[type=checkbox]{accent-color:#7cbdf2}.toolbar{display:flex;gap:6px;flex-wrap:wrap}.toolbar input{min-width:100px;flex:1}ul{list-style:none;margin:0;padding:0}li{display:flex;gap:8px;align-items:center;border-top:1px solid #3b4a61;padding:8px 0}li span{flex:1;white-space:pre-wrap;overflow-wrap:anywhere}#status{font-size:12px}
-textarea,select{font:inherit;color:inherit;background:#324056;border:1px solid #61728b;border-radius:5px;padding:6px;max-width:100%}textarea{display:block;width:100%;margin-top:4px;resize:vertical}label input:not([type=checkbox]){max-width:100%;width:100%;display:block;margin-top:4px}
+/* Shared utility window design. Local CSS only; no framework or remote assets. */
+*{box-sizing:border-box}
+:root{
+ color-scheme:dark;
+ --bg:#172131;--surface:#202d40;--field:#26364b;--hover:#364b65;
+ --line:#465970;--ink:#edf3fb;--muted:#b9c9dc;--accent:#8cc9ff;
+ --active:#2469a6;--active-ink:#fff;
+ font:14px/1.5 system-ui,"Segoe UI",sans-serif;
+}
+@media (prefers-color-scheme:light){
+ :root{color-scheme:light;--bg:#edf3fa;--surface:#fff;--field:#f4f8fc;--hover:#e1ecf7;
+ --line:#a7bacd;--ink:#172b43;--muted:#415b74;--accent:#195b89;--active:#2469a6;--active-ink:#fff}
+}
+body{color:var(--ink);background:var(--bg);margin:0;padding:16px;overflow-wrap:anywhere}
+h1{font-size:21px;line-height:1.25;font-weight:650;margin:0 0 12px}
+h2{font-size:16px;line-height:1.3;margin:20px 0 8px;font-weight:650}
+p{color:var(--muted);margin:8px 0;line-height:1.5}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:100%}
+button{cursor:pointer;min-height:34px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
+button:not(:disabled):hover{background:var(--hover);border-color:var(--accent)}
+button:not(:disabled):active{transform:translateY(1px)}
+button:disabled,fieldset:disabled button{opacity:.55;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label{display:block;margin:12px 0;color:var(--ink)}
+input[type=checkbox]{accent-color:var(--active);margin:0 7px 0 0;vertical-align:middle;width:16px;height:16px}
+input[type=range]{accent-color:var(--active);padding:4px 0;border:0;background:transparent}
+label input:not([type=checkbox]),label select{width:100%;display:block;margin-top:5px}
+textarea{display:block;width:100%;margin-top:5px;resize:vertical;min-height:60px}
+textarea[readonly],input[readonly]{background:var(--surface)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px}
+pre:empty{display:none}
+fieldset{min-width:0;border:1px solid var(--line);border-radius:12px;margin:12px 0;padding:12px}
+fieldset fieldset{margin:12px 0}
+legend{font-weight:600;color:var(--accent);padding:0 6px}
+.toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.toolbar input{min-width:min(100%,100px);flex:1}
+ul,ol{list-style:none;margin:8px 0;padding:0}
+li{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-top:1px solid var(--line);padding:8px 0;min-width:0}
+li span{flex:1 1 150px;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+li button{flex:0 1 auto}
+#launch{display:flex;gap:6px;flex-wrap:wrap}
+#status{font-size:12px;min-height:18px;color:var(--accent)}
+#status:empty{min-height:0}
+[hidden]{display:none!important}
 
-[hidden]{display:none!important}#detail{border:1px solid #61728b;border-radius:8px;padding:10px;margin:10px 0}#detail pre{max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#thumbnail{max-width:100%;max-height:220px;object-fit:contain}button:disabled{opacity:.55;cursor:default}
+/* Native details remain keyboard accessible, but look like utility sections. */
+details{margin:12px 0;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:0 12px}
+summary{display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600;list-style:none;padding:11px 0;user-select:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";flex:none;width:7px;height:7px;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg);margin:0 3px}
+details[open] summary{border-bottom:1px solid var(--line);margin-bottom:10px}
+details[open] summary::before{transform:rotate(45deg)}
+details[open]{padding-bottom:10px}
+#detail,#folder{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0}
+#detail h2{margin-top:0}
+#detail pre{max-height:200px}
+#thumbnail{max-width:100%;max-height:220px;object-fit:contain;display:block;margin:8px auto;border-radius:8px}
+#detail-error,#ocr-errors{color:var(--muted)}
 
-.calendar-nav{align-items:center;margin-bottom:8px}.calendar-nav strong{flex:1;text-align:center;min-width:100px}
+.calendar-nav{align-items:center;margin-bottom:8px}
+.calendar-nav strong{flex:1;text-align:center;min-width:100px}
 .calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:560px}
-.calendar-weekday{text-align:center;color:#bac9dc;font-size:12px;padding:4px 0}
-.calendar-grid button{min-width:0;padding:8px 0}.calendar-grid button[aria-current="date"]{border:2px solid #7cbdf2}
-.calendar-grid button.calendar-active{background:#2469a6;color:#fff}.calendar-grid button:focus-visible{outline:2px solid #c0e0ff;outline-offset:1px}
+.calendar-weekday{text-align:center;color:var(--muted);font-size:12px;padding:4px 0}
+.calendar-grid button{min-width:0;padding:8px 0}
+.calendar-grid button[aria-current="date"]{border:2px solid var(--accent)}
+.calendar-grid button.calendar-active{background:var(--active);color:var(--active-ink)}
+.calendar-grid button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+@media (max-width:420px){
+ body{padding:10px}
+ fieldset{padding:9px}
+ li span{flex-basis:100%}
+ li button{flex:1 1 auto}
+ .toolbar input{flex-basis:100%}
+ .calendar-nav strong{min-width:80px}
+}
+@media (forced-colors:active){
+ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid Highlight}
+ .calendar-grid button.calendar-active{border:2px solid Highlight}
+}
