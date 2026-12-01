@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0;
+let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0,rowEpoch=0;
 let retentionDays=null;
 function unexpired(row){
  return retentionDays===null||row.copied_at>=Math.floor(Date.now()/1000)-retentionDays*86400;
@@ -18,7 +18,7 @@ $("enabled").disabled=true;
 function setStorageControls(available){
  storageAvailable=available;
  if(!available){policyKnown=false;retentionDays=null;}
- for(const id of ["search","full-search","clear"])$(id).disabled=!available;
+ for(const id of ["search","kind-filter","full-search","clear"])$(id).disabled=!available;
  for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
@@ -28,25 +28,30 @@ async function inspect(id){
  if(document.hidden||!entries.some(row=>row.id===id&&unexpired(row)))throw Error("History item no longer available");
  closeDetail();const epoch=++detailEpoch;const dataAtStart=dataEpoch;
  const d=await invoke("history_detail",{id});if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
- if(!entries.some(row=>row.id===id&&unexpired(row))){expireDisplayed();return;}
+ if(!visibleRows().some(row=>row.id===id)){expireDisplayed();return;}
  inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
 for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
- if(document.hidden||$(id).disabled||inspected===null||!entries.some(row=>row.id===inspected&&unexpired(row)))throw Error("History item no longer available");
+ if(document.hidden||$(id).disabled||inspected===null||!visibleRows().some(row=>row.id===inspected))throw Error("History item no longer available");
  const reviewed=inspected;
  try{await invoke("history_copy",{id:reviewed,mode});$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
  catch(e){closeDetail();revision=null;throw e;}
 }));
 async function run(work){if(busy||document.hidden)return;busy=true;dataEpoch++;const epoch=dataEpoch;try{await work();}catch(e){if(epoch===dataEpoch&&!document.hidden)$("status").textContent=String(e);}finally{busy=false;}}
+function visibleRows(){
+ const query=fullQuery===null?$("search").value.toLocaleLowerCase():"",kind=$("kind-filter").value||"all";
+ return entries.filter(r=>unexpired(r)&&(kind==="all"||r.kind===kind)&&r.preview.toLocaleLowerCase().includes(query));
+}
 function render(){
-  const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
-  $("entries").replaceChildren();
-  for(const row of entries.filter(r=>r.preview.toLocaleLowerCase().includes(query))){
+  const epoch=++rowEpoch,visible=document.hidden?[]:visibleRows();
+  $("entries").replaceChildren();$("visible-count").textContent=visible.length+" shown";
+  if(inspected!==null&&!visible.some(r=>r.id===inspected))closeDetail();
+  for(const row of visible){
     const li=document.createElement("li"), span=document.createElement("span");
     span.textContent=row.kind+" · "+new Date(row.copied_at*1000).toLocaleString()+"\n"+row.preview;li.append(span);
-    const details=document.createElement("button");details.textContent="Inspect";details.addEventListener("click",()=>run(()=>inspect(row.id)));li.append(details);
+    const details=document.createElement("button");details.textContent="Inspect";details.addEventListener("click",()=>{if(epoch===rowEpoch&&!document.hidden)return run(()=>inspect(row.id));});li.append(details);
     for(const [label,cmd] of [["Copy","history_copy"],["Delete","history_remove"]]){
       const b=document.createElement("button");b.textContent=label;b.addEventListener("click",()=>run(async()=>{
-        if(document.hidden||!entries.some(item=>item.id===row.id&&unexpired(item)))throw Error("History item no longer available");
+        if(epoch!==rowEpoch||document.hidden||!visibleRows().some(item=>item.id===row.id))throw Error("History item no longer available");
         if(cmd==="history_remove"){
           // Deletion may commit before its IPC acknowledgement is lost.
           // Revoke the displayed item until a successful read verifies it.
@@ -138,7 +143,9 @@ $("enabled").addEventListener("change",async()=>{
 });
 $("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;invalidateRows();await invoke("history_clear");await load();}));
+$("kind-filter").addEventListener("change",()=>{if(document.hidden)return;closeDetail();render();});
 $("search").addEventListener("input",()=>{
+ if(document.hidden)return;closeDetail();
  if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
  else render();
 });

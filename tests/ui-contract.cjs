@@ -453,6 +453,14 @@ async function historySmoke(page){
  ensure(nodes.get("entries").children.length===0,"late hidden history read restored private rows");
  document.hidden=false;document.events.visibilitychange();await settle();
  ensure(nodes.get("entries").children.length===1&&nodes.get("entries").children[0].children[0].textContent.includes("private row"),"visible history failed to reload current rows");
+ rows=[{id:12,kind:"text",preview:"private row",copied_at:1},{id:13,kind:"files",preview:"C:/file.txt",copied_at:1},{id:14,kind:"image",preview:"Image",copied_at:1}];revision="types";await intervals[0]();await settle();
+ const oldCopy=nodes.get("entries").children[0].children.find(b=>b.textContent==="Copy");
+ await nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ nodes.get("kind-filter").value="files";await nodes.get("kind-filter").events.change();
+ ensure(nodes.get("visible-count").textContent==="1 shown"&&nodes.get("entries").children[0].children[0].textContent.includes("C:/file.txt")&&nodes.get("detail").hidden,"type filter did not hide unrelated rows and detail");
+ const beforeFilter=calls.filter(c=>c.cmd==="history_copy").length;await oldCopy.click();await settle();ensure(calls.filter(c=>c.cmd==="history_copy").length===beforeFilter,"detached history row copied an excluded item");
+ nodes.get("search").value="missing";await nodes.get("search").events.input();ensure(nodes.get("visible-count").textContent==="0 shown","type and text filters did not combine");
+ nodes.get("search").value="";await nodes.get("search").events.input();nodes.get("kind-filter").value="all";await nodes.get("kind-filter").events.change();ensure(nodes.get("visible-count").textContent==="3 shown","clear filters did not restore displayed rows");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
