@@ -28,6 +28,8 @@ Source status and reproducible acceptance steps: [IMPLEMENTATION-STATUS.md](IMPL
 
 Startup privacy: clipboard and selected-text capture can be independently disabled for subsequent launches in Settings. Runtime pause/resume remains separate. OCR supports the installed Windows recognizer languages and the default profile-language selection, with no automatic language-pack installation.
 
+QR codes can be copied as PNG/DIB or saved as a new PNG locally. Explorer/copied path lists support explicit checked subsets; native indices identify the reviewed items. Image batches support ordered incremental additions, retaining existing temporary clipboard input. Pinned apps can be edited in place. Local history can be filtered by format in addition to preview/full-content search. Custom rule previews use explicitly entered sample data only and cannot execute commands or send requests.
+
 Successful image conversions report observed encoded input length, saved output length and resulting dimensions; PDF compares the combined input lengths with the final PDF. File-processing cancellation is cooperative: retain completed individual files and recognized text, do not publish unfinished PDFs, and do not claim that running native codecs or folder dialogs can be forcibly interrupted. Clipboard history copy offers original formats, exact plain text, or file paths as text.
 
 Call timer actions are generation-bound across panels. Identified speaker/microphone controls apply explicit desired state and endpoint-bound relative volume steps. AI cancellation prevents pending disclosure when observed before send and discards obsolete responses; it cannot recall data already sent to a provider. The credential status indicator never returns the stored secret.

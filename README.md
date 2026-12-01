@@ -11,10 +11,10 @@ Windows 10 MVP source implementation is in progress, with all seven context fami
 - [MVP](docs/MVP.md) · [Implementation status and acceptance](docs/IMPLEMENTATION-STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
 - Independent Rust domain core, Tauri 2 host, local static web UI.
 - Per-display panels, profiles, focus routing, edge placement, overlay/AppBar, appearance presets, widget order, autohide, keyboard navigation, wheel overflow and monitor-aware utility windows. Refresh monitor inventory without discarding unsaved settings.
-- Selection and clipboard context, configurable browser translation, optional external AI, URLs/QR, GitHub links, Explorer selection, file paths, image resize/convert/compress with measured output sizes and dimensions, local OCR and PDF output.
-- Developer transformations, confirmed terminal and custom actions, call timer and supported controls, native media controls, volume, desktop utilities and configurable pinned applications.
-- Optional local multi-format clipboard history with configurable retention, full-text/path search and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
-- Built-in action groups, searchable custom rules with a native executable picker, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
+- Selection and clipboard context, configurable browser translation, optional external AI, URLs/QR with image copy and PNG export, GitHub links, Explorer selection and checked subsets, file paths, incremental image batches, image resize/convert/compress with measured output sizes and dimensions, local OCR and PDF output.
+- Developer transformations, confirmed terminal and custom actions, call timer and supported controls, native media controls, volume, desktop utilities and configurable pinned applications with in-place editing.
+- Optional local multi-format clipboard history with configurable retention, full-text/path search, format filters and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
+- Built-in action groups, searchable custom rules with a native executable picker and side-effect-free sample previews, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
 
 Source coverage is not proof of working native behavior. See the acceptance document for limits and remaining checks.
 
