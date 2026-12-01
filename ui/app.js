@@ -21,7 +21,7 @@ function unavailable(collapsed=false){
  ready=false;for(const id of stateControls)$(id).disabled=true;
  $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
  $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
- microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
+ callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
 let capture = true;
@@ -32,7 +32,7 @@ let pointerUntil = 0;
 let pointerPressed=false,pointerPressedAt=0;
 function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000){pointerPressed=false;speakerDragging=false;}return pointerPressed||speakerDragging;}
 let micBusy = false;
-let timerBusy = false;
+let timerBusy=false,callTimer=null;
 async function run(work) {
   if (busy) return;
   busy = true;interactionEpoch++;
@@ -165,8 +165,7 @@ async function poll(){
     }
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
-    if(!timerBusy)$("timer").disabled=false;
-    if(data.context){
+     if(data.context){
       const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
       targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
       redraw=true;
@@ -181,7 +180,7 @@ async function poll(){
       mediaPlaying=media?media.playing:null;mediaSession=media;speaker=nextSpeaker;redraw=true;
     }
     if(!micBusy)showMic(data.media?.microphone??null);
-    if(!timerBusy)showTimer(data.call_elapsed??null);
+    if(!timerBusy)showTimer(data.call_timer??null);
     if(Boolean(metrics)!==Boolean(data.metrics)||Boolean(countdown)!==Boolean(data.countdown))redraw=true;
     metrics=data.metrics||null;countdown=data.countdown||null;
     if(redraw)render();else updateWidgets();
@@ -230,8 +229,19 @@ function showMic(value){
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
 $("microphone").addEventListener("click",async()=>{if(!ready||micBusy||!microphoneDevice||microphoneMuted===null)return;const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{muted,expectedDevice}));}catch(e){showMic(null);$("status").textContent=String(e);}finally{interactionEpoch++;micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
-function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
-$("timer").addEventListener("click",async()=>{if(!ready||timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{interactionEpoch++;timerBusy=false;$("timer").disabled=!ready;}});
+function showTimer(s){
+ callTimer=s&&typeof s.token==="string"&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
+ $("timer").disabled=!callTimer;
+ $("timer").textContent=!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop";
+}
+$("timer").addEventListener("click",async()=>{
+ if(!ready||timerBusy||!callTimer)return;
+ const expectedToken=callTimer.token,running=callTimer.elapsed===null;
+ timerBusy=true;interactionEpoch++;$("timer").disabled=true;
+ try{showTimer(await invoke("timer_set",{running,expectedToken}));}
+ catch(e){showTimer(null);$("status").textContent=String(e);}
+ finally{interactionEpoch++;timerBusy=false;$("timer").disabled=!ready||!callTimer;}
+});
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
 window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
 // Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.

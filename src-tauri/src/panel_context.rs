@@ -41,8 +41,9 @@ impl KeyboardContext{
 fn frozen_matches(focused:bool,label:&str,current:Option<&Frozen>,expected:&Frozen)->bool{
     focused&&expected.panel==label&&current==Some(expected)
 }
-fn usable_panel(app:&AppHandle,window:&WebviewWindow)->bool{
+pub(crate) fn usable_panel(app:&AppHandle,window:&WebviewWindow)->bool{
     window.label().starts_with("panel-")
+        &&app.state::<Preferences>().shared().0.profile(window.label()).enabled
         &&app.state::<crate::displays::DisplayState>().usable(window.label())
         &&window.is_visible().unwrap_or(false)
 }
@@ -88,7 +89,7 @@ pub struct PanelContext{
     pub history_enabled:bool,
     pub prefer_selection:bool,
     pub media:crate::media_state::Status,
-    pub call_elapsed:Option<u64>,
+    pub call_timer:Option<crate::timer::CallStatus>,
     pub metrics:Option<crate::desktop::Metrics>,
     pub countdown:Option<crate::timer::CountdownStatus>,
 }
@@ -139,9 +140,10 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     };
     let metrics=(still_usable&&profile.show_metrics).then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
     let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
+    let call_timer=(still_usable&&profile.show_call).then(||app.state::<crate::timer::CallTimer>().status());
     PanelContext{context_stamp,interactive:still_usable,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:if still_usable{app.state::<crate::media_state::MediaState>().get()}else{Default::default()},
-        call_elapsed:if still_usable{app.state::<crate::timer::CallTimer>().elapsed()}else{None},metrics,countdown}
+        call_timer,metrics,countdown}
 }
 // Custom action inputs are obtained from the native snapshot, never from
 // editable IPC arguments. The stamp is a freshness check, not a secret.
@@ -181,7 +183,7 @@ mod tests{
                 builtins:vec![],call_control:None,quick_apps:vec![],
             }),profile:opensill_core::settings::Profile{show_context:show,..Default::default()},
             clipboard_enabled:true,selection_enabled:true,selection_status:"waiting",history_enabled:false,
-            prefer_selection:true,media:Default::default(),call_elapsed:None,metrics:None,countdown:None}
+            prefer_selection:true,media:Default::default(),call_timer:None,metrics:None,countdown:None}
         }
         let stamp="1234567890abcdef";
         assert!(take_action_context(context(true),stamp,"custom:one").is_ok());

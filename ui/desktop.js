@@ -10,12 +10,12 @@ function parseDate(value){
  const date=new Date(year,month-1,day,12);
  return dateKey(date)===value?date:null;
 }
-let selectedDate=new Date(),visibleMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1,12);
+let selectedDate=new Date(),visibleMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1,12),renderedToday=null;
 const weekdayFormatter=new Intl.DateTimeFormat(undefined,{weekday:"short"});
 const dayFormatter=new Intl.DateTimeFormat(undefined,{dateStyle:"full"});
 const monthFormatter=new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long"});
 function renderCalendar(focusDay=false){
- const today=dateKey(new Date()),selected=dateKey(selectedDate);
+ const today=dateKey(new Date()),selected=dateKey(selectedDate);renderedToday=today;
  $("calendar").value=selected;
  $("calendar-month").textContent=monthFormatter.format(visibleMonth);
  $("calendar-selected").textContent=dayFormatter.format(selectedDate);
@@ -74,7 +74,12 @@ $("desktop-ai").addEventListener("click",async()=>{
  finally{aiOpening=false;$("desktop-ai").disabled=false;}
 });
 async function tick(){
- $("date").textContent=new Date().toLocaleString();if(timerPolling||timerBusy||document.hidden)return;timerPolling=true;const epoch=timerEpoch;
+ const now=new Date();$("date").textContent=now.toLocaleString();
+ if(!document.hidden&&renderedToday!==dateKey(now)){
+  // Do not move an explicitly selected date/month at midnight.
+  renderCalendar();
+ }
+ if(timerPolling||timerBusy||document.hidden)return;timerPolling=true;const epoch=timerEpoch;
  try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;const left=s.remaining;$("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");}catch(_){if(epoch===timerEpoch){$("timer").textContent="Unavailable";}}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}
 }
 async function changeTimer(command,args){

@@ -1,27 +1,45 @@
-use std::{sync::Mutex, time::{Duration,Instant}};
+use std::{sync::Mutex,time::{Duration,Instant}};
 #[derive(Default)]
-pub struct CallTimer(Mutex<Option<Instant>>);
-impl CallTimer {
-    pub fn elapsed(&self) -> Option<u64> {
-        self.0.lock().unwrap_or_else(|e|e.into_inner()).map(|i|i.elapsed().as_secs())
+pub struct CallTimer(Mutex<CallState>);
+#[derive(Default)]
+struct CallState{started:Option<Instant>,revision:u64}
+#[derive(Clone,serde::Serialize)]
+pub struct CallStatus{pub elapsed:Option<u64>,pub token:String}
+impl CallState{
+    fn status(&self)->CallStatus{CallStatus{elapsed:self.started.map(|at|at.elapsed().as_secs()),token:self.revision.to_string()}}
+    fn set(&mut self,running:bool,expected:&str)->Result<CallStatus,String>{
+        // A stale Stop must never terminate a newer timer, and repeated
+        // Start requests must not reset an already running call.
+        if self.revision.to_string()!=expected{return Err("Call timer changed on another panel; refresh and retry".into());}
+        if self.started.is_some()!=running{
+            self.started=running.then(Instant::now);
+            self.revision=self.revision.wrapping_add(1);
+        }
+        Ok(self.status())
     }
-    pub fn toggle(&self) -> Option<u64> {
-        let mut guard=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        if guard.is_some() { *guard=None; None } else { *guard=Some(Instant::now()); Some(Duration::ZERO.as_secs()) }
+}
+impl CallTimer{
+    pub fn status(&self)->CallStatus{self.0.lock().unwrap_or_else(|e|e.into_inner()).status()}
+    pub fn set(&self,running:bool,expected:&str)->Result<CallStatus,String>{
+        self.0.lock().map_err(|_|"Call timer unavailable")?.set(running,expected)
     }
 }
 #[cfg(test)]
-mod tests {
+mod tests{
     use super::*;
-    #[test] fn shared_timer_toggle() {
+    #[test]fn call_timer_rejects_stale_starts_and_stops_across_panels(){
         let timer=CallTimer::default();
-        assert_eq!(timer.elapsed(),None);
-        assert_eq!(timer.toggle(),Some(0));
-        assert!(timer.elapsed().is_some());
-        assert_eq!(timer.toggle(),None);
+        let initial=timer.status();assert!(initial.elapsed.is_none());
+        let started=timer.set(true,&initial.token).unwrap();assert_eq!(started.elapsed,Some(0));
+        assert!(timer.set(true,&initial.token).is_err());
+        assert_eq!(timer.set(true,&started.token).unwrap().token,started.token);
+        let stopped=timer.set(false,&started.token).unwrap();assert!(stopped.elapsed.is_none());
+        let next=timer.set(true,&stopped.token).unwrap();
+        assert!(timer.set(false,&started.token).is_err());
+        assert_eq!(timer.status().token,next.token);
+        assert!(timer.status().elapsed.is_some());
     }
 }
-
 
 /// Countdown lives in Rust, not in a utility window. The deadline uses wall time so sleep
 /// and resume do not restart the countdown; notification delivery is once per generation.

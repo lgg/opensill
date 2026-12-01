@@ -122,7 +122,7 @@ async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
- const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_elapsed:null};
+ const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,transform_text:"digest",shorten_url:"https://v.gd/abc",validate_panel_context:{sequence:123,owner:"ab"},publish_computed_text:"Result copied to clipboard"};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -732,13 +732,13 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_elapsed:null};
- let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation;
+ const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
  if(cmd==="validate_panel_context"&&holdValidation)return new Promise(r=>resolveValidation=r);
  if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return {muted:true,device_token:"mic-a"};}
- if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
+ if(cmd==="timer_set"){if(failCallTimer)throw Error("Call timer changed");if(holdTimer)return new Promise(r=>resolveTimer=r);return {elapsed:args.running?0:null,token:"1"};}
  if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true,device_token:"speaker-a"};}
  }}},addEventListener:(name,fn)=>windowEvents[name]=fn};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -759,8 +759,13 @@ async function panelRaceSmoke(page){
  holdTimer=true;const timer=nodes.get("timer").click();await settle();
  const beforeTimer=calls.filter(c=>c.cmd==="panel_context").length;
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeTimer,"poll started during call timer mutation");
- resolveTimer(0);await timer;holdTimer=false;
+ resolveTimer({elapsed:0,token:"1"});await timer;holdTimer=false;
  ensure(nodes.get("timer").textContent.includes("Stop"),"timer completion not reflected");
+ ensure(calls.filter(c=>c.cmd==="timer_set").at(-1).args.running===true&&calls.filter(c=>c.cmd==="timer_set").at(-1).args.expectedToken==="0","call timer start not bound to displayed generation");
+ failCallTimer=true;await nodes.get("timer").click();await settle();
+ ensure(nodes.get("timer").disabled&&nodes.get("timer").textContent==="Timer unavailable","stale call timer remained actionable");
+ failCallTimer=false;await api.poll();
+ ensure(!nodes.get("timer").disabled,"call timer did not recover after conflict");
  await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
