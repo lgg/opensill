@@ -177,6 +177,11 @@ impl History{
         self.generation.fetch_add(1,Ordering::AcqRel);
         Ok(value)
     }
+    /// Unrelated appearance/layout changes must not cancel an in-flight
+    /// history write or invalidate an otherwise valid captured selection.
+    pub fn capture_transition_if<T>(&self,changed:bool,change:impl FnOnce()->Result<T,String>)->Result<T,String>{
+        if changed{self.capture_transition(change)}else{change()}
+    }
     pub fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn record_bundle(&self,bundle:&Bundle)->Result<(),String>{self.record_generation(bundle,self.generation())}
     pub fn record_generation(&self,bundle:&Bundle,generation:u64)->Result<(),String>{self.record_generation_if(bundle,generation,||true)}
@@ -338,6 +343,17 @@ mod connection_tests{
 #[cfg(test)]
 mod transition_tests{
     use super::*;
+    #[test]fn unrelated_settings_save_does_not_invalidate_pending_history(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();let g=h.generation();
+        assert_eq!(h.capture_transition_if(false,||Ok(42)).unwrap(),42);
+        assert_eq!(h.generation(),g);
+        h.record_generation(&Bundle::text("pending"),g).unwrap();
+        assert_eq!(h.entries().unwrap().len(),1);
+        h.capture_transition_if(true,||Ok(())).unwrap();
+        h.record_generation(&Bundle::text("stale"),g).unwrap();
+        assert_eq!(h.entries().unwrap().len(),1);
+    }
     #[test]fn capture_transition_invalidates_queued_records_only_after_success(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         h.set_enabled(true).unwrap();let g=h.generation();

@@ -354,6 +354,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let prefs=clone.state::<settings::Preferences>();
         let current=prefs.get();
         if settings::editor_token(&current)!=expected_token{return Err("Panel settings changed elsewhere. Reload settings before saving.".to_owned());}
+        let capture_changed=current.excluded_apps!=value.excluded_apps;
         let old=current.shortcut;
         let new=value.shortcut.clone();
         let changed=shortcut_changed(&old,&new)?;
@@ -361,13 +362,15 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         // Saving the same setting later must be able to retry registration.
         let newly_registered=!clone.global_shortcut().is_registered(new.as_str());
         if newly_registered{register_shortcut(&clone,&new)?;}
-        let result=clone.state::<history::History>().capture_transition(||{
+        let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
                 s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
             })?;
-            clone.state::<clipboard::ClipboardState>().refresh();
-            clone.state::<selection::SelectionState>().invalidate();
+            if capture_changed{
+                clone.state::<clipboard::ClipboardState>().refresh();
+                clone.state::<selection::SelectionState>().invalidate();
+            }
             Ok(token)
         });
         if result.is_err()&&newly_registered{if let Err(e)=clone.global_shortcut().unregister(new.as_str()){eprintln!("Shortcut rollback: {e}");}}

@@ -343,10 +343,10 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true,failDiagnostics=false;
+ let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
-   if(cmd==="display_info")return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];
+   if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
    if(cmd==="diagnostics"){if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
@@ -375,13 +375,20 @@ async function settingsSmoke(page){
  ensure(nodes.get("diagnostics").value===""&&!calls.some(c=>c.cmd==="copy_text"),"failed diagnostics retained or copied old report");
  failDiagnostics=false;await nodes.get("diagnostics-copy").click();
  ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text.includes("ok")),"diagnostics did not recover");
+ failLoad=true;await nodes.get("reload-settings").click();await settle();
+ ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"failed reload left obsolete settings editable");
+ const oldCount=calls.filter(c=>c.cmd==="save_settings").length;
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(calls.filter(c=>c.cmd==="save_settings").length===oldCount,"failed reload dispatched obsolete settings");
+ failLoad=false;await nodes.get("reload-settings").click();await settle();
+ ensure(!nodes.get("editor-fields").disabled&&!nodes.get("save-settings").disabled,"settings reload did not recover");
  persistence=false;await nodes.get("reload-settings").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"invalid settings left editable");
  ensure(nodes.get("status").textContent.includes("repair the file"),"invalid settings repair instructions missing");
  const before=calls.filter(c=>c.cmd==="save_settings").length;
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(calls.filter(c=>c.cmd==="save_settings").length===before,"invalid settings submitted");
- return 14;
+ return 17;
 }
 async function desktopSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
