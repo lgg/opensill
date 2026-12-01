@@ -832,7 +832,7 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
- let holdProcess=false,resolveProcess,holdOcr=false,resolveOcr;
+ let holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply=null,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
@@ -841,12 +841,19 @@ async function filesSmoke(page){
  if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};}
  if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
+ if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
  if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
+ const previewButton=()=>nodes.get("files").children[0].children.find(b=>b.textContent==="Preview");
+ await previewButton().click();await settle();ensure(!nodes.get("image-preview").hidden&&nodes.get("image-preview-info").textContent.includes("720 × 440")&&nodes.get("image-preview-photo").src.startsWith("data:image/png;base64,"),"image preview missing thumbnail and original dimensions");
+ ensure(calls.some(c=>c.cmd==="preview_image_file"&&c.args.expectedToken==="1"&&c.args.index===0&&Object.keys(c.args).length===2),"image preview trusted UI path strings");
+ await nodes.get("close-image-preview").click();ensure(nodes.get("image-preview").hidden&&!nodes.get("image-preview-photo").src,"closed image preview retained local bytes");
+ holdImagePreview=true;const oldPreview=previewButton().click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveImagePreview({width:1,height:1,input_bytes:1,thumbnail:"data:image/png;base64,YQ=="});await oldPreview;await settle();holdImagePreview=false;
+ ensure(nodes.get("image-preview").hidden&&!nodes.get("image-preview-photo").src,"obsolete image preview restored after hide/reveal");
  ensure(nodes.get("ocr-language").children.length===3&&nodes.get("ocr-language").value==="","installed OCR languages or automatic option missing");
  nodes.get("ocr-language").value="ru-RU";await nodes.get("ocr-language").events.change();
  await nodes.get("ocr").click();await settle();

@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null,outputEpoch=0;
-let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false;
+let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false,previewEpoch=0;
 function status(message){statusMessage=message;if(!document.hidden)$("status").textContent=message;}
 function updateControls(){
  $("controls").disabled=busy||document.hidden;
@@ -64,13 +64,15 @@ $("format").addEventListener("change",updateOptions);
 updateOptions();
 $("copy-ocr").disabled=true;
 function clearOutput(){outputEpoch++;outputModel=null;list("output",[]);}
+function closePreview(){previewEpoch++;$("image-preview").hidden=true;$("image-preview-photo").removeAttribute("src");$("image-preview-info").textContent="";}
+$("close-image-preview").addEventListener("click",closePreview);
 function resetSelection(){
- token=null;hasImages=false;selectionModel=null;viewEpoch++;
+ closePreview();token=null;hasImages=false;selectionModel=null;viewEpoch++;
  list("files",[]);clearOutput();resetOcr();
 }
 function applySelection(selection){
  if(typeof selection?.token!=="string"||!Array.isArray(selection.files)||!selection.files.every(f=>typeof f?.path==="string")){resetSelection();throw Error("Invalid image selection");}
- token=selection.token;hasImages=selection.files.length>0;selectionModel=selection;viewEpoch++;
+ closePreview();token=selection.token;hasImages=selection.files.length>0;selectionModel=selection;viewEpoch++;
  clearOutput();resetOcr();renderSelection();status(selection.files.length+" images selected");
 }
 function renderSelection(){
@@ -87,8 +89,21 @@ function renderSelection(){
     try{applySelection(await invoke("edit_image_batch",{expectedToken:reviewed,index,operation}));}
     catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
    }));li.append(b);
-  }return li;
+  }
+  const preview=document.createElement("button");preview.type="button";preview.textContent="Preview";preview.addEventListener("click",()=>run(()=>inspectImage(reviewed,epoch,index)));li.append(preview);return li;
  }));
+}
+async function inspectImage(reviewed,epoch,index){
+ if(reviewed!==token||epoch!==viewEpoch||document.hidden)return;
+ closePreview();const request=previewEpoch;
+ const current=()=>request===previewEpoch&&reviewed===token&&epoch===viewEpoch&&!document.hidden;
+ try{
+  const result=await invoke("preview_image_file",{expectedToken:reviewed,index});
+  if(!current())return;
+  if(!Number.isSafeInteger(result?.width)||result.width<1||!Number.isSafeInteger(result.height)||result.height<1||!Number.isSafeInteger(result.input_bytes)||result.input_bytes<1||typeof result.thumbnail!=="string"||result.thumbnail.length>700000||!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(result.thumbnail))throw Error("Invalid image preview");
+  $("image-preview-info").textContent=selectionModel.files[index].path+" · "+result.width+" × "+result.height+" · "+sizeLabel(result.input_bytes);
+  $("image-preview-photo").src=result.thumbnail;$("image-preview").hidden=false;
+ }catch(e){if(current()){closePreview();status(String(e));}}
 }
 function expected(){if(!hasImages||token===null)throw Error("Choose or reload images first");return token;}
 function list(id,values){$(id).replaceChildren(...values.map(v=>{const li=document.createElement("li");li.textContent=v;return li;}));}
@@ -160,7 +175,7 @@ $("copy-ocr").addEventListener("click",()=>run(async()=>{
 // Recreating the DOM revokes detached controls without restarting a job or
 // rotating the native batch revision (which would discard completed output).
 document.addEventListener("visibilitychange",()=>{
- viewEpoch++;
+ viewEpoch++;closePreview();
  renderSelection();renderOutput();renderOcr();
  $("status").textContent=document.hidden?"Image tools hidden":statusMessage;
  updateControls();

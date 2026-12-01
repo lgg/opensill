@@ -225,6 +225,34 @@ fn load_local_image(path:&Path)->Result<(image::DynamicImage,u64),String>{
     if !actual.is_file(){return Err("Image no longer available locally".into());}
     images::load_with_size(&actual)
 }
+#[derive(Serialize)]
+pub struct ImagePreview{width:u32,height:u32,input_bytes:u64,thumbnail:String}
+fn preview_image(path:&Path)->Result<ImagePreview,String>{
+    use base64::{engine::general_purpose::STANDARD,Engine};
+    let (image,input_bytes)=load_local_image(path)?;
+    let (width,height)=(image.width(),image.height());
+    let preview=if width<=360&&height<=220{image}else{image.thumbnail(360,220)};
+    // Down-convert to RGBA8 before encoding so 16-bit input cannot inflate
+    // a small UI thumbnail. Return only a bounded local PNG data URI.
+    let bytes=images::encode(&image::DynamicImage::ImageRgba8(preview.to_rgba8()),"png",100)?;
+    if bytes.len()>512*1024{return Err("Image preview exceeds size limit".into());}
+    Ok(ImagePreview{width,height,input_bytes,thumbnail:format!("data:image/png;base64,{}",STANDARD.encode(bytes))})
+}
+#[tauri::command]
+pub async fn preview_image_file(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize)->Result<ImagePreview,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let state=app.state::<Files>();let batch=state.checked(&expected_token)?;
+        let path=batch.paths.get(index).ok_or("Image index unavailable")?;
+        let preview=preview_image(path)?;
+        crate::require_utility(&app,&window,"utility-files")?;
+        ensure_batch_revision(state.revision()?,batch.revision)?;
+        Ok(preview)
+    }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String,operation_id:String)->Result<ImageOutput,String>{
     crate::require_utility(&app,&window,"utility-files")?;
@@ -322,6 +350,20 @@ pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_to
 #[cfg(test)]
 mod image_size_tests{
     use super::*;
+    #[test]fn preview_reads_original_dimensions_and_encodes_only_bounded_local_thumbnail(){
+        use base64::{engine::general_purpose::STANDARD,Engine};
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("input.png");
+        let bytes=images::encode(&image::DynamicImage::new_rgba8(720,440),"png",100).unwrap();
+        std::fs::write(&path,&bytes).unwrap();
+        let preview=preview_image(&path).unwrap();
+        assert_eq!((preview.width,preview.height,preview.input_bytes),(720,440,bytes.len() as u64));
+        let encoded=STANDARD.decode(preview.thumbnail.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        let img=image::load_from_memory(&encoded).unwrap();
+        assert_eq!((img.width(),img.height()),(360,220));
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        std::fs::write(&path,b"invalid image").unwrap();assert!(preview_image(&path).is_err());
+    }
     #[test]fn records_encoded_input_size_and_committed_output_metadata(){
         let dir=tempfile::tempdir().unwrap();
         let image=image::DynamicImage::new_rgba8(16,8);
