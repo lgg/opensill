@@ -122,25 +122,26 @@ function render() {
     const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,expectedSequence=snapshot.sequence??null,path=text.trim().replace(/^"(.*)"$/,"$1");
     const sourceAtRender=snapshot.source,expectedContext=signature;
     const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
+    const native=async baseline=>{const status=await invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)});if(status)$("status").textContent=status;};
     const work={
-      copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
-      translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
-      ai:()=>invoke("show_ai",{text,instruction:a.value||null}),
-      open_link:()=>invoke("open_link",{text}),qr:()=>invoke("show_qr",{text}),
+      copy:native,
+      translate:native,
+      ai:native,
+      open_link:native,qr:native,
       shorten:async baseline=>{$("status").textContent=await invoke("shorten_url",{provider:a.value,expectedContext,expectedVersion:outputVersion(baseline)});},
-      git_hub:()=>invoke("open_link",{text:a.value}),
+      git_hub:native,
       explorer:()=>invoke("explorer_paths",{targetToken:targetTokenAtRender}),
       clipboard_files:()=>invoke("clipboard_paths",{expectedSequence}),
-      copy_paths:()=>invoke("copy_text",{text:paths.join("\n")}),
+      copy_paths:native,
       images:()=>invoke("context_images",{paths:a.value==="clipboard"?paths:[path]}),
       clipboard_image:()=>invoke("clipboard_image_tools",{expectedSequence}),
       save_image:async()=>{const file=await invoke("save_clipboard_image",{expectedSequence});$("status").textContent=file?"Saved: "+file:"Cancelled";},
-      open_folder:()=>invoke("open_folder",{text:path}),
-      reveal:()=>invoke("reveal_path",{text:path}),
-      open_document:()=>invoke("open_document",{text:path}),
-      terminal_here:()=>invoke("terminal_here",{text:path}),
-      transform:baseline=>change(a.value,text,outputVersion(baseline)),
-      terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text,targetToken:targetTokenAtRender})?"PowerShell launched":"Cancelled";}
+      open_folder:native,
+      reveal:native,
+      open_document:native,
+      terminal_here:native,
+      transform:native,
+      terminal:native,
     }[a.id];
     if(work)button(a.label,work,a.id+":"+a.value);
   }
@@ -155,11 +156,6 @@ function updateWidgets(){
  }
 }
 function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
-async function change(action,text,expectedVersion) {
-  const result = await invoke("transform_text",{action,text});
-  if(action==="json_validate"){$("status").textContent=result;return;}
-  $("status").textContent=await invoke("publish_computed_text",{text:result,expectedVersion});
-}
 function applyProfile(p){
   const key=JSON.stringify(p);if(key===configKey)return false;
   configKey=key;profile=p;document.body.dataset.theme=p.theme;

@@ -61,12 +61,6 @@ impl AiState{
 pub struct Seed{pub text:String,pub instruction:String,pub editor_token:String}
 #[derive(Serialize)]
 pub struct AiResult{pub token:String,pub text:String}
-#[tauri::command]
-pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String,instruction:Option<String>)->Result<(),String>{
-    let monitor=crate::utility::anchor(&app,Some(&window));
-    crate::panel_context::require_widget(&app,&window,|p|p.show_context)?;
-    show_ai_with_instruction(app,monitor,text,instruction.unwrap_or_default(),None).await
-}
 pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String,review:Option<(tauri::WebviewWindow,crate::actions::ReviewGuard)>)->Result<(),String>{
     if text.trim().is_empty()||text.len()>64*1024||instruction.len()>4096{return Err("Choose text up to 64 KB and instruction up to 4 KB".into());}
     let lease=app.state::<AiState>().1.acquire()?;

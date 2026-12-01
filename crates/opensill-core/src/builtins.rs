@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="snake_case")]
 pub enum Group{Text,Links,Files,Developer,Ai}
-#[derive(Clone,Copy,Debug,Serialize,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="snake_case")]
 pub enum Id{Copy,Translate,Ai,OpenLink,Qr,Shorten,GitHub,Explorer,ClipboardFiles,CopyPaths,Images,ClipboardImage,SaveImage,OpenFolder,Reveal,OpenDocument,TerminalHere,Transform,Terminal}
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]

@@ -63,33 +63,89 @@ async fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState
     tauri::async_runtime::spawn_blocking(move||history.capture_transition(||{state.set_enabled(enabled);Ok(())})).await.map_err(|e|e.to_string())?
 }
 
+/// Native dispatch for built-ins. The webview sends only the reviewed action ID,
+/// value and snapshot identity; selected text and paths are resolved in Rust.
 #[tauri::command]
-async fn open_link(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
-    let browser=prefs.shared().0.browser.clone();
+async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensill_core::builtins::Id,value:String,expected_context:String,expected_version:Option<clipboard::Version>)->Result<String,String>{
+    use opensill_core::builtins::Id;
+    let (prefs,revision)=app.state::<settings::Preferences>().shared();
+    let mut review=actions::ReviewGuard::builtin(&app,revision);
+    let baseline=clipboard::version();
+    let context=panel_context::checked_builtin_context(&app,&window,&expected_context,id,&value)?;
+    review.bind_snapshot(&context.snapshot);review.check(&app,&window)?;
+    let snapshot=context.snapshot;
+    let version=expected_version.filter(|v|baseline.as_ref()==Some(v)&&clipboard::version().as_ref()==Some(v)
+        &&(snapshot.source!="clipboard"||snapshot.sequence==Some(v.sequence)));
     let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||open_browser(safe_http_url(&text)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
+    match id{
+        Id::Ai=>{
+            ai::show_ai_with_instruction(app,monitor,snapshot.text,value,Some((window,review))).await?;
+            Ok(String::new())
+        }
+        Id::Terminal=>{
+            let ran=confirm_terminal_reviewed(app,window,snapshot.text,context.target_token,Some(review)).await?;
+            Ok(if ran{"PowerShell launched"}else{"Cancelled"}.into())
+        }
+        Id::Shorten|Id::Explorer|Id::ClipboardFiles|Id::Images|Id::ClipboardImage|Id::SaveImage=>Err("Use the specialized native action handler".into()),
+        _=>tauri::async_runtime::spawn_blocking(move||{
+            panel_context::checked_builtin_context(&app,&window,&expected_context,id,&value)?;
+            review.check(&app,&window)?;
+            let position=||launch::position(&app,monitor.clone());
+            let text=&snapshot.text;
+            match id{
+                Id::Copy|Id::CopyPaths=>{
+                    let output=if id==Id::Copy{text.clone()}else{snapshot.files.join("\n")};
+                    review.check(&app,&window)?;
+                    clipboard_write::text(output)?;Ok("Copied".into())
+                }
+                Id::Translate=>{
+                    let url=translation_url(text,&value)?;
+                    review.check(&app,&window)?;
+                    open_browser(url,&prefs.browser,position())?;Ok("Opened Google Translate".into())
+                }
+                Id::OpenLink|Id::GitHub=>{
+                    let url=safe_http_url(if id==Id::GitHub{&value}else{text})?;
+                    review.check(&app,&window)?;
+                    open_browser(url,&prefs.browser,position())?;Ok("Opened URL".into())
+                }
+                Id::Qr=>{show_qr(&app,monitor.clone(),text)?;Ok(String::new())}
+                Id::OpenFolder=>{
+                    let path=existing_local_path(text)?;let directory=local_directory_for(&path)?;
+                    review.check(&app,&window)?;
+                    shell_open::folder(directory,position())?;Ok("Opened folder".into())
+                }
+                Id::Reveal=>{reveal_local(text,position())?;Ok("Revealed path".into())}
+                Id::TerminalHere=>{terminal_here_local(text,position())?;Ok("PowerShell launched".into())}
+                Id::OpenDocument=>{
+                    let path=existing_local_path(text)?;let reviewed=files::checked_document(&path)?;
+                    if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
+                    review.check(&app,&window)?;
+                    shell_open::document(path,reviewed,position())?;Ok("Opened document".into())
+                }
+                Id::Transform=>{
+                    let output=transform(text,&value)?;
+                    review.check(&app,&window)?;
+                    if value=="json_validate"{return Ok(output);}
+                    let _lease=app.state::<ActionResult>().1.acquire()?;
+                    let status=match clipboard_write::text_if_unchanged(&output,version){
+                        Ok(true)=>return Ok("Result copied to clipboard".to_owned()),
+                        Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
+                        Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",
+                    };
+                    review.check(&app,&window)?;
+                    actions::show_result(&app,monitor.clone(),output)?;Ok(status.into())
+                }
+                _=>Err("Invalid native action".into()),
+            }
+        }).await.map_err(|e|e.to_string())?,
+    }
 }
+
 fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>)->Result<(),String>{
     if browser.trim().is_empty(){return shell_open::url(url,position);}
     let path=std::path::Path::new(browser);
     let cwd=local_path::executable_directory(path)?;
     launch::spawn(path,Some(&cwd),&[&url],false,position)
-}
-#[tauri::command]
-async fn translate(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,target:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
-    let browser=prefs.shared().0.browser.clone();
-    let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||open_browser(translation_url(&text,&target)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn open_folder(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
-    let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||{
-        let p=existing_local_path(&text)?;
-        // Open a directory or its parent, never execute a selected file.
-        let dir=local_directory_for(&p)?;
-        shell_open::folder(dir,launch::position(&app,monitor))
-    }).await.map_err(|e|e.to_string())?
 }
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
     let text=opensill_core::unquote_path(text);
@@ -106,6 +162,7 @@ fn local_directory_for(path:&std::path::Path)->Result<std::path::PathBuf,String>
 }
 #[tauri::command]
 async fn reveal_path(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    require_utility_label(window.label(),"utility-files")?;
     let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||reveal_local(&text,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
@@ -115,22 +172,6 @@ fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     if path.is_dir(){return shell_open::folder(directory,position);}
     shell_open::reveal(path,position)
 }
-#[tauri::command]
-async fn open_document(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
-    let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||{
-        let path=existing_local_path(&text)?;
-        // Never use the shell to launch unknown types, executables, scripts or shortcuts.
-        let reviewed=files::checked_document(&path)?;
-        if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok(());}
-        shell_open::document(path,reviewed,launch::position(&app,monitor))
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn terminal_here(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
-    let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||terminal_here_local(&text,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
-}
 fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let cwd=local_directory_for(&path)?;
@@ -138,36 +179,11 @@ fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position)
 }
 #[tauri::command]
-async fn transform_text(text:String,action:String)->Result<String,String>{
-    tauri::async_runtime::spawn_blocking(move||transform(&text,&action)).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn copy_text(text: String) -> Result<(), String> {
+async fn copy_text(window:tauri::WebviewWindow,text: String) -> Result<(), String> {
+    require_utility_label(window.label(),"utility-settings")?;
     tauri::async_runtime::spawn_blocking(move || {
         clipboard_write::text(text)
     }).await.map_err(|e| e.to_string())?
-}
-/// Keep computed results available without replacing a clipboard item that
-/// arrived while a transformation or external request was running.
-#[tauri::command]
-async fn publish_computed_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,expected_version:Option<clipboard::Version>)->Result<String,String>{
-    if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized result".into());}
-    let monitor=utility::anchor(&app,Some(&window));
-    let lease=app.state::<ActionResult>().1.acquire()?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=lease;
-        let status=match clipboard_write::text_if_unchanged(&text,expected_version){
-            Ok(true)=>return Ok("Result copied to clipboard".to_owned()),
-            Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
-            Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",
-        };
-        actions::show_result(&app,monitor,text)?;
-        Ok(status.to_owned())
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn make_qr(text: String) -> Result<String, String> {
-    opensill_core::qr_svg(&text)
 }
 
 fn terminal(text:String,cwd:std::path::PathBuf,position:Option<(i32,i32)>)->Result<(),String>{
@@ -205,6 +221,8 @@ fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,Strin
 
 #[tauri::command]
 async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, text: String,target_token:Option<String>) -> Result<bool, String> {
+    require_utility_label(window.label(),"utility-desktop")?;
+    if target_token.is_some(){return Err("Desktop commands cannot select an external target".into());}
     confirm_terminal_reviewed(app,window,text,target_token,None).await
 }
 pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,target_token:Option<String>,review:Option<actions::ReviewGuard>)->Result<bool,String>{
@@ -251,13 +269,11 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
 
 #[derive(Default)]
 struct QrPreview(Mutex<Option<String>>,utility::Busy);
-#[tauri::command]
-async fn show_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|p|p.show_context)?;
-    let svg=opensill_core::qr_svg(&text)?;
+fn show_qr(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>,text:&str)->Result<(),String>{
+    let svg=opensill_core::qr_svg(text)?;
     let _lease=app.state::<QrPreview>().1.acquire()?;
     *app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?=Some(svg);
-    if let Err(e)=utility::show(&app,utility::anchor(&app,Some(&window)),"utility-qr","qr.html","OpenSill — QR",300.,330.,true){
+    if let Err(e)=utility::show(app,monitor,"utility-qr","qr.html","OpenSill — QR",300.,330.,true){
         *app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner())=None;return Err(e);
     }
     Ok(())
@@ -753,7 +769,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, publish_computed_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_set, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::edit_image_batch, files::cancel_image_operation, files::process_images, ai::show_ai, ai::show_ai_settings, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::selected_path_action, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, reveal_path, copy_text, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_set, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::edit_image_batch, files::cancel_image_operation, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::selected_path_action, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
