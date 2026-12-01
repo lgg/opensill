@@ -23,6 +23,18 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
         None=>WebviewWindowBuilder::new(app,label,WebviewUrl::App(page.into()))
             .title(title).inner_size(width,height).visible(false).build().map_err(|e|e.to_string())?,
     };
+    let result=place(&w,monitor,width,height,reload,is_new);
+    // A partially initialized window must not remain hidden forever, nor
+    // display the old page after a failed payload reload. Preserve existing
+    // non-reloaded editors because they can contain unsaved user changes.
+    if result.is_err()&&discard_failed_window(is_new,reload){
+        let _=w.hide();
+        if let Err(e)=w.destroy(){eprintln!("Failed utility cleanup ({label}): {e}");}
+    }
+    result
+}
+fn discard_failed_window(is_new:bool,reload:bool)->bool{is_new||reload}
+fn place(w:&WebviewWindow,monitor:Option<Monitor>,width:f64,height:f64,reload:bool,is_new:bool)->Result<(),String>{
     if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
     // An existing editor already on its invoking monitor should not lose
     // user-chosen dimensions, placement or maximized state on every open.
@@ -92,6 +104,12 @@ mod tests{
         assert!(!contains_window(work,Rect{x:-100,y:0,width:500,height:500}));
         assert!(!contains_window(work,Rect{x:-1700,y:0,width:500,height:500}));
         assert!(!contains_window(work,Rect{x:-100,y:0,width:0,height:0}));
+    }
+    #[test]fn failed_window_cleanup_preserves_existing_editors_only(){
+        assert!(!discard_failed_window(false,false));
+        assert!(discard_failed_window(true,false));
+        assert!(discard_failed_window(false,true));
+        assert!(discard_failed_window(true,true));
     }
     #[test]fn lease_blocks_until_dropped(){
         let busy=Busy::default();let copy=busy.clone();let lease=busy.acquire().unwrap();

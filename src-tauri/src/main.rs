@@ -226,7 +226,10 @@ async fn show_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->
     let svg=opensill_core::qr_svg(&text)?;
     let _lease=app.state::<QrPreview>().1.acquire()?;
     *app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?=Some(svg);
-    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-qr","qr.html","OpenSill — QR",300.,330.,true)
+    if let Err(e)=utility::show(&app,utility::anchor(&app,Some(&window)),"utility-qr","qr.html","OpenSill — QR",300.,330.,true){
+        *app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner())=None;return Err(e);
+    }
+    Ok(())
 }
 #[tauri::command]
 fn qr_data(state: tauri::State<'_, QrPreview>) -> Result<String,String> {

@@ -17,7 +17,10 @@ pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window
     if text.trim().is_empty()||text.len()>64*1024||instruction.len()>4096{return Err("Choose text up to 64 KB and instruction up to 4 KB".into());}
     let _lease=app.state::<AiState>().1.acquire()?;
     *app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?=(text,instruction);
-    crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true)
+    if let Err(e)=crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true){
+        app.state::<AiState>().clear();return Err(e);
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn ai_seed(state:tauri::State<'_,AiState>)->Seed{let (text,instruction)=state.0.lock().unwrap_or_else(|e|e.into_inner()).clone();Seed{text,instruction}}

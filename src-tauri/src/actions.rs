@@ -172,7 +172,10 @@ fn decode_http_text(data:Vec<u8>)->Result<String,String>{
 fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
-    crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true)
+    if let Err(e)=crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true){
+        state.0.lock().unwrap_or_else(|e|e.into_inner()).clear();return Err(e);
+    }
+    Ok(())
 }
 
 #[tauri::command]
