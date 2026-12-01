@@ -19,6 +19,22 @@ impl Files{
         value.revision=batch.revision.wrapping_add(1);
         let selection=value.selection();*batch=value;Ok(selection)
     }
+    fn begin_ocr(&self,expected:&str)->Result<(FileBatch,String),String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision.to_string()!=expected||batch.paths.is_empty(){return Err("Image selection changed. Reload images before OCR.".into());}
+        batch.ocr_epoch=batch.ocr_epoch.wrapping_add(1);batch.ocr_result=None;
+        let token=batch.ocr_token();Ok((batch.clone(),token))
+    }
+    fn publish_ocr(&self,token:&str,text:&str)->Result<(),String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.ocr_token()!=token||batch.paths.is_empty(){return Err("Image selection changed or window closed; OCR cancelled".into());}
+        batch.ocr_result=(!text.trim().is_empty()).then(||Arc::<str>::from(text));
+        Ok(())
+    }
+    fn checked_ocr(&self,token:&str)->Result<Option<Arc<str>>,String>{
+        let batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        Ok(if batch.ocr_token()==token{batch.ocr_result.clone()}else{None})
+    }
     fn checked(&self,expected:&str)->Result<FileBatch,String>{
         let batch=self.0.lock().map_err(|_|"Files unavailable")?;
         if batch.revision.to_string()!=expected{return Err("Image selection changed. Reload images before processing.".into());}
@@ -27,9 +43,10 @@ impl Files{
     }
 }
 #[derive(Clone,Default)]
-struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>,revision:u64}
+struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>,revision:u64,ocr_epoch:u64,ocr_result:Option<Arc<str>>}
 impl FileBatch{
     fn local(paths:Vec<PathBuf>)->Self{Self{paths,..Default::default()}}
+    fn ocr_token(&self)->String{format!("{:016x}:{:016x}",self.revision,self.ocr_epoch)}
     fn selection(&self)->ImageSelection{ImageSelection{files:info(&self.paths),token:self.revision.to_string()}}
 }
 #[derive(Serialize)]
@@ -57,8 +74,8 @@ pub struct FileFailure{file:String,error:String}
 #[derive(Default,Serialize)]
 pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool}
 #[tauri::command]
-pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,quality:u8,expected_token:String)->Result<ImageOutput,String>{
-    images::validate_resize(width,height)?;
+pub async fn process_images(app:AppHandle,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String)->Result<ImageOutput,String>{
+    let bounds=if resize_enabled{images::validate_resize(width,height)?;Some((width,height))}else{None};
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
@@ -79,7 +96,7 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
             let pages=paths.iter().map(|p|{
                 current()?;
                 if !local(p)||!p.is_file(){return Err(format!("Image no longer available locally: {}",p.display()));}
-                images::load(p).and_then(|img|images::resize(img,width,height)).map_err(|e|format!("{}: {e}",p.display()))
+                images::load(p).and_then(|img|images::prepare(img,bounds)).map_err(|e|format!("{}: {e}",p.display()))
             });
             let bytes=images::pdf_iter(paths.len(),pages,quality)?;
             output.saved.push(write_new_checked(&folder,"OpenSill","pdf",&bytes,&current)?);
@@ -88,7 +105,7 @@ pub async fn process_images(app:AppHandle,format:String,width:u32,height:u32,qua
                 if current().is_err(){output.cancelled=true;break;}
                 let result=(||->Result<String,String>{
                     if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
-                    let img=images::resize(images::load(p)?,width,height)?;
+                    let img=images::prepare(images::load(p)?,bounds)?;
                     let bytes=images::encode(&img,&format,quality)?;
                     let stem=p.file_stem().unwrap_or_default().to_string_lossy();
                     write_new_checked(&folder,&format!("{stem}-opensill"),&format,&bytes,&current)
@@ -163,7 +180,7 @@ mod tests{
 }
 
 #[derive(Default,Serialize)]
-pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>}
+pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>,token:Option<String>}
 const OCR_LIMIT:usize=256*1024;
 fn ocr_timeout(elapsed:std::time::Duration)->Result<std::time::Duration,String>{
     use std::time::Duration;
@@ -194,12 +211,11 @@ pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOu
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let batch=app.state::<Files>().checked(&expected_token)?;let paths=&batch.paths;
-        if paths.is_empty(){return Err("Choose images first".into());}
+        let (batch,token)=app.state::<Files>().begin_ocr(&expected_token)?;let paths=&batch.paths;
         let mut worker=crate::winrt_worker::Worker::default();
         let start=std::time::Instant::now();
         let cancelled=||app.state::<Files>().revision().ok()!=Some(batch.revision);
-        let result=ocr_batch(paths,|path|{
+        let mut result=ocr_batch(paths,|path|{
             if cancelled(){return Err("Image window closed; OCR cancelled".into());}
             ocr_timeout(start.elapsed())?;
             if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
@@ -210,7 +226,18 @@ pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOu
             Ok(text)
         });
         if cancelled(){return Err("Image window closed; OCR cancelled".into());}
-        Ok(result)
+        app.state::<Files>().publish_ocr(&token,&result.text)?;
+        result.token=Some(token);Ok(result)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn copy_ocr_text(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can copy its OCR result".into());}
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let Some(text)=app.state::<Files>().checked_ocr(&expected_token)? else{return Ok(false);};
+        crate::clipboard_write::text(text.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]
@@ -528,5 +555,30 @@ mod revision_tests{
         assert!(state.checked(&first.token).is_err());
         assert_eq!(state.checked(&second.token).unwrap().paths,vec![PathBuf::from("second.png")]);
         state.clear();assert!(state.checked(&second.token).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ocr_identity_tests{
+    use super::*;
+    #[test]fn ocr_result_identity_changes_even_when_the_batch_is_unchanged(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["a.png".into()])).unwrap();
+        let (_,first)=state.begin_ocr(&selection.token).unwrap();
+        assert!(state.checked_ocr(&first).unwrap().is_none());
+        state.publish_ocr(&first,"a\r\nb").unwrap();
+        assert_eq!(state.checked_ocr(&first).unwrap().as_deref(),Some("a\r\nb"));
+        let (_,next)=state.begin_ocr(&selection.token).unwrap();assert_ne!(next,first);
+        assert!(state.checked_ocr(&first).unwrap().is_none());assert!(state.publish_ocr(&first,"late").is_err());
+        state.publish_ocr(&next,"new").unwrap();
+        assert_eq!(state.checked_ocr(&next).unwrap().as_deref(),Some("new"));
+        state.clear();assert!(state.checked_ocr(&next).unwrap().is_none());assert!(state.publish_ocr(&next,"late").is_err());
+    }
+    #[test]fn empty_ocr_and_replaced_batches_cannot_be_copied(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["a.png".into()])).unwrap();
+        let (_,token)=state.begin_ocr(&selection.token).unwrap();
+        state.publish_ocr(&token," \r\n").unwrap();assert!(state.checked_ocr(&token).unwrap().is_none());
+        let next=state.replace(FileBatch::local(vec!["b.png".into()])).unwrap();
+        assert!(state.begin_ocr(&selection.token).is_err());
+        let (_,other)=state.begin_ocr(&next.token).unwrap();assert_ne!(token,other);
     }
 }

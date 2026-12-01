@@ -46,6 +46,10 @@ pub fn validate_resize(max_width:u32,max_height:u32)->Result<(),String>{
     if !(1..=16000).contains(&max_width)||!(1..=16000).contains(&max_height)||u64::from(max_width)*u64::from(max_height)>MAX_PIXELS{return Err("Invalid output size".into());}
     Ok(())
 }
+/// Format conversion/compression does not implicitly rescale a source.
+pub fn prepare(img:DynamicImage,bounds:Option<(u32,u32)>)->Result<DynamicImage,String>{
+    match bounds{Some((width,height))=>resize(img,width,height),None=>Ok(img)}
+}
 pub fn resize(img:DynamicImage,max_width:u32,max_height:u32)->Result<DynamicImage,String>{
     validate_resize(max_width,max_height)?;
     if img.width()<=max_width&&img.height()<=max_height{return Ok(img);}
@@ -188,5 +192,17 @@ mod output_budget_tests{
             let offset:usize=line[..10].parse().unwrap();
             assert!(b[offset..].starts_with(format!("{} 0 obj\n",i+1).as_bytes()));
         }
+    }
+}
+
+#[cfg(test)]
+mod optional_resize_tests{
+    use super::*;
+    #[test]fn conversion_can_preserve_dimensions_and_resize_is_explicit(){
+        let image=DynamicImage::new_rgba8(320,200);
+        assert_eq!(prepare(image.clone(),None).unwrap().dimensions(),(320,200));
+        assert_eq!(prepare(image.clone(),Some((160,160))).unwrap().dimensions(),(160,100));
+        assert_eq!(prepare(image.clone(),Some((640,640))).unwrap().dimensions(),(320,200));
+        assert!(prepare(image,Some((0,160))).is_err());
     }
 }
