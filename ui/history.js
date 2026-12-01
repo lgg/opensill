@@ -132,7 +132,10 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!storageAvailable||!policyKnown)return;
  if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
  const policy={max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)};
- policyKnown=false;setStorageControls(true);revision=null;
+ // A smaller retention budget may invalidate any displayed row or detail.
+ // Do not retain the old private data while a cleanup is running or after
+ // a partial persistence failure. A successful read must repopulate it.
+ policyKnown=false;setStorageControls(true);invalidateRows();
  try{await invoke("save_history_policy",{policy});}
  catch(e){try{await loadPolicy();}catch(_){}throw e;}
  await loadPolicy();await load();$("status").textContent="Retention settings saved";

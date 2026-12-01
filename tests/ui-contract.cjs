@@ -320,14 +320,15 @@ async function historySmoke(page){
  await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
- let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32};
+ let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});
    if(cmd==="history_available"){if(availableFails)throw Error("IPC unavailable");return true;}
    if(cmd==="history_revision")return "1";
    if(cmd==="history_enabled")return true;
-   if(cmd==="history_entries")return [];
+   if(cmd==="history_entries")return [{id:9,kind:"text",preview:"retention-sensitive",copied_at:1}];
+   if(cmd==="history_detail")return {text:"retention-sensitive",files:[],formats:["Text"],thumbnail:null,image_error:null};
    if(cmd==="history_policy"){if(policyFails)throw Error("policy unavailable");return policy;}
-   if(cmd==="save_history_policy"){policy=args.policy;if(saveFails)throw Error("cleanup failed");}
+   if(cmd==="save_history_policy"){policy=args.policy;if(holdSave)await new Promise(r=>finishSave=r);if(saveFails)throw Error("cleanup failed");}
  }}},confirm:()=>true};
  new Function("window","document","setInterval",page.js)(recoveryWindow,recovery.document,fn=>recoveryIntervals.push(fn));await settle();
  ensure(recovery.nodes.get("save-limits").disabled,"initial IPC failure enabled retention save");
@@ -340,9 +341,16 @@ async function historySmoke(page){
  recovery.nodes.get("max-items").value="40";
  await recoveryIntervals[0]();await settle();
  ensure(String(recovery.nodes.get("max-items").value)==="40","ordinary poll overwrote unsaved limits");
- await recovery.nodes.get("retention").events.submit({preventDefault(){}});await settle();
+ await recovery.nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ ensure(!recovery.nodes.get("detail").hidden,"retention test detail not loaded");
+ holdSave=true;const saving=recovery.nodes.get("retention").events.submit({preventDefault(){}});await settle();
+ ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden&&recovery.nodes.get("detail-text").textContent==="","pending retention cleanup retained old private data");
+ finishSave();await saving;await settle();
  ensure(String(recovery.nodes.get("max-items").value)==="40"&&!recovery.nodes.get("save-limits").disabled&&recovery.nodes.get("status").textContent.includes("cleanup failed"),"partial persistence not reconciled");
- return 38;
+ ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden,"failed retention cleanup exposed old rows");
+ holdSave=false;saveFails=false;await recoveryIntervals[0]();await settle();
+ ensure(recovery.nodes.get("entries").children.length===1,"successful history read after failed cleanup did not recover");
+ return 42;
 }
 async function settingsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));

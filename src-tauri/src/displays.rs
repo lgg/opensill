@@ -15,6 +15,22 @@ impl DisplayState {
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
     pub fn usable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&visible_status(&d.panel_status))}
     fn invalidate_identities(&self){self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();}
+    // Keep known monitor IDs for the settings editor, but never authorize
+    // context or target actions from an inventory we cannot currently verify.
+    fn invalidate_inventory(&self){
+        let mut displays=self.displays.lock().unwrap_or_else(|e|e.into_inner());
+        for d in displays.iter_mut(){d.focused=false;d.panel_status="monitor inventory unavailable".into();}
+    }
+    fn unavailable(&self,app:&AppHandle){
+        self.invalidate_inventory();
+        for (label,panel) in app.webview_windows(){
+            if label.starts_with("panel-"){
+                app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                let _=panel.set_focusable(false);
+            }
+        }
+        if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){self.request_recovery(app);}
+    }
     fn identity(&self,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
         let key=(name.to_owned(),x,y,w,h);
         let mut ids=self.identities.lock().unwrap_or_else(|e|e.into_inner());
@@ -77,11 +93,11 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     let state=app.state::<DisplayState>();
     let monitors = match app.available_monitors(){
         Ok(monitors)=>monitors,
-        Err(e)=>{if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){state.request_recovery(app);}return Err(e);}
+        Err(e)=>{state.unavailable(app);return Err(e);}
     };
     // A transient empty enumeration during sleep/docking must not destroy all windows.
     if monitors.is_empty(){
-        if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){state.request_recovery(app);}
+        state.unavailable(app);
         return Ok(());
     }
     let settings=app.state::<Preferences>().shared().0;
@@ -226,6 +242,17 @@ mod recovery_tests{
             assert_eq!(state.usable("panel-a"),visible_status(status));
             assert!(!state.usable("panel-b"));
         }
+    }
+    #[test]fn unavailable_inventory_revokes_context_but_preserves_display_identity(){
+        let state=DisplayState::default();
+        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),width:1920,height:1080,scale:1.,focused:true,panel_status:"visible".into()};
+        *state.displays.lock().unwrap()=vec![display.clone()];
+        assert!(state.usable("panel-a")&&state.focused("panel-a"));
+        state.invalidate_inventory();
+        assert!(!state.usable("panel-a")&&!state.focused("panel-a"));
+        let known=state.list();assert_eq!(known.len(),1);assert_eq!(known[0].id,"panel-a");
+        *state.displays.lock().unwrap()=vec![display];
+        assert!(state.usable("panel-a")&&state.focused("panel-a"));
     }
     #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
         assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
