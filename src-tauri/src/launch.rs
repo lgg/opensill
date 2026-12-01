@@ -89,7 +89,9 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     let mut process:PROCESS_INFORMATION=unsafe{std::mem::zeroed()};
     let flags=if console{CREATE_NEW_CONSOLE}else{0};
     // Explicit executable, mutable command line, no inherited handles and
-    // no shell. Close both handles immediately; the child owns its lifetime.
+    // no shell. The child owns its lifetime; retain its process handle only
+    // while a bounded GUI placement worker needs to verify its identity.
+    let input_baseline=if !console&&position.is_some(){placement::last_input()}else{None};
     let ok=unsafe{CreateProcessW(application.as_ptr(),line.as_mut_ptr(),null(),null(),0,
         flags,null(),directory.as_ref().map_or(null(),|p|p.as_ptr()),&startup,&mut process)};
     if ok==0{return Err(std::io::Error::last_os_error().to_string());}
@@ -99,7 +101,7 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     use std::os::windows::io::FromRawHandle;
     let handle=unsafe{std::os::windows::io::OwnedHandle::from_raw_handle(process.hProcess)};
     if !console{
-        if let Some(point)=position{placement::schedule(handle,process.dwProcessId,point);return Ok(());}
+        if let (Some(point),Some(baseline))=(position,input_baseline){placement::schedule(handle,process.dwProcessId,point,baseline);return Ok(());}
     }
     drop(handle);
     Ok(())
@@ -139,17 +141,21 @@ mod placement{
     use std::{os::windows::io::{AsRawHandle,OwnedHandle},sync::atomic::{AtomicUsize,Ordering},time::{Duration,Instant}};
     use windows_sys::Win32::{Foundation::{HWND,LPARAM,POINT,RECT,WAIT_TIMEOUT},
         Graphics::Gdi::{MonitorFromPoint,MonitorFromWindow,GetMonitorInfoW,MONITORINFO,MONITOR_DEFAULTTONULL},
-        System::Threading::WaitForSingleObject,UI::WindowsAndMessaging::*};
+        System::Threading::WaitForSingleObject,UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::{GetLastInputInfo,LASTINPUTINFO}}};
     static ACTIVE:AtomicUsize=AtomicUsize::new(0);
     struct Slot;
     impl Drop for Slot{fn drop(&mut self){ACTIVE.fetch_sub(1,Ordering::AcqRel);}}
-    pub(super) fn schedule(process:OwnedHandle,pid:u32,point:(i32,i32)){
+    pub(super) fn last_input()->Option<u32>{
+        let mut info=LASTINPUTINFO{cbSize:std::mem::size_of::<LASTINPUTINFO>() as u32,dwTime:0};
+        if unsafe{GetLastInputInfo(&mut info)}==0{None}else{Some(info.dwTime)}
+    }
+    pub(super) fn schedule(process:OwnedHandle,pid:u32,point:(i32,i32),baseline:u32){
         if ACTIVE.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<4).then_some(n+1)).is_err(){return;}
         let slot=Slot;
         // The owned handle and slot are also dropped if thread creation fails.
         let _=std::thread::Builder::new().name("launch-placement".into()).spawn(move||{
             let _slot=slot;
-            place(process,pid,point);
+            place(process,pid,point,baseline);
         });
     }
     struct Search{pid:u32,first:HWND,count:u32}
@@ -178,11 +184,13 @@ mod placement{
             Some((search.first,rect))
         }
     }
-    fn place(process:OwnedHandle,pid:u32,point:(i32,i32)){
+    fn place(process:OwnedHandle,pid:u32,point:(i32,i32),baseline:u32){
         if pid==0{return;}
         let deadline=Instant::now()+Duration::from_secs(2);
         let mut previous=None;
         while Instant::now()<deadline{
+            // Do not compete with subsequent user interaction or placement.
+            if last_input()!=Some(baseline){return;}
             if unsafe{WaitForSingleObject(process.as_raw_handle(),0)}!=WAIT_TIMEOUT{return;}
             let target=unsafe{MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)};
             if target.is_null(){return;}
@@ -204,6 +212,10 @@ mod placement{
                         let w=i64::from(rect.right)-i64::from(rect.left);
                         let h=i64::from(rect.bottom)-i64::from(rect.top);
                         if let Some((x,y))=super::move_origin(r.left,r.top,width,height,w,h){
+                            if last_input()!=Some(baseline)||candidate(pid).map(|(h,r)|(h,r.left,r.top,r.right,r.bottom))!=Some(key)
+                                ||WaitForSingleObject(process.as_raw_handle(),0)!=WAIT_TIMEOUT
+                                ||crate::foreground::window_pid(hwnd as isize)!=Some(pid)
+                                ||MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)!=target{return;}
                             let _=SetWindowPos(hwnd,std::ptr::null_mut(),x,y,0,0,
                                 SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_ASYNCWINDOWPOS);
                         }
