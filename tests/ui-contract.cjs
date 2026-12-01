@@ -172,7 +172,7 @@ async function panelSmoke(page){
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"&&c.args.expectedPin==="panel-pin-review"),"pinned app did not dispatch with reviewed identity");
  ensure(nodes.get("preview").hidden,"private preview visible by default");
- responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
+ responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456,preview:"1 file(s)"},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
  await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
  await click("Image tools");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_image"&&c.args.expectedContext==="file"),"image action lost clipboard sequence");
@@ -865,15 +865,15 @@ async function panelRaceSmoke(page){
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
  context.profile.show_preview=true;context.context_stamp="selection";
- context.context.snapshot={text:"private selection",kind:"text",status:"ready",source:"selection",files:[]};
+ context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",files:[]};
  context.context.builtins=[{id:"copy",label:"Copy",value:""}];
- await api.poll();ensure(nodes.get("preview").textContent==="private selection"&&nodes.get("actions").children.length===1,"selection preview missing");
+ await api.poll();ensure(nodes.get("preview").textContent==="private selection"&&nodes.get("actions").children.length===1,"selection preview missing or raw data exposed");
  hold=true;const oldSelection=api.poll();await settle();
  windowEvents.blur();
  ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent===""&&nodes.get("actions").children.length===0,"blur retained selection or actions during pending IPC");
  pending(context);await oldSelection;
  ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"late pre-blur poll restored private selection");
- hold=false;context.context_stamp="new";context.context.snapshot={text:"new context",kind:"text",status:"ready",files:[]};
+ hold=false;context.context_stamp="new";context.context.snapshot={preview:"new context",kind:"text",status:"ready",files:[]};
  await api.poll();ensure(nodes.get("preview").textContent==="new context","post-blur polling did not recover");
  holdValidation=true;
  const copyCount=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="copy").length;
@@ -893,6 +893,8 @@ async function panelRaceSmoke(page){
  ensure(calls.length===totalCalls,"detached pre-collapse controls dispatched IPC");
  context.interactive=true;await api.poll();
  ensure(nodes.get("preview").textContent==="new context"&&!nodes.get("settings").disabled&&nodes.get("actions").children.length===1,"expanded panel did not restore fresh context");
+ context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null};
+ await api.poll();ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent==="","panel rendered raw data without native preview");
  return tally.count();
 }
 async function aiSmoke(page){

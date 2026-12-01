@@ -98,8 +98,6 @@ pub fn ai_seed(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>)->Resu
     let mut editor=state.0.lock().map_err(|_|"AI unavailable")?;
     Ok(editor.new_page())
 }
-#[tauri::command]
-pub fn ai_default_endpoint(provider:Provider)->String{ai::default_endpoint(provider).into()}
 #[cfg(windows)]
 fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
     let url=ai::endpoint(config)?;

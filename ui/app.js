@@ -8,7 +8,7 @@ let activeApp="";
 let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
 let microphoneDevice=null,microphoneMuted=null;
 let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
-let snapshot = {text:"",kind:"empty"};
+let snapshot = {preview:null,kind:"empty"};
 let busy = false;
 let interactionEpoch=0;
 let polling = false,ready=false,suspended=false;
@@ -39,7 +39,7 @@ async function run(work) {
   try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
 }
 let group="widgets",renderGeneration=0;
-function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
+function clearContext(){snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
   b.textContent = name;b.dataset.actionKey=group+":"+identity;
@@ -62,8 +62,8 @@ function button(name, fn, identity=name) {
 function render() {
   renderGeneration++;
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
-  const preview=$("preview");const detail=snapshot.text?.replace(/\s+/g," ").trim()||((snapshot.files||[]).length?`${snapshot.files.length} file(s)`:"");
-  preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":Array.from(detail).slice(0,100).join("")+(Array.from(detail).length>100?"…":"");
+  const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
+  preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(suspended)return;

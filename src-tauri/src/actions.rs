@@ -18,10 +18,6 @@ fn rules_from(settings:&opensill_core::settings::Settings)->Vec<(String,Rule)>{
     for p in settings.plugins.iter().filter(|p|p.enabled){for r in p.actions.iter().cloned().filter(|r|r.enabled){out.push((versioned_key(&format!("plugin:{}:{}",p.id,r.id),&r),r));}}
     out
 }
-#[tauri::command]
-pub fn available_actions(app:AppHandle,text:String,executable:String)->Vec<Available>{
-    matching_actions(&app,&text,&[],&executable)
-}
 #[derive(Default)]
 pub struct ActionCatalog(std::sync::Mutex<Catalog>);
 #[derive(Default)]
@@ -47,11 +43,6 @@ fn context_key(text:&str,files:&[String],executable:&str,facts:actions::InputFac
     field(text);field(executable);for file in files{field(file);}
     h.update([match facts.source{None=>0,Some(actions::InputSource::Selection)=>1,Some(actions::InputSource::Clipboard)=>2},u8::from(facts.image)]);
     h.finalize().into()
-}
-pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
-    if text.len()>256*1024{return Vec::new();}
-    let (settings,revision)=app.state::<Preferences>().shared();
-    matching_actions_at(app,&settings,revision,text,files,executable,actions::InputFacts::default())
 }
 pub(crate) fn matching_snapshot(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,snapshot:&crate::clipboard::Snapshot,executable:&str)->Vec<Available>{
     matching_actions_at(app,settings,revision,&snapshot.text,&snapshot.files,executable,input_facts(snapshot))

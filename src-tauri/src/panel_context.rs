@@ -82,9 +82,44 @@ pub fn checked_target(app:&AppHandle,caller:&WebviewWindow,expected:Option<&str>
     if expected!=Some(actual.as_str()){return Err("Target changed. Refresh the panel and try again.".into());}
     Ok((hwnd,pid))
 }
+/// Only bounded, opt-in preview data crosses the panel IPC boundary.
+#[derive(Serialize)]
+struct SnapshotView{
+    kind:opensill_core::ContextKind,status:String,source:String,sequence:Option<u32>,preview:Option<String>,
+}
+impl SnapshotView{
+    fn new(snapshot:&Snapshot,show_preview:bool)->Self{
+        let preview=if show_preview{
+            let text=bounded_preview(&snapshot.text);
+            if !text.is_empty(){Some(text)}
+            else if !snapshot.files.is_empty(){Some(format!("{} file(s)",snapshot.files.len()))}
+            else if snapshot.image_available{Some("Clipboard image".into())}
+            else{None}
+        }else{None};
+        Self{kind:snapshot.kind,status:snapshot.status.clone(),source:snapshot.source.clone(),sequence:snapshot.sequence,preview}
+    }
+}
+fn bounded_preview(text:&str)->String{
+    let mut out=String::new();
+    let mut count=0;let mut space=false;
+    for c in text.chars(){
+        if c.is_whitespace(){space=count>0;continue;}
+        if c.is_control()||opensill_core::hidden_review_char(c){continue;}
+        if space&&count<100{out.push(' ');count+=1;space=false;}
+        if count==100{
+            if out.ends_with(' '){out.pop();}
+            out.push('…');break;
+        }
+        out.push(c);count+=1;
+    }
+    out
+}
 #[derive(Serialize)]
 pub struct ContextData{
+    #[serde(skip_serializing)]
     pub snapshot:Snapshot,
+    #[serde(rename="snapshot")]
+    view:SnapshotView,
     pub executable:String,
     pub target_token:Option<String>,
     pub actions:Vec<Available>,
@@ -151,7 +186,8 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         let call_control=if profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
-        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable&&profile.show_quick_apps{crate::desktop::labels(&prefs)}else{Vec::new()}})
+        let view=SnapshotView::new(&snapshot,profile.show_context&&profile.show_preview);
+        Some(ContextData{snapshot,view,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable&&profile.show_quick_apps{crate::desktop::labels(&prefs)}else{Vec::new()}})
     };
     let metrics=(still_usable&&profile.show_metrics).then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
     let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
@@ -206,7 +242,7 @@ mod tests{
     #[test]fn custom_action_requires_current_visible_context_and_matching_key(){
         fn context(show:bool)->PanelContext{
             PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
-                snapshot:Snapshot::empty("waiting"),executable:String::new(),target_token:None,
+                snapshot:Snapshot::empty("waiting"),view:SnapshotView::new(&Snapshot::empty("waiting"),false),executable:String::new(),target_token:None,
                 actions:vec![Available{key:"custom:one".into(),name:"One".into()}],
                 builtins:vec![],call_control:None,quick_apps:vec![],
             }),profile:opensill_core::settings::Profile{show_context:show,..Default::default()},
@@ -225,7 +261,7 @@ mod tests{
         use opensill_core::builtins::{Group,Id,Item};
         fn context()->PanelContext{
             PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
-                snapshot:Snapshot::empty("waiting"),executable:String::new(),target_token:None,actions:vec![],
+                snapshot:Snapshot::empty("waiting"),view:SnapshotView::new(&Snapshot::empty("waiting"),false),executable:String::new(),target_token:None,actions:vec![],
                 builtins:vec![Item{id:Id::Shorten,group:Group::Links,label:"Shorten".into(),value:"v.gd".into()}],
                 call_control:None,quick_apps:vec![],
             }),profile:opensill_core::settings::Profile{show_context:true,..Default::default()},
@@ -239,6 +275,30 @@ mod tests{
         assert!(take_builtin_context(context(),"0000000000000000",Id::Shorten,"v.gd").is_err());
         let mut hidden=context();hidden.profile.show_context=false;
         assert!(take_builtin_context(hidden,stamp,Id::Shorten,"v.gd").is_err());
+    }
+    #[test]fn panel_serialization_never_contains_full_text_or_paths(){
+        let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec!["C:/private.txt".into()],image_available:false,sequence:None};
+        let view=SnapshotView::new(&snapshot,false);
+        let mut data=ContextData{snapshot,view,executable:String::new(),target_token:None,actions:vec![],builtins:vec![],call_control:None,quick_apps:vec![]};
+        let hidden=serde_json::to_value(&data).unwrap();
+        assert_eq!(hidden.pointer("/snapshot/preview"),Some(&serde_json::Value::Null));
+        assert!(hidden.pointer("/snapshot/text").is_none());assert!(hidden.pointer("/snapshot/files").is_none());
+        assert!(!hidden.to_string().contains("private"));
+        data.snapshot.text=format!("{} secret tail","漢".repeat(100));
+        data.view=SnapshotView::new(&data.snapshot,true);
+        let visible=serde_json::to_value(&data).unwrap();
+        assert_eq!(visible.pointer("/snapshot/preview").unwrap().as_str().unwrap(),format!("{}…","漢".repeat(100)));
+        assert!(!visible.to_string().contains("secret tail"));assert!(!visible.to_string().contains("private.txt"));
+    }
+    #[test]fn preview_is_bounded_sanitized_and_uses_generic_file_and_image_labels(){
+        assert_eq!(bounded_preview("  hello\r\n  world\t! \u{202e}\0"),"hello world !");
+        assert_eq!(bounded_preview(&"x".repeat(100)),"x".repeat(100));
+        assert_eq!(bounded_preview(&format!("{}  y","x".repeat(99))),format!("{}…","x".repeat(99)));
+        let mut snapshot=Snapshot::empty("ready");snapshot.files=vec!["C:/secret.txt".into()];
+        assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("1 file(s)"));
+        snapshot.files.clear();snapshot.image_available=true;
+        assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("Clipboard image"));
+        assert!(SnapshotView::new(&snapshot,false).preview.is_none());
     }
     #[test]fn frozen_selection_requires_same_focused_panel_and_current_slot(){
         let old=Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:None};
