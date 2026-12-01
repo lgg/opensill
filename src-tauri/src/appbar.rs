@@ -65,7 +65,7 @@ mod native{
             assert_eq!(activation_lparam(0x10002),1);
         }
     }
-    pub fn remove(handle:isize){
+    pub fn remove(handle:isize)->bool{
         let hwnd=handle as HWND;
         let old=BARS.with(|bars|bars.try_borrow_mut().ok().and_then(|mut map|map.remove(&handle)));
         if let Some(old)=old{
@@ -73,7 +73,8 @@ mod native{
                 if old.registered{SHAppBarMessage(ABM_REMOVE,&mut data(hwnd));}
                 RemoveWindowSubclass(hwnd,Some(callback),SUBCLASS_ID);
             }
-        }
+            true
+        }else{false}
     }
     pub fn reserve(handle:isize,full:Rect,edge:Edge,thickness:u32)->Result<Rect,String>{
         let hwnd=handle as HWND;
@@ -152,6 +153,6 @@ pub use native::{reserve,remove,remove_all};
 #[cfg(not(windows))]
 pub fn reserve(_:isize,_:Rect,_:Edge,_:u32)->Result<Rect,String>{Err("Shell reservation is Windows-only".into())}
 #[cfg(not(windows))]
-pub fn remove(_:isize){}
+pub fn remove(_:isize)->bool{false}
 #[cfg(not(windows))]
 pub fn remove_all(){}

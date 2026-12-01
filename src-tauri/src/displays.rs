@@ -1,7 +1,7 @@
 //! Reconcile panel windows on topology/work-area changes, on the UI thread.
 use opensill_core::{Rect,settings::{edge_rect,Mode}};
 use crate::settings::Preferences;
-use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
 use std::{sync::Mutex,time::Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {reconciling:Mutex<()>,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
+pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -23,12 +23,26 @@ impl DisplayState {
         requests.retain(|_,at|at.elapsed()<Duration::from_secs(2));
         requests.contains_key(id)
     }
-    fn invalidate_identities(&self){self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();}
+    fn topology_changed(&self){
+        // Revoke the old inventory immediately, even when reconciliation is
+        // queued behind another native window operation.
+        {
+            let mut displays=self.displays.lock().unwrap_or_else(|e|e.into_inner());
+            self.topology_epoch.fetch_add(1,Ordering::AcqRel);
+            invalidate(&mut displays);
+        }
+        self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();
+    }
+    fn publish_inventory(&self,epoch:u64,inventory:Vec<DisplayInfo>)->bool{
+        let mut current=self.displays.lock().unwrap_or_else(|e|e.into_inner());
+        if self.topology_epoch.load(Ordering::Acquire)!=epoch{return false;}
+        *current=inventory;true
+    }
     // Keep known monitor IDs for the settings editor, but never authorize
     // context or target actions from an inventory we cannot currently verify.
     fn invalidate_inventory(&self){
         let mut displays=self.displays.lock().unwrap_or_else(|e|e.into_inner());
-        for d in displays.iter_mut(){d.focused=false;d.panel_status="monitor inventory unavailable".into();}
+        invalidate(&mut displays);
     }
     fn unavailable(&self,app:&AppHandle){
         self.invalidate_inventory();
@@ -109,6 +123,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     // Native shell calls can dispatch nested Windows messages. Never
     // reconcile the same inventory or AppBar entries recursively.
     let Ok(_reconciling)=state.reconciling.try_lock()else{return Ok(());};
+    let epoch=state.topology_epoch.load(Ordering::Acquire);
     let monitors = match app.available_monitors(){
         Ok(monitors)=>monitors,
         Err(e)=>{state.unavailable(app);return Err(e);}
@@ -139,13 +154,27 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let label = format!("panel-{encoded}-{count}");
         *count += 1;
         let area = monitor.work_area();
+        let mut work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
+        let full_monitor=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
         let profile=settings.profile(&label);
         let in_focus=focus.map(|(x,y)|i64::from(x)>=i64::from(monitor.position().x)&&i64::from(y)>=i64::from(monitor.position().y)&&i64::from(x)<i64::from(monitor.position().x)+i64::from(monitor.size().width)&&i64::from(y)<i64::from(monitor.position().y)+i64::from(monitor.size().height)).unwrap_or(true);
-        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height,work_x:area.position.x,work_y:area.position.y,work_width:area.size.width,work_height:area.size.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
+        let visible=settings.mode!=Mode::FollowFocus || in_focus;
+        let panel=app.get_webview_window(&label);
+        let reserve=profile.enabled&&visible&&profile.reserve_space&&!profile.autohide;
+        #[cfg(windows)]
+        if !reserve{
+            if let Some(hwnd)=panel.as_ref().and_then(|panel|panel.hwnd().ok()){
+                if crate::appbar::remove(hwnd.0 as isize){
+                    // The initial monitor snapshot still excludes our old
+                    // reservation. Ask Windows again before placing an overlay.
+                    if let Some(refreshed)=live_work_area(full_monitor){work=refreshed;}
+                }
+            }
+        }
+        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:full_monitor.x,y:full_monitor.y,width:full_monitor.width,height:full_monitor.height,work_x:work.x,work_y:work.y,work_width:work.width,work_height:work.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
         if !profile.enabled {continue;}
         desired.insert(label.clone());
         let Some(info)=inventory.last_mut()else{continue;};
-        let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
         let Some(full)=edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge)else{
             // A disconnected or temporarily unusable work area must not leave
             // an existing always-on-top panel or reserved shell space behind.
@@ -157,10 +186,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             }
             info.panel_status="invalid work area".into();continue;
         };
-        let Some(panel)=app.get_webview_window(&label)else{
+        let Some(panel)=panel else{
             state.schedule(app,&label);info.panel_status=state.creation_status(&label);continue;
         };
-        let visible=settings.mode!=Mode::FollowFocus || in_focus;
         let active=panel.is_focused().unwrap_or(false);
         let mut r=full;
         let mut overlay_fallback=false;
@@ -176,15 +204,20 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         #[cfg(windows)]
         if let Ok(hwnd)=panel.hwnd(){
             let handle=hwnd.0 as isize;
-            if visible&&profile.reserve_space&&!profile.autohide{
-                let full=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
-                let thickness=edge_rect(full,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){rect.height}else{rect.width}).unwrap_or(1);
-                match crate::appbar::reserve(handle,full,profile.edge,thickness){
+            if reserve{
+                let thickness=edge_rect(full_monitor,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|if matches!(profile.edge,opensill_core::settings::Edge::Top|opensill_core::settings::Edge::Bottom){rect.height}else{rect.width}).unwrap_or(1);
+                match crate::appbar::reserve(handle,full_monitor,profile.edge,thickness){
                     Ok(rect)=>r=rect,
-                    Err(_)=>{crate::appbar::remove(handle);overlay_fallback=true;}
+                    Err(_)=>{
+                        crate::appbar::remove(handle);overlay_fallback=true;
+                        if let Some(refreshed)=live_work_area(full_monitor){
+                            info.work_x=refreshed.x;info.work_y=refreshed.y;info.work_width=refreshed.width;info.work_height=refreshed.height;
+                            if let Some(overlay)=edge_rect(refreshed,monitor.scale_factor(),profile.thickness,profile.edge){r=overlay;}
+                        }
+                    }
                 }
-            }else{crate::appbar::remove(handle);}
-        }else if visible&&profile.reserve_space{
+            }
+        }else if reserve{
             overlay_fallback=true;
         }
         let position = PhysicalPosition::new(r.x,r.y);
@@ -215,6 +248,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         }
         info.panel_status=match applied{Ok(())=>if visible&&collapsed{"collapsed"}else if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
     }
+    // A dock/resume event can arrive during window positioning. Do not
+    // destroy windows from the obsolete topology or reauthorize its context.
+    if state.topology_epoch.load(Ordering::Acquire)!=epoch{return Ok(());}
     // If tray installation failed, keep settings reachable even when every
     // profile is disabled or all panel creations failed. Do not revive a
     // disabled/disconnected panel with potentially private contextual content.
@@ -239,8 +275,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     state.expanded.lock().unwrap_or_else(|e|e.into_inner()).retain(|id|desired.contains(id));
     state.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,at|desired.contains(id)&&at.elapsed()<Duration::from_secs(2));
     state.failed.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,_|desired.contains(id));
-    *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
+    if !state.publish_inventory(epoch,inventory){return Ok(());}
     for (label, panel) in app.webview_windows() {
+        if state.topology_epoch.load(Ordering::Acquire)!=epoch{break;}
         if label.starts_with("panel-") && !desired.contains(&label) {
             // Destroy is fallible. Revoke the retained target and hide the
             // obsolete window first, even if the native destroy fails.
@@ -254,6 +291,25 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn invalidate(displays:&mut [DisplayInfo]){
+    for d in displays{d.focused=false;d.panel_status="monitor inventory unavailable".into();}
+}
+fn checked_work_area(full:Rect,work:Rect)->Option<Rect>{
+    (work.width>0&&work.height>0&&work.x>=full.x&&work.y>=full.y
+        &&i64::from(work.x)+i64::from(work.width)<=i64::from(full.x)+i64::from(full.width)
+        &&i64::from(work.y)+i64::from(work.height)<=i64::from(full.y)+i64::from(full.height)).then_some(work)
+}
+#[cfg(windows)]
+fn live_work_area(full:Rect)->Option<Rect>{
+    use windows_sys::Win32::{Foundation::{POINT,RECT},Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL,GetMonitorInfoW,MONITORINFO}};
+    let monitor=unsafe{MonitorFromPoint(POINT{x:full.x,y:full.y},MONITOR_DEFAULTTONULL)};
+    if monitor.is_null(){return None;}
+    let mut info:MONITORINFO=unsafe{std::mem::zeroed()};info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe{GetMonitorInfoW(monitor,&mut info)}==0{return None;}
+    let rect=|r:RECT|Some(Rect{x:r.left,y:r.top,width:u32::try_from(i64::from(r.right)-i64::from(r.left)).ok()?,height:u32::try_from(i64::from(r.bottom)-i64::from(r.top)).ok()?});
+    if rect(info.rcMonitor)?!=full{return None;}
+    checked_work_area(full,rect(info.rcWork)?)
+}
 fn visible_status(status:&str)->bool{matches!(status,"visible"|"visible (reservation unavailable; overlay)")}
 fn reachable_status(status:&str)->bool{visible_status(status)||status=="collapsed"}
 fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->bool{
@@ -282,6 +338,25 @@ mod recovery_tests{
         *state.displays.lock().unwrap()=vec![display];
         assert!(state.usable("panel-a")&&state.focused("panel-a"));
     }
+    #[test]fn topology_change_revokes_old_inventory_and_rejects_late_publication(){
+        let state=DisplayState::default();
+        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let epoch=state.topology_epoch.load(Ordering::Acquire);
+        assert!(state.publish_inventory(epoch,vec![display.clone()]));
+        state.topology_changed();
+        assert!(!state.usable("panel-a"));
+        assert!(!state.publish_inventory(epoch,vec![display.clone()]));
+        assert!(state.publish_inventory(state.topology_epoch.load(Ordering::Acquire),vec![display]));
+        assert!(state.usable("panel-a"));
+    }
+    #[test]fn refreshed_work_area_must_belong_to_same_physical_display(){
+        let full=Rect{x:-1920,y:-100,width:1920,height:1080};
+        let valid=Rect{x:-1920,y:-100,width:1920,height:1040};
+        assert_eq!(checked_work_area(full,valid),Some(valid));
+        assert!(checked_work_area(full,Rect{x:-1921,..valid}).is_none());
+        assert!(checked_work_area(full,Rect{height:0,..valid}).is_none());
+        assert!(checked_work_area(full,Rect{height:1081,..valid}).is_none());
+    }
     #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
         assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
         assert!(!needs_recovery(false,["disabled","creating"].into_iter()));
@@ -302,7 +377,7 @@ pub fn start(app: AppHandle) {
         let fast=matches!(prefs.mode,Mode::FollowFocus|Mode::Hybrid)||prefs.default_profile.autohide||prefs.profiles.values().any(|p|p.autohide);
         let wait=Duration::from_millis(if fast{250}else{1500});
         match events.recv_timeout(wait){
-            Ok(true)=>app.state::<DisplayState>().invalidate_identities(),
+            Ok(true)=>app.state::<DisplayState>().topology_changed(),
             Ok(false)=>{},
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{},
