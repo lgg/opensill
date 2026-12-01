@@ -184,3 +184,61 @@ mod extension_editor_tests{
         assert!(prefs.update_extensions(&next,vec![],vec![]).is_ok());
     }
 }
+
+
+/// Only changed paths are checked at save time. An unplugged disk or removed
+/// browser must not make unrelated settings impossible to edit or recover.
+pub fn validate_path_edits(current:&Settings,proposed:&Settings)->Result<(),String>{
+    use std::path::Path;
+    if proposed.browser!=current.browser&&!proposed.browser.is_empty(){
+        crate::local_path::executable_directory(Path::new(&proposed.browser))
+            .map_err(|e|format!("Browser executable: {e}"))?;
+    }
+    if proposed.terminal_directory!=current.terminal_directory&&!proposed.terminal_directory.is_empty(){
+        let dir=Path::new(&proposed.terminal_directory);
+        if !crate::local_path::existing(dir)||!dir.is_dir(){return Err("Terminal directory must be an existing local folder".into());}
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn choose_setting_path(app:tauri::AppHandle,kind:String)->Result<Option<String>,String>{
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let lease=app.state::<crate::SettingsSave>().0.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let picked=match kind.as_str(){
+            "browser"=>app.dialog().file().add_filter("Windows executable",&["exe"]).blocking_pick_file(),
+            "terminal_directory"=>app.dialog().file().blocking_pick_folder(),
+            _=>return Err("Unknown path setting".into()),
+        };
+        let Some(picked)=picked else{return Ok(None);};
+        let path=picked.into_path().map_err(|e|e.to_string())?;
+        if kind=="browser"{crate::local_path::executable_directory(&path)?;}
+        else if !crate::local_path::existing(&path)||!path.is_dir(){return Err("Choose an existing local directory".into());}
+        let value=path.to_str().ok_or("Unsupported path encoding")?;
+        if value.len()>1024||value.chars().any(char::is_control){return Err("Path is too long or contains control characters".into());}
+        Ok(Some(value.to_owned()))
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod path_edit_tests{
+    use super::*;
+    #[test]fn only_changed_paths_require_native_validation(){
+        let dir=tempfile::tempdir().unwrap();
+        let missing=dir.path().join("missing.exe").to_string_lossy().into_owned();
+        let old=Settings{browser:missing.clone(),terminal_directory:missing.clone(),..Default::default()};
+        assert!(validate_path_edits(&old,&old).is_ok());
+        let mut next=old.clone();
+        next.browser=String::new();next.terminal_directory=String::new();
+        assert!(validate_path_edits(&old,&next).is_ok());
+        let existing=dir.path().join("browser.exe");std::fs::write(&existing,b"fixture").unwrap();
+        next.browser=existing.to_string_lossy().into_owned();
+        next.terminal_directory=dir.path().to_string_lossy().into_owned();
+        assert!(validate_path_edits(&old,&next).is_ok());
+        next.terminal_directory=next.browser.clone();
+        assert!(validate_path_edits(&old,&next).is_err());
+        next.terminal_directory=String::new();next.browser=dir.path().join("other.exe").to_string_lossy().into_owned();
+        assert!(validate_path_edits(&old,&next).is_err());
+    }
+}

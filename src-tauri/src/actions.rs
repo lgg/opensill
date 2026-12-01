@@ -56,7 +56,8 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
     }
     let key=context_key(text,files,executable);
     if let Some((_,result))=cache.matches.iter().find(|(k,_)|*k==key){return result.clone();}
-    let result:Vec<_>=cache.rules.iter().zip(&cache.compiled).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),files)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect();
+    let paths=actions::effective_paths(text,c.kind,files);
+    let result:Vec<_>=cache.rules.iter().zip(&cache.compiled).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),&paths)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect();
     if cache.matches.len()>=8{cache.matches.pop_front();}
     cache.matches.push_back((key,result.clone()));result
 }

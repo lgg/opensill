@@ -411,23 +411,34 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false;
+ let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
    if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
+   if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
    if(cmd==="diagnostics"){if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
  ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
  nodes.get("shortener").value="disabled";
+ pickerResult="pending";const pendingPicker=nodes.get("choose-browser").click();await settle();
+ ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled&&nodes.get("reload-settings").disabled,"picker did not serialize editor changes");
+ await nodes.get("form").events.submit({preventDefault(){}});await nodes.get("reload-settings").click();
+ ensure(!calls.some(c=>c.cmd==="save_settings")&&calls.filter(c=>c.cmd==="get_settings_editor").length===1,"save or reload dispatched during picker");
+ pickerResolve("C:/Tools/browser.exe");await pendingPicker;
+ ensure(nodes.get("browser").value==="C:/Tools/browser.exe"&&!nodes.get("editor-fields").disabled,"selected browser not applied");
+ pickerResult=null;await nodes.get("choose-browser").click();ensure(nodes.get("browser").value==="C:/Tools/browser.exe","cancel cleared browser draft");
+ pickerResult="C:/Projects";await nodes.get("choose-terminal-directory").click();ensure(nodes.get("terminal_directory").value==="C:/Projects","directory picker did not update draft");
+ pickerFailure=true;await nodes.get("choose-terminal-directory").click();ensure(nodes.get("status").textContent.includes("Path picker unavailable")&&nodes.get("terminal_directory").value==="C:/Projects","picker failure damaged draft");pickerFailure=false;
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
  nodes.get("profile").value="";await nodes.get("profile").events.change();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="first","editor token missing");
  ensure(save.args.value.shortener==="disabled","shortening opt-out not persisted");
+ ensure(save.args.value.browser==="C:/Tools/browser.exe"&&save.args.value.terminal_directory==="C:/Projects","picked paths not saved");
  ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
  nodes.get("thickness").value="120";await nodes.get("form").events.submit({preventDefault(){}});await settle();
