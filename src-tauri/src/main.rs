@@ -317,10 +317,12 @@ fn history_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, history::
 #[tauri::command]
 fn history_available(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.available())}
 #[tauri::command]
-async fn set_history_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, enabled: bool) -> Result<(),String> {
+async fn set_history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, enabled: bool) -> Result<(),String> {
     require_utility_label(window.label(),"utility-history")?;
     let h = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.set_enabled(enabled)).await.map_err(|e|e.to_string())?
+    // Opt-out must remain effective even if the user closes the window.
+    if enabled{require_utility(&app,&window,"utility-history")?;}
+    tauri::async_runtime::spawn_blocking(move || {if enabled{require_utility(&app,&window,"utility-history")?;}h.set_enabled(enabled)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn history_policy(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<opensill_core::settings::HistoryPolicy,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.policy())}
@@ -328,12 +330,13 @@ fn history_policy(window:tauri::WebviewWindow,state:tauri::State<'_,history::His
 struct HistoryPolicySave(utility::Busy);
 #[tauri::command]
 async fn save_history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,policy:opensill_core::settings::HistoryPolicy)->Result<(),String>{
-    require_utility_label(window.label(),"utility-history")?;
+    require_utility(&app,&window,"utility-history")?;
     policy.validate()?;
     if !app.state::<history::History>().available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
     let lease=app.state::<HistoryPolicySave>().0.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        require_utility(&app,&window,"utility-history")?;
         app.state::<settings::Preferences>().update(|s|s.history_policy=policy)?;
         app.state::<history::History>().apply_policy(policy).map_err(|e|format!("Retention settings saved, but cleanup failed: {e}. Retry to apply the limits."))
     }).await.map_err(|e|e.to_string())?
@@ -354,13 +357,13 @@ async fn history_search(window:tauri::WebviewWindow,state:tauri::State<'_,histor
 }
 #[tauri::command]
 async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64,mode:Option<clipboard_formats::CopyMode>)->Result<(),String>{
-    if window.label()!="utility-history"{return Err("Only the history window can restore stored clipboard items".into());}
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
-        ensure_running(&app)?;
+        require_utility(&app,&window,"utility-history")?;
         let bundle=h.get(id)?.copy_variant(mode.unwrap_or_default())?;
-        ensure_running(&app)?;
-        if !window.is_visible().unwrap_or(false){return Err("History window closed or hidden; select the item again".into());}
+        h.check_restore(id)?;
+        require_utility(&app,&window,"utility-history")?;
         clipboard_write::bundle(bundle)
     }).await.map_err(|e|e.to_string())?
 }
@@ -371,16 +374,16 @@ async fn history_detail(window:tauri::WebviewWindow,state:tauri::State<'_,histor
     tauri::async_runtime::spawn_blocking(move||Ok(h.get(id)?.detail())).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_remove(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
-    require_utility_label(window.label(),"utility-history")?;
+async fn history_remove(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.remove(id)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {require_utility(&app,&window,"utility-history")?;h.remove(id)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_clear(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<(),String> {
-    require_utility_label(window.label(),"utility-history")?;
+async fn history_clear(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<(),String> {
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.clear()).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {require_utility(&app,&window,"utility-history")?;h.clear()}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send(&[0x5b,0x56])}

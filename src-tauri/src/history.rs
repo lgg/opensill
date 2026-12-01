@@ -270,6 +270,15 @@ impl History{
         })
     }
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
+    /// Revalidate a prepared restoration without reading or decoding the payload
+    /// a second time. IDs are never reused; pruning, deduplication and clear
+    /// invalidate old IDs. Do not hold the database lock across native writes.
+    pub fn check_restore(&self,id:i64)->Result<(),String>{
+        self.with_db(|db|{
+            let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM history_v2 WHERE id=?1 AND length(payload)<=?2)",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !exists{return Err("History item was removed or expired; select another item".into());}Ok(())
+        })
+    }
     // Explicit deletion must not depend on a successful automatic retention
     // transaction, including on the first access after restart. Schema
     // initialization/migration still runs so legacy data cannot reappear.
@@ -645,5 +654,22 @@ mod recording_baseline_tests{
         assert_eq!(h.recording_ticket(Some(44),true),None);
         assert_eq!(h.recording_ticket(Some(44),true),None);
         assert_eq!(h.recording_ticket(Some(45),true),Some(h.generation()));
+    }
+}
+
+#[cfg(test)]
+mod restore_review_tests{
+    use super::*;
+    #[test]fn restoration_is_revoked_by_deletion_deduplication_expiry_and_clear(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        h.record_bundle(&Bundle::text("value")).unwrap();let first=h.entries().unwrap()[0].id;
+        let prepared=h.get(first).unwrap();assert!(h.check_restore(first).is_ok());
+        h.record_bundle(&prepared).unwrap();let second=h.entries().unwrap()[0].id;
+        assert_ne!(first,second);assert!(h.check_restore(first).is_err());assert!(h.check_restore(second).is_ok());
+        h.remove(second).unwrap();assert!(h.check_restore(second).is_err());
+        h.record_bundle(&prepared).unwrap();let third=h.entries().unwrap()[0].id;
+        h.with_db(|db|{db.execute("UPDATE history_v2 SET copied_at=?1 WHERE id=?2",params![now()-h.policy().ttl_seconds()-1,third]).map_err(|e|e.to_string())?;Ok(())}).unwrap();
+        assert!(h.check_restore(third).is_err());
+        h.record_bundle(&prepared).unwrap();let last=h.entries().unwrap()[0].id;h.clear().unwrap();assert!(h.check_restore(last).is_err());
     }
 }

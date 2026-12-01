@@ -115,7 +115,7 @@ function mockDom(html){
  }
  for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],new Element("id"));
  const strip=new Element("div");
- document={body:new Element("body"),hidden:false,activeElement:null,getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
+ document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){this.events[name]=fn;},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
  return {document,nodes};
 }
 async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
@@ -383,6 +383,21 @@ async function historySmoke(page){
  ensure(nodes.get("entries").children.length===0&&nodes.get("status").textContent.includes("acknowledgement lost"),"failed clear exposed unverified history");
  await intervals[0]();await settle();
  ensure(nodes.get("entries").children.length===0,"clear recovery restored deleted records");
+ // Hidden pages must not retain or restore private state, even with IPC in flight.
+ rows=[{id:12,kind:"text",preview:"private row",copied_at:1}];revision="visible";
+ await intervals[0]();await settle();
+ const prior=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect");
+ await prior.click();await settle();ensure(!nodes.get("detail").hidden,"visibility test detail unavailable");
+ document.hidden=true;document.events.visibilitychange();await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","hidden history retained private rows or detail");
+ const beforeHidden=calls.length;await prior.click();await settle();ensure(calls.length===beforeHidden,"hidden detached history row dispatched IPC");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("entries").children.length===1&&!nodes.get("enabled").disabled,"visible history did not recover");
+ revision="late";hold=true;const pendingHidden=intervals[0]();await settle();
+ document.hidden=true;document.events.visibilitychange();pending([{id:88,kind:"text",preview:"late secret",copied_at:1}]);await pendingHidden;await settle();hold=false;
+ ensure(nodes.get("entries").children.length===0,"late hidden history read restored private rows");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("entries").children.length===1&&nodes.get("entries").children[0].children[0].textContent.includes("private row"),"visible history failed to reload current rows");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
@@ -424,6 +439,9 @@ async function historySmoke(page){
  await unavailable.nodes.get("native-hide").click();finishNative();await pendingNative;await settle();
  ensure(unavailable.nodes.get("native-items").children.length===0,"late native preview restored hidden content");
  ensure(unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="3"),"late native preview was not revoked");
+ holdNative=false;await unavailable.nodes.get("native-load").click();await settle();
+ unavailable.document.hidden=true;unavailable.document.events.visibilitychange();await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===0&&unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="4"),"hidden history did not revoke Windows preview");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
  let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});

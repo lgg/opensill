@@ -24,16 +24,19 @@ function setStorageControls(available){
 setStorageControls(false);
 function closeDetail(){detailEpoch++;inspected=null;$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
-async function inspect(id){closeDetail();const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;
+async function inspect(id){
+ if(document.hidden||!entries.some(row=>row.id===id&&unexpired(row)))throw Error("History item no longer available");
+ closeDetail();const epoch=++detailEpoch;const dataAtStart=dataEpoch;
+ const d=await invoke("history_detail",{id});if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
  if(!entries.some(row=>row.id===id&&unexpired(row))){expireDisplayed();return;}
  inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
 for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
- if($(id).disabled||inspected===null||!entries.some(row=>row.id===inspected&&unexpired(row)))throw Error("History item no longer available");
+ if(document.hidden||$(id).disabled||inspected===null||!entries.some(row=>row.id===inspected&&unexpired(row)))throw Error("History item no longer available");
  const reviewed=inspected;
  try{await invoke("history_copy",{id:reviewed,mode});$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
  catch(e){closeDetail();revision=null;throw e;}
 }));
-async function run(work){if(busy)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
+async function run(work){if(busy||document.hidden)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
   $("entries").replaceChildren();
@@ -43,7 +46,7 @@ function render(){
     const details=document.createElement("button");details.textContent="Inspect";details.addEventListener("click",()=>run(()=>inspect(row.id)));li.append(details);
     for(const [label,cmd] of [["Copy","history_copy"],["Delete","history_remove"]]){
       const b=document.createElement("button");b.textContent=label;b.addEventListener("click",()=>run(async()=>{
-        if(!entries.some(item=>item.id===row.id&&unexpired(item)))throw Error("History item no longer available");
+        if(document.hidden||!entries.some(item=>item.id===row.id&&unexpired(item)))throw Error("History item no longer available");
         if(cmd==="history_remove"){
           // Deletion may commit before its IPC acknowledgement is lost.
           // Revoke the displayed item until a successful read verifies it.
@@ -72,15 +75,15 @@ function historyReadFailed(){
  if(!recordingBusy)$("enabled").disabled=!recordingKnown||!$("enabled").checked;
 }
 async function load(epoch=dataEpoch){
- try{await loadState(epoch);}catch(e){if(epoch===dataEpoch)historyReadFailed();throw e;}
+ try{await loadState(epoch);}catch(e){if(epoch===dataEpoch&&!document.hidden)historyReadFailed();throw e;}
 }
 async function loadState(epoch=dataEpoch){
   const queryAtStart=fullQuery;await updateCapture(epoch);
-  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   const rev=await invoke("history_revision");
-  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   const available=await invoke("history_available");
-  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   setStorageControls(available===true);
   if(!storageAvailable){
     recordingKnown=false;$("enabled").checked=false;$("enabled").disabled=true;
@@ -89,13 +92,13 @@ async function loadState(epoch=dataEpoch){
     return;
   }
   const enabled=await invoke("history_enabled");
-  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   if(!recordingBusy){$("enabled").checked=enabled;recordingKnown=true;$("enabled").disabled=false;}
   // Recording control is available even if querying the SQLite store fails.
   let rows;
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
-  catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery){revision=null;entries=[];closeDetail();render();}throw e;}
-  if(epoch!==dataEpoch||queryAtStart!==fullQuery)return;
+  catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery&&!document.hidden){revision=null;entries=[];closeDetail();render();}throw e;}
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   entries=rows;revision=rev;expireDisplayed();
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
@@ -119,13 +122,13 @@ async function refreshIfChanged(){
 setInterval(refreshIfChanged,1000);
 // Opt-out must not wait for a full search, inspection or other DB operation.
 $("enabled").addEventListener("change",async()=>{
- if(!storageAvailable||!recordingKnown||recordingBusy)return;
- recordingBusy=true;$("enabled").disabled=true;dataEpoch++;
+ if(document.hidden||!storageAvailable||!recordingKnown||recordingBusy)return;
+ recordingBusy=true;$("enabled").disabled=true;dataEpoch++;closeDetail();
  const desired=$("enabled").checked;let failure=null;
  try{await invoke("set_history_enabled",{enabled:desired});}
  catch(e){failure=e;$("enabled").checked=!desired;}
  finally{
-  recordingBusy=false;$("enabled").disabled=false;dataEpoch++;revision=null;
+  recordingBusy=false;$("enabled").disabled=document.hidden;dataEpoch++;revision=null;
   $("status").textContent=failure?String(failure):(desired?"Recording future copies":"Recording disabled");
   if(!busy)await run(load);
   if(failure)$("status").textContent=String(failure);
@@ -160,10 +163,10 @@ $("native-load").addEventListener("click",()=>run(async()=>{
     if(epoch!==nativeEpoch)return;
     const view=await invoke("native_history_entries");
     if(typeof view?.token!=="string"||!Array.isArray(view.items))throw Error("Invalid Windows history preview");
-    if(epoch!==nativeEpoch){await revokeNative(view.token);return;}
+    if(epoch!==nativeEpoch||document.hidden){await revokeNative(view.token);return;}
     nativeToken=view.token;
     for(const item of view.items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
-        if(epoch!==nativeEpoch||nativeToken!==view.token)throw Error("Windows history preview changed; load it again");
+        if(document.hidden||epoch!==nativeEpoch||nativeToken!==view.token)throw Error("Windows history preview changed; load it again");
         try{await invoke("native_history_restore",{id:item.id,token:view.token});if(epoch===nativeEpoch)$("status").textContent="Restored Windows history item";}
         catch(e){if(epoch===nativeEpoch)await hideNative();throw e;}
     }));li.append(span,b);$("native-items").append(li);}
@@ -174,7 +177,7 @@ async function loadPolicy(epoch=dataEpoch){
  if(!storageAvailable)return;
  policyKnown=false;setStorageControls(true);
  const p=await invoke("history_policy");
- if(epoch!==dataEpoch||!storageAvailable)return;
+ if(epoch!==dataEpoch||!storageAvailable||document.hidden)return;
  $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
  retentionDays=p.retention_days;policyKnown=true;setStorageControls(true);expireDisplayed();
 }
@@ -191,3 +194,14 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  await loadPolicy();await load();$("status").textContent="Retention settings saved";
 });});
 
+
+// A minimized/hidden WebView must not retain private rows, thumbnails or a
+// Windows-history preview. Pending IPC responses are invalidated immediately.
+// On return, normal revision polling recovers even if a prior read is busy.
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden){
+  dataEpoch++;invalidateRows();$("enabled").disabled=true;
+  $("capture-state").textContent="Clipboard capture status unavailable";
+  void hideNative();
+ }else{revision=null;void refreshIfChanged();}
+});
