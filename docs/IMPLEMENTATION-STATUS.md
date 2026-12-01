@@ -210,3 +210,8 @@ Baseline `fb7c34e`, source head `b37e6f1`. Preserve newer history duplicates dur
 ## Legacy migration and actual assertion counting checkpoint — 2026-12-01
 
 Baseline `b17c38b`, source head `f5daccf`. Migrate one legacy payload at a time while preserving transactional rollback and ordering; align quick-launch path and AI model validation with runtime constraints; report actual mock assertion counts. Independent SQLite rollback/order reproduction passed. 236 actual mock assertions, five checker self-checks and static IPC checks passed. The previous manual total undercounted by 15; no 15-test addition is claimed. Three new Rust tests written but not executed, plus expanded quick-launch test. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## History expiry checkpoint — 2026-12-01
+
+Baseline `82eb4fb`, source/test head `8a81cc8`. Hide expired local history previews/details even without a database revision change; revalidate storage and reject late expired list/detail responses. Eight new mock assertions; negative-control test failed on the baseline and passed after the correction. All 244 mock assertions, five checker self-checks and static IPC checks passed. No Rust source changes, CI or runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
