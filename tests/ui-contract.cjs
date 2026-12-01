@@ -181,7 +181,7 @@ async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123,preview:null};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
- const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -255,7 +255,7 @@ async function panelSmoke(page){
  await click("Save image");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="save_image"&&c.args.expectedContext==="file"),"save action lost native clipboard identity");
  ensure(calls.filter(c=>c.cmd==="run_builtin").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,id,value"),"a built-in trusted raw webview input");
  ensure(!calls.some(c=>["clipboard_paths","clipboard_image_tools","save_clipboard_image","context_images","shorten_url","explorer_paths"].includes(c.cmd)),"legacy built-in IPC still used");
- responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_play:true,can_pause:true,can_toggle:true,can_next:true}}};
+ responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_play:true,can_pause:true,can_toggle:true,can_next:true}}};
  await api.poll();const widgets=nodes.get("widgets").children;
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
  const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
@@ -1232,7 +1232,7 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
@@ -1313,6 +1313,11 @@ async function panelRaceSmoke(page){
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
  const reviewedMedia=context.media.media;
+ context.media.media_available=false;context.media.media=null;await api.poll();
+ ensure(!nodes.get("widgets").children.some(b=>["Pause","Play / pause","Next","Previous"].includes(b.textContent))&&nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"native media failure appeared to be absent session");
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"media failure suppressed speaker controls");
+ context.media.media_available=true;await api.poll();
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Play / pause"),"confirmed absence did not restore generic control");
  context.media.media={...reviewedMedia,playing:"false"};await api.poll();
  ensure(!nodes.get("widgets").children.some(b=>["Pause","Play","Play / pause","Next","Previous"].includes(b.textContent))&&nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"malformed media state offered an unreviewed playback action");
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"malformed media blocked independent speaker controls");

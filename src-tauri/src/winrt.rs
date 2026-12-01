@@ -20,11 +20,15 @@ pub(crate) fn valid_media_app(value:&str)->bool{
     !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(|c|c.is_control()||opensill_core::hidden_review_char(c))
 }
 #[cfg(windows)]
-pub fn media()->Result<MediaInfo,String>{
+pub fn media()->Result<Option<MediaInfo>,String>{
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
     let _com=Com::init()?;
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
-    let session=manager.GetCurrentSession().map_err(|_|"No active media session")?;
+    let session=match manager.GetCurrentSession(){
+        Ok(session)=>session,
+        Err(e) if e.code()==windows::core::Error::empty().code()=>return Ok(None),
+        Err(e)=>return Err(format!("Cannot query current media session: {e}")),
+    };
     let info=session.TryGetMediaPropertiesAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let playback=session.GetPlaybackInfo().map_err(|e|e.to_string())?;
     let playing=playback.PlaybackStatus().map_err(|e|e.to_string())?==Status::Playing;
@@ -35,10 +39,10 @@ pub fn media()->Result<MediaInfo,String>{
     let can_next=controls.IsNextEnabled().unwrap_or(false);let can_previous=controls.IsPreviousEnabled().unwrap_or(false);
     let app=session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default();
     let identified=valid_media_app(&app);
-    Ok(MediaInfo{title:bounded_media_label(info.Title().map(|v|v.to_string_lossy()).unwrap_or_default()),artist:bounded_media_label(info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default()),app:if identified{app}else{String::new()},playing,can_play:identified&&can_play,can_pause:identified&&can_pause,can_toggle:identified&&can_toggle,can_next:identified&&can_next,can_previous:identified&&can_previous})
+    Ok(Some(MediaInfo{title:bounded_media_label(info.Title().map(|v|v.to_string_lossy()).unwrap_or_default()),artist:bounded_media_label(info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default()),app:if identified{app}else{String::new()},playing,can_play:identified&&can_play,can_pause:identified&&can_pause,can_toggle:identified&&can_toggle,can_next:identified&&can_next,can_previous:identified&&can_previous}))
 }
 #[cfg(not(windows))]
-pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
+pub fn media()->Result<Option<MediaInfo>,String>{Err("Windows adapter only".into())}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct OcrLanguage{pub tag:String,pub name:String}
 pub(crate) fn valid_ocr_language(tag:&str)->bool{

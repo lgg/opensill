@@ -9,7 +9,7 @@ const RESPONSE_LIMIT:usize=512*1024;
 #[derive(Serialize,Deserialize)]
 enum Request{Media,MediaControl(String,Option<String>),Ocr(String,Option<String>),OcrLanguages,History,Restore(String),AudioStatus,MicrophoneSet(bool,String),Speaker(Option<u8>,Option<bool>,Option<i8>,String)}
 #[derive(Serialize,Deserialize)]
-enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),OcrLanguages(Vec<OcrLanguage>),History(Vec<Item>),Restored,AudioStatus(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),Mic(crate::audio::Microphone),Speaker(crate::audio::Speaker)}
+enum Response{Media(Option<MediaInfo>),Control(Option<bool>),Text(String),OcrLanguages(Vec<OcrLanguage>),History(Vec<Item>),Restored,AudioStatus(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),Mic(crate::audio::Microphone),Speaker(crate::audio::Speaker)}
 type Reply=Result<Response,String>;
 fn valid(r:&Request)->bool{
     match r{
@@ -94,7 +94,7 @@ impl Worker{
     pub fn change_speaker(&mut self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String,revoked:impl Fn()->bool)->Result<crate::audio::Speaker,String>{
         match self.ask_preflight(Request::Speaker(volume,muted,delta,expected),3,revoked)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
-    pub fn media(&mut self)->Result<MediaInfo,String>{
+    pub fn media(&mut self)->Result<Option<MediaInfo>,String>{
         match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
     pub fn control(&mut self,action:&str,expected_app:Option<&str>,revoked:impl Fn()->bool)->Result<Option<bool>,String>{
