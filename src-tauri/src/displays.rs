@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Clone,Serialize)]
-pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
+pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
 pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
@@ -23,10 +23,15 @@ impl DisplayState {
     }
     fn unavailable(&self,app:&AppHandle){
         self.invalidate_inventory();
+        self.expanded.lock().unwrap_or_else(|e|e.into_inner()).clear();
+        // Keep the windows alive for recovery, but do not leave private
+        // content or a shell reservation on an unverified virtual desktop.
         for (label,panel) in app.webview_windows(){
             if label.starts_with("panel-"){
                 app.state::<crate::panel_context::KeyboardContext>().clear(&label);
                 let _=panel.set_focusable(false);
+                #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
+                let _=panel.hide();
             }
         }
         if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){self.request_recovery(app);}
@@ -123,7 +128,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let area = monitor.work_area();
         let profile=settings.profile(&label);
         let in_focus=focus.map(|(x,y)|i64::from(x)>=i64::from(monitor.position().x)&&i64::from(y)>=i64::from(monitor.position().y)&&i64::from(x)<i64::from(monitor.position().x)+i64::from(monitor.size().width)&&i64::from(y)<i64::from(monitor.position().y)+i64::from(monitor.size().height)).unwrap_or(true);
-        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),width:monitor.size().width,height:monitor.size().height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
+        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height,work_x:area.position.x,work_y:area.position.y,work_width:area.size.width,work_height:area.size.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
         if !profile.enabled {continue;}
         desired.insert(label.clone());
         let Some(info)=inventory.last_mut()else{continue;};
@@ -165,6 +170,8 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                     Err(_)=>{crate::appbar::remove(handle);overlay_fallback=true;}
                 }
             }else{crate::appbar::remove(handle);}
+        }else if visible&&profile.reserve_space{
+            overlay_fallback=true;
         }
         let position = PhysicalPosition::new(r.x,r.y);
         let size = PhysicalSize::new(r.width,r.height);
@@ -238,19 +245,19 @@ mod recovery_tests{
     #[test]fn only_successfully_visible_panels_can_expose_context(){
         let state=DisplayState::default();
         for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","visible","visible (reservation unavailable; overlay)"]{
-            *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),width:1920,height:1080,scale:1.,focused:true,panel_status:status.into()}];
+            *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:status.into()}];
             assert_eq!(state.usable("panel-a"),visible_status(status));
             assert!(!state.usable("panel-b"));
         }
     }
     #[test]fn unavailable_inventory_revokes_context_but_preserves_display_identity(){
         let state=DisplayState::default();
-        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),width:1920,height:1080,scale:1.,focused:true,panel_status:"visible".into()};
+        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
         *state.displays.lock().unwrap()=vec![display.clone()];
         assert!(state.usable("panel-a")&&state.focused("panel-a"));
         state.invalidate_inventory();
         assert!(!state.usable("panel-a")&&!state.focused("panel-a"));
-        let known=state.list();assert_eq!(known.len(),1);assert_eq!(known[0].id,"panel-a");
+        let known=state.list();assert_eq!(known.len(),1);assert_eq!(known[0].id,"panel-a");assert_eq!((known[0].x,known[0].work_height),(-1920,1040));
         *state.displays.lock().unwrap()=vec![display];
         assert!(state.usable("panel-a")&&state.focused("panel-a"));
     }

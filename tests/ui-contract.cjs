@@ -443,13 +443,14 @@ async function settingsSmoke(page){
  let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
-   if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",width:1920,height:1080,scale:1}];}
+   if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
    if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
    if(cmd==="diagnostics"){if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
+ ensure(nodes.get("profile").children[1].textContent.includes("@ (-1920, -100)")&&nodes.get("profile").children[1].textContent.includes("150%")&&nodes.get("profile").children[1].textContent.includes("work 1920×1040")&&nodes.get("profile").children[1].textContent.includes("focused"),"physical monitor topology missing from profile selector");
  ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
  ensure(!nodes.get("clipboard_on_startup").checked&&nodes.get("selection_on_startup").checked,"startup capture settings not loaded independently");
  nodes.get("selection_on_startup").checked=false;

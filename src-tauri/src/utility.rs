@@ -54,27 +54,43 @@ fn place(w:&WebviewWindow,monitor:Option<Monitor>,width:f64,height:f64,reload:bo
     if w.is_maximized().unwrap_or(false){w.unmaximize().map_err(|e|e.to_string())?;}
     if let Some(m)=monitor{
         let area=m.work_area();let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
-        if work.width>0&&work.height>0{
-            // Move first to let the window adopt the destination DPI. Set a bounded
-            // physical client size afterward and use actual outer geometry for centering.
-            w.set_position(PhysicalPosition::new(work.x,work.y)).map_err(|e|e.to_string())?;
-            let scale=m.scale_factor();
-            let outer=w.outer_size().map_err(|e|e.to_string())?;let inner=w.inner_size().map_err(|e|e.to_string())?;
-            let frame_w=outer.width.saturating_sub(inner.width);let frame_h=outer.height.saturating_sub(inner.height);
-            let wanted_w=if is_new{(width*scale).round() as u32}else{inner.width};
-            let wanted_h=if is_new{(height*scale).round() as u32}else{inner.height};
-            let client_w=wanted_w.min(work.width.saturating_sub(frame_w)).max(1);
-            let client_h=wanted_h.min(work.height.saturating_sub(frame_h)).max(1);
-            w.set_size(PhysicalSize::new(client_w,client_h)).map_err(|e|e.to_string())?;
-            let bounds=fit_window(work,client_w.saturating_add(frame_w),client_h.saturating_add(frame_h)).ok_or("Invalid monitor work area")?;
-            w.set_position(PhysicalPosition::new(bounds.x,bounds.y)).map_err(|e|e.to_string())?;
-        }
+        if work.width==0||work.height==0{return Err("Invalid monitor work area".into());}
+        // Snapshot the old logical client size BEFORE moving. Windows can
+        // report either old or new physical dimensions during a DPI change;
+        // never infer the user's intended logical size from that transition.
+        let (logical_w,logical_h)=if is_new{(width,height)}else{
+            let size=w.inner_size().map_err(|e|e.to_string())?;
+            let old_scale=w.scale_factor().map_err(|e|e.to_string())?;
+            (logical_extent(size.width,old_scale).ok_or("Invalid source DPI")?,
+             logical_extent(size.height,old_scale).ok_or("Invalid source DPI")?)
+        };
+        w.set_position(PhysicalPosition::new(work.x,work.y)).map_err(|e|e.to_string())?;
+        let scale=m.scale_factor();
+        let outer=w.outer_size().map_err(|e|e.to_string())?;let inner=w.inner_size().map_err(|e|e.to_string())?;
+        let frame_w=outer.width.saturating_sub(inner.width);let frame_h=outer.height.saturating_sub(inner.height);
+        let client_w=fit_client(logical_w,scale,work.width,frame_w).ok_or("Monitor work area too small or invalid DPI")?;
+        let client_h=fit_client(logical_h,scale,work.height,frame_h).ok_or("Monitor work area too small or invalid DPI")?;
+        w.set_size(PhysicalSize::new(client_w,client_h)).map_err(|e|e.to_string())?;
+        let bounds=fit_window(work,client_w.saturating_add(frame_w),client_h.saturating_add(frame_h)).ok_or("Invalid monitor work area")?;
+        w.set_position(PhysicalPosition::new(bounds.x,bounds.y)).map_err(|e|e.to_string())?;
     }
     if reload&&!is_new{w.eval("window.location.reload()").map_err(|e|e.to_string())?;}
     w.show().map_err(|e|e.to_string())?;
     w.set_focus().map_err(|e|e.to_string())
 }
 
+fn logical_extent(physical:u32,scale:f64)->Option<f64>{
+    if physical==0||!scale.is_finite()||scale<=0.0{return None;}
+    let logical=f64::from(physical)/scale;
+    (logical.is_finite()&&logical>0.0).then_some(logical)
+}
+fn fit_client(logical:f64,scale:f64,work:u32,frame:u32)->Option<u32>{
+    if !logical.is_finite()||logical<=0.0||!scale.is_finite()||scale<=0.0{return None;}
+    let available=work.checked_sub(frame).filter(|v|*v>0)?;
+    let physical=logical*scale;
+    if !physical.is_finite(){return None;}
+    Some(physical.round().max(1.0).min(f64::from(available)) as u32)
+}
 fn contains_window(work:Rect,window:Rect)->bool{
     window.width>0&&window.height>0&&window.x>=work.x&&window.y>=work.y
         &&i64::from(window.x)+i64::from(window.width)<=i64::from(work.x)+i64::from(work.width)
@@ -98,6 +114,17 @@ impl Drop for Lease{fn drop(&mut self){self.0.store(false,std::sync::atomic::Ord
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn utility_logical_size_survives_mixed_dpi_transfers(){
+        let logical=logical_extent(900,1.5).unwrap();
+        assert_eq!(logical,600.0);
+        assert_eq!(fit_client(logical,1.0,1920,16),Some(600));
+        assert_eq!(fit_client(logical,2.0,1920,32),Some(1200));
+        assert_eq!(fit_client(logical,2.0,700,32),Some(668));
+        assert_eq!(fit_client(logical,2.0,32,32),None);
+        assert_eq!(fit_client(logical,f64::NAN,1920,32),None);
+        assert_eq!(logical_extent(900,0.0),None);
+        assert_eq!(logical_extent(0,1.0),None);
+    }
     #[test]fn retained_window_must_fit_the_current_work_area(){
         let work=Rect{x:-1600,y:-100,width:1600,height:900};
         assert!(contains_window(work,Rect{x:-1500,y:0,width:500,height:500}));

@@ -3,7 +3,7 @@
 use serde::Serialize;
 use tauri::{AppHandle,Manager};
 #[derive(Serialize)]
-pub struct Monitor{width:u32,height:u32,scale:f64,focused:bool,status:String}
+pub struct Monitor{x:i32,y:i32,width:u32,height:u32,work_x:i32,work_y:i32,work_width:u32,work_height:u32,scale:f64,focused:bool,status:String}
 #[derive(Serialize)]
 pub struct Report{
     version:&'static str,platform:&'static str,monitors:Vec<Monitor>,settings_available:bool,
@@ -14,7 +14,7 @@ pub struct Report{
 pub fn diagnostics(app:AppHandle)->Report{
     let selection=app.state::<crate::selection::SelectionState>();
     let monitors=app.state::<crate::displays::DisplayState>().list().into_iter().map(|d|Monitor{
-        width:d.width,height:d.height,scale:d.scale,focused:d.focused,
+        x:d.x,y:d.y,width:d.width,height:d.height,work_x:d.work_x,work_y:d.work_y,work_width:d.work_width,work_height:d.work_height,scale:d.scale,focused:d.focused,
         status:if d.panel_status.starts_with("error:"){"error".into()}else{d.panel_status}
     }).collect();
     Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
