@@ -371,13 +371,22 @@ pub(crate) fn document_supported(path:&Path)->bool{
     let allowed=["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
     path.extension().is_some_and(|v|allowed.iter().any(|e|v.eq_ignore_ascii_case(e)))
 }
+/// A document-looking alias must not bypass the shell launch allowlist.
+/// Return the canonical target so the caller can detect a changed alias
+/// after the native confirmation. This is not an atomic filesystem lock.
+pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
+    if !local(path)||!path.is_file()||!document_supported(path){return Err("Use Reveal in Explorer for this file type or unavailable file".into());}
+    let actual=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
+    if !document_supported(&actual){return Err("Document alias points to an unsupported file type".into());}
+    Ok(actual)
+}
 #[tauri::command]
 pub async fn selected_paths(app:AppHandle)->Result<PathContext,String>{
     let (paths,folder,total,revision)={let state=app.state::<SelectedPaths>();let slot=state.0.lock().map_err(|_|"Paths unavailable")?;(slot.0.paths.clone(),slot.0.folder.clone(),slot.0.total,slot.1)};
     tauri::async_runtime::spawn_blocking(move||{
         let items:Vec<_>=paths.iter().filter(|p|local(p)&&(p.is_file()||p.is_dir())).map(|p|PathItem{
             path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            directory:p.is_dir(),image:is_image(p),document:p.is_file()&&document_supported(p)
+            directory:p.is_dir(),image:is_image(p),document:checked_document(p).is_ok()
         }).collect();
         let omitted=total.saturating_sub(items.len());
         let folder=folder.filter(|p|local(p)&&p.is_dir()).map(|p|p.to_string_lossy().into_owned());
@@ -437,6 +446,21 @@ pub async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_
 #[cfg(test)]
 mod document_policy_tests{
     use super::*;
+    #[test]fn checked_document_requires_existing_allowed_file(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("report.txt");std::fs::write(&file,b"report").unwrap();
+        assert_eq!(checked_document(&file).unwrap(),std::fs::canonicalize(&file).unwrap());
+        assert!(checked_document(&dir.path().join("missing.txt")).is_err());
+        let executable=dir.path().join("app.exe");std::fs::write(&executable,b"test").unwrap();
+        assert!(checked_document(&executable).is_err());
+    }
+    #[cfg(unix)]
+    #[test]fn document_alias_to_executable_is_rejected(){
+        let dir=tempfile::tempdir().unwrap();let target=dir.path().join("run.exe");
+        std::fs::write(&target,b"test").unwrap();
+        let alias=dir.path().join("report.txt");std::os::unix::fs::symlink(&target,&alias).unwrap();
+        assert!(checked_document(&alias).is_err());
+    }
     #[test]fn safe_document_types_are_explicit(){
         assert!(document_supported(Path::new("report.PDF")));
         assert!(document_supported(Path::new("photo.jpeg")));

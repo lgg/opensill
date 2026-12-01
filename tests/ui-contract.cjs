@@ -183,7 +183,8 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor")return {actions:[rule],plugins:[],token:"initial"};if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};}}},confirm:()=>true};
+ let failReload=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -220,7 +221,13 @@ async function actionSmoke(page){
  await nodes.get("cancel-edit").click();nodes.get("name").value="";
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"new draft could not be cleared");
- return 16;
+ failReload=true;await nodes.get("reload-extensions").click();await settle();
+ ensure(nodes.get("editor").disabled&&nodes.get("rules").children.length===0&&nodes.get("plugins").children.length===0,"failed reload retained stale extensions");
+ await nodes.get("save").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"failed reload submitted stale extensions");
+ failReload=false;await nodes.get("reload-extensions").click();await settle();
+ ensure(!nodes.get("editor").disabled&&nodes.get("rules").children.length===1,"extensions editor did not recover");
+ return 19;
 }
 async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];

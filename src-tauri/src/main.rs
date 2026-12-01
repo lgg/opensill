@@ -117,11 +117,10 @@ fn reveal_local(text:&str)->Result<(),String>{
 async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let path=existing_local_path(&text)?;
-        if !path.is_file(){return Err("Not a file".into());}
         // Never use the shell to launch unknown types, executables, scripts or shortcuts.
-        if !files::document_supported(&path){return Err("Use Reveal in Explorer for this file type".into());}
+        let reviewed=files::checked_document(&path)?;
         if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}",path.display()))?{return Ok(());}
-        if !local_path::existing(&path)||!path.is_file(){return Err("Document changed or is no longer local".into());}
+        if files::checked_document(&path)?!=reviewed{return Err("Document target changed; retry".into());}
         open::that_detached(path).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
