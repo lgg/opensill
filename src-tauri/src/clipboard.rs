@@ -57,15 +57,25 @@ impl ClipboardState {
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
-    pub fn refresh(&self) { self.generation.fetch_add(1,Ordering::AcqRel);self.refresh.store(true, Ordering::Release); }
+    fn is_reading(&self)->bool{self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).0.status=="reading"}
+    pub fn refresh(&self) {
+        let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
+        let epoch=self.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);
+        self.refresh.store(true,Ordering::Release);
+        // Immediately release the old payload, not just its authorization.
+        *slot=(Snapshot::empty(if self.enabled(){"reading"}else{"paused"}),epoch,0,0);
+    }
     pub(crate) fn current(&self,policy:u64)->Snapshot {
-        let (s,generation,captured_owner,captured_policy)=self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).clone();
         if !self.enabled(){return Snapshot::empty("paused");}
         if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty("Clipboard owner is delayed; waiting for Windows");}
         let live_sequence=sequence();
         if live_sequence.is_none(){return Snapshot::empty("Clipboard sequence unavailable");}
-        if self.refresh.load(Ordering::Acquire)||generation!=self.generation.load(Ordering::Acquire)||!same_known_sequence(s.sequence,live_sequence)||captured_owner!=owner()||captured_policy!=policy{return Snapshot::empty("reading");}
-        s
+        let slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
+        let (s,generation,captured_owner,captured_policy)=&*slot;
+        if !self.enabled(){return Snapshot::empty("paused");}
+        if self.refresh.load(Ordering::Acquire)||*generation!=self.generation.load(Ordering::Acquire)||!same_known_sequence(s.sequence,live_sequence)||*captured_owner!=owner()||sequence()!=live_sequence||*captured_policy!=policy{return Snapshot::empty("reading");}
+        // Clone only after all cheap freshness checks have succeeded.
+        s.clone()
     }
     pub(crate) fn checked_current(&self,expected:Option<u32>,policy:u64)->Result<Snapshot,String>{
         let current=self.current(policy);
@@ -76,7 +86,6 @@ impl ClipboardState {
     pub(crate) fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     pub fn set_enabled(&self, enabled: bool) {
         if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
-        if !enabled { self.publish(Snapshot::empty("paused")); }
         self.refresh();
     }
     fn publish(&self, value: Snapshot) {
@@ -94,7 +103,7 @@ impl ClipboardState {
         let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<(Bundle,u64,u64)>(4);
         let writer=history.clone();let writer_app=app.clone();let writer_capture=self.clone();
         std::thread::spawn(move||while let Ok((bundle,generation,policy))=record_rx.recv(){
-            if let Err(e)=writer.record_generation_if(&bundle,generation,||writer_capture.enabled()&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==policy){
+            if let Err(e)=writer.record_generation_if(&bundle,generation,||crate::ensure_running(&writer_app).is_ok()&&writer_capture.enabled()&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==policy){
                 writer_capture.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
                 eprintln!("History write failed: {e}");
             }
@@ -114,7 +123,7 @@ impl ClipboardState {
             let mut retry_at:Option<std::time::Instant>=None;
             let mut recovery_attempts=0u32;
             let mut notified=false;
-            loop {
+            while crate::ensure_running(&app).is_ok() {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; previous_capture=None; }
                     was_enabled = true;
@@ -159,7 +168,7 @@ impl ClipboardState {
                         last = seq;last_owner=clipboard_owner;last_policy=Some(policy);
                         retry = 0;
                     }
-                    if state.snapshot().status == "reading" {
+                    if state.is_reading() {
                         // Delayed rendering itself can increment the sequence. Do not
                         // terminate a healthy render merely because it materialized data.
                         let initial_owner=owner();
@@ -168,7 +177,7 @@ impl ClipboardState {
                         if initial_owner!=last_owner||sequence()!=last{
                             notified=true;continue;
                         }
-                        let stale=||!state.enabled()||owner()!=initial_owner||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
+                        let stale=||crate::ensure_running(&app).is_err()||!state.enabled()||owner()!=initial_owner||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
                             false,&prefs.excluded_apps,false,&stale);
                         match result {
@@ -239,11 +248,17 @@ impl ClipboardState {
                             }
                         }
                     }
-                } else { was_enabled=false;retry_at=None;recovery_attempts=0;notified=false; }
+                } else {
+                    if let Ok(mut reader)=state.reader.try_lock(){reader.reset();}
+                    was_enabled=false;retry_at=None;recovery_attempts=0;notified=false;retry=0;
+                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
+                }
                 // Notifications wake capture immediately; timeout handles retry and lost events.
                 let wait=Duration::from_millis(if retry>0&&retry<3{100}else{350});
                 match events.recv_timeout(wait){Ok(())=>notified=true,Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>std::thread::sleep(wait),Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}}
             }
+            state.reader.lock().unwrap_or_else(|e|e.into_inner()).reset();
+            state.refresh();
         });
     }
 }
@@ -424,6 +439,14 @@ mod tests {
         assert_eq!(recording_decision(false,true,true,Some(12),false),Some(false));
         assert_eq!(recording_decision(false,true,true,Some(12),true),Some(true));
         assert_eq!(recording_decision(true,true,true,Some(12),true),Some(false));
+    }
+    #[test]fn explicit_refresh_releases_previous_payload_and_rejects_old_capture(){
+        let state=ClipboardState::default();state.publish(Snapshot::text("previous private payload".into()));
+        let epoch=state.generation();state.refresh();
+        assert_ne!(state.generation(),epoch);assert!(state.snapshot().text.is_empty());assert!(state.is_reading());
+        assert!(!state.publish_capture(Snapshot::text("late".into()),epoch,owner(),0));
+        state.set_enabled(false);state.refresh();
+        assert!(!state.is_reading());assert_eq!(state.snapshot().status,"paused");
     }
     #[test] fn disabling_clears_and_prevents_publication() {
         let s = ClipboardState::default();

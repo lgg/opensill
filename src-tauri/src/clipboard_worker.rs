@@ -33,6 +33,7 @@ pub struct Reader{
     client:worker_ipc::Client<Request,Response>,
 }
 impl Reader{
+    pub(crate) fn reset(&mut self){#[cfg(windows)]self.client.reset();}
     pub fn read(&mut self,rich:bool,excluded:&[String],image_only:bool,cancel:impl Fn()->bool)->Result<(Snapshot,Bundle),ReadError>{
         if cancel(){return Err(ReadError::Cancelled);}
         #[cfg(windows)]{

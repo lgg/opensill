@@ -359,7 +359,7 @@ async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tau
         let bundle=h.get(id)?.copy_variant(mode.unwrap_or_default())?;
         h.check_restore(id)?;
         require_utility(&app,&window,"utility-history")?;
-        clipboard_write::bundle_checked(bundle,||require_utility(&app,&window,"utility-history").is_err())
+        clipboard_write::bundle_checked(bundle,||require_utility(&app,&window,"utility-history").is_err()||h.check_restore(id).is_err())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
