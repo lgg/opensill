@@ -317,7 +317,7 @@ fn ensure_batch_revision(actual:u64,expected:u64)->Result<(),String>{
 fn write_new(folder:&Path,stem:&str,ext:&str,bytes:&[u8])->Result<String,String>{
     write_new_checked(folder,stem,ext,bytes,||Ok(()))
 }
-fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],current:impl Fn()->Result<(),String>)->Result<String,String>{
+pub(crate) fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],current:impl Fn()->Result<(),String>)->Result<String,String>{
     current()?;
     let reviewed=crate::local_path::checked_directory(folder)?;
     let resolved=crate::local_path::resolved_directory(folder)?;

@@ -188,6 +188,40 @@ pub fn qr_svg(text: &str) -> Result<String, String> {
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(180,180).build())
 }
 
+/// Export a crisp raster QR with an integer module scale and a four-module
+/// quiet zone. No resampling, fonts or external renderer required.
+pub fn qr_bitmap(text:&str)->Result<image::DynamicImage,String>{
+    if text.is_empty()||text.len()>1024{return Err("QR input must be 1–1024 bytes".into());}
+    let code=qrcode::QrCode::new(text.as_bytes()).map_err(|e|e.to_string())?;
+    let width=code.width() as u32;
+    let modules=width+8;let scale=(512/modules).max(1);let side=modules*scale;
+    let bitmap=image::RgbImage::from_fn(side,side,|x,y|{
+        let x=x/scale;let y=y/scale;
+        let dark=x>=4&&y>=4&&x<width+4&&y<width+4&&code[((x-4) as usize,(y-4) as usize)]==qrcode::Color::Dark;
+        image::Rgb(if dark{[0,0,0]}else{[255,255,255]})
+    });
+    Ok(image::DynamicImage::ImageRgb8(bitmap))
+}
+#[cfg(test)]
+mod qr_bitmap_tests{
+    use super::*;
+    #[test]fn raster_qr_has_integral_modules_and_white_quiet_zone(){
+        let text="https://example.org/";let code=qrcode::QrCode::new(text.as_bytes()).unwrap();
+        let image=qr_bitmap(text).unwrap().to_rgb8();let modules=code.width() as u32+8;let scale=image.width()/modules;
+        assert!(scale>0&&image.width()<=512);assert_eq!(image.width(),image.height());assert_eq!(image.width()%modules,0);
+        for y in 0..image.height(){for x in 0..image.width(){
+            let mx=x/scale;let my=y/scale;
+            let dark=mx>=4&&my>=4&&mx<modules-4&&my<modules-4&&code[((mx-4)as usize,(my-4)as usize)]==qrcode::Color::Dark;
+            assert_eq!(image.get_pixel(x,y).0,if dark{[0,0,0]}else{[255,255,255]});
+        }}
+    }
+    #[test]fn raster_rejects_empty_or_oversized_input_and_encodes_png(){
+        assert!(qr_bitmap("").is_err());assert!(qr_bitmap(&"x".repeat(1025)).is_err());
+        let img=qr_bitmap("https://example.org/").unwrap();
+        let png=images::encode(&img,"png",100).unwrap();
+        assert_eq!(&png[..8],b"\x89PNG\r\n\x1a\n");
+    }
+}
 /// Characters that can hide or reorder parts of an approval message. Keep
 /// normal Unicode (including non-Latin letters), but refuse invisible format
 /// controls in executable text rather than silently changing the command.
