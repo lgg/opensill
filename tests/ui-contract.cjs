@@ -1224,9 +1224,6 @@ async function resultSmoke(page){
  const empty=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>({text:"",token:"empty"})}}},empty.document);await settle();
  ensure(empty.nodes.get("copy").disabled&&empty.nodes.get("status").textContent==="Empty result","empty result enabled copy");
- holdCopy=true;const copying=nodes.get("copy-qr").click();await settle();ensure(nodes.get("save-qr").disabled,"concurrent QR export allowed");
- document.hidden=true;document.events.visibilitychange();await nodes.get("copy-qr").click();document.hidden=false;document.events.visibilitychange();await settle();nodes.get("qr").events.load();resolveCopy();await copying;await settle();ensure(!nodes.get("copy-qr").disabled&&!nodes.get("status").textContent.includes("copied"),"obsolete QR copy acknowledgement changed new display");
- ensure(calls.filter(c=>c.cmd==="copy_qr").length===2&&calls.filter(c=>c.cmd==="copy_qr").at(-1).args.expectedToken==="second","hidden QR dispatched copy or stale token");
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("copy").disabled&&failed.nodes.get("status").textContent.includes("unavailable"),"failed result enabled copy");
@@ -1257,6 +1254,9 @@ async function qrSmoke(page){
  document.hidden=true;document.events.visibilitychange();resolveQr({svg:'<svg id="obsolete"></svg>',token:"obsolete"});await settle();
  ensure(nodes.get("qr").hidden&&!nodes.get("qr").src,"late QR response restored hidden content");
  hold=false;document.hidden=false;document.events.visibilitychange();await settle();nodes.get("qr").events.load();ensure(!nodes.get("qr").hidden,"QR did not recover after obsolete load");
+ holdCopy=true;const copying=nodes.get("copy-qr").click();await settle();ensure(nodes.get("save-qr").disabled,"concurrent QR export allowed");
+ document.hidden=true;document.events.visibilitychange();await nodes.get("copy-qr").click();document.hidden=false;document.events.visibilitychange();await settle();nodes.get("qr").events.load();resolveCopy();await copying;await settle();ensure(!nodes.get("copy-qr").disabled&&!nodes.get("status").textContent.includes("copied"),"obsolete QR copy acknowledgement changed new display");
+ ensure(calls.filter(c=>c.cmd==="copy_qr").length===2&&calls.filter(c=>c.cmd==="copy_qr").at(-1).args.expectedToken==="second","hidden QR dispatched copy or stale token");
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
