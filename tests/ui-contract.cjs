@@ -121,9 +121,9 @@ async function panelSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
- const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"}];
+ const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
- const responses={panel_context:context,transform_text:"digest"};let rejectContext=false;
+ const responses={panel_context:context,transform_text:"digest",shorten_url:"https://v.gd/abc"};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
@@ -132,6 +132,8 @@ async function panelSmoke(page){
  await click("Issues");ensure(calls.some(c=>c.cmd==="open_link"&&c.args.text===builtins[1].value),"GitHub link not dispatched");
  await click("Translate");ensure(calls.some(c=>c.cmd==="translate"&&c.args.target==="de"),"configured translation language ignored");
  await click("SHA-256");ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="sha256"),"transform missing");
+ await click("Shorten (v.gd)…");ensure(calls.some(c=>c.cmd==="shorten_url"&&c.args.provider==="v.gd"&&c.args.text===snapshot.text),"wrong shortening provider or input");
+ ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="https://v.gd/abc"),"shortening result not copied");
  ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="digest"),"transform result not copied");
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
  responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused"},builtins:[]},clipboard_enabled:false};
@@ -408,7 +410,7 @@ async function settingsSmoke(page){
  const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
- const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
+ const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
  let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
@@ -418,11 +420,14 @@ async function settingsSmoke(page){
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
+ ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
+ nodes.get("shortener").value="disabled";
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
  nodes.get("profile").value="";await nodes.get("profile").events.change();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="first","editor token missing");
+ ensure(save.args.value.shortener==="disabled","shortening opt-out not persisted");
  ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
  nodes.get("thickness").value="120";await nodes.get("form").events.submit({preventDefault(){}});await settle();

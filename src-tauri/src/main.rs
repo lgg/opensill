@@ -358,7 +358,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
-                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
+                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
             })?;
             if capture_changed{
                 clone.state::<clipboard::ClipboardState>().refresh();
@@ -456,41 +456,24 @@ async fn native_history_restore(id:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||clipboard_write::native_history(&id)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn shorten_url(app:tauri::AppHandle,text:String)->Result<String,String>{
-    let text=safe_http_url(&text)?;
-    if text.len()>2000{return Err("URL too long".into());}
+async fn shorten_url(app:tauri::AppHandle,text:String,provider:String)->Result<String,String>{
+    use opensill_core::shortener;
+    let selected=app.state::<settings::Preferences>().shared().0.shortener;
+    let host=selected.host().ok_or("URL shortening is disabled in settings")?;
+    if provider!=host{return Err("Shortening provider changed; refresh the panel".into());}
+    let (text,url)=shortener::request(selected,&text)?;
     tauri::async_runtime::spawn_blocking(move||{
         use std::{io::Read,time::Duration};
-        if !confirm_native(&app,"OpenSill — external URL service",&format!("Send this URL to the public is.gd shortening service?\n{text}"))?{return Err("Cancelled".into());}
-        let mut url=url::Url::parse("https://is.gd/create.php").map_err(|e|e.to_string())?;
-        url.query_pairs_mut().append_pair("format","simple").append_pair("url",&text);
-        let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
+        if !confirm_native(&app,"OpenSill — external URL service",&format!("Send this URL to the public {host} shortening service?\n{text}"))?{return Err("Cancelled".into());}
+        if app.state::<settings::Preferences>().shared().0.shortener!=selected{return Err("Shortening provider changed; retry".into());}
+        let client=reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP client unavailable")?;
         let response=client.get(url).send().map_err(|_|"Shortening service unavailable")?;
         if !response.status().is_success(){return Err(format!("Shortening service HTTP {}",response.status().as_u16()));}
         let mut bytes=Vec::new();response.take(4097).read_to_end(&mut bytes).map_err(|_|"Cannot read response")?;
         if bytes.len()>4096{return Err("Response too large".into());}
         let value=String::from_utf8(bytes).map_err(|_|"Invalid service response")?;
-        validate_short_url(&value)
+        shortener::response(selected,&value)
     }).await.map_err(|e|e.to_string())?
-}
-fn validate_short_url(value:&str)->Result<String,String>{
-    let url=url::Url::parse(&safe_http_url(value.trim())?).map_err(|_|"Invalid shortener response")?;
-    let code=url.path().strip_prefix('/').unwrap_or("");
-    if url.scheme()!="https"||url.host_str()!=Some("is.gd")||url.port().is_some()||url.query().is_some()||url.fragment().is_some()
-        ||code.is_empty()||code.len()>64||!code.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'){
-        return Err("Unexpected shortener response".into());
-    }
-    Ok(url.into())
-}
-#[cfg(test)]
-mod shortener_tests{
-    use super::*;
-    #[test]fn accepts_only_a_short_link_on_the_expected_https_origin(){
-        assert_eq!(validate_short_url("https://is.gd/Ab_12\n").unwrap(),"https://is.gd/Ab_12");
-        for v in ["http://is.gd/Ab12","https://is.gd:444/Ab12","https://is.gd/","https://is.gd/a/b","https://is.gd/a?x=1","https://is.gd/a#b","https://is.gd.evil.test/a","https://user@is.gd/a"]{
-            assert!(validate_short_url(v).is_err(),"{v}");
-        }
-    }
 }
 #[tauri::command]
 async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{

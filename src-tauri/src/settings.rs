@@ -20,7 +20,7 @@ pub struct Preferences{
 /// plugins, history or pinned apps in other windows cannot invalidate this editor.
 pub fn editor_token(s:&Settings)->String{
     use sha2::{Sha256,Digest};
-    let fields=(&s.mode,&s.default_profile,&s.profiles,&s.translation_language,&s.browser,&s.terminal_directory,
+    let fields=(&s.mode,&s.default_profile,&s.profiles,&s.translation_language,&s.browser,&s.terminal_directory,&s.shortener,
         &s.excluded_apps,&s.disabled_builtin_groups,&s.extra_translation_languages,&s.shortcut);
     let bytes=serde_json::to_vec(&fields).expect("serializable panel preferences");
     format!("{:x}",Sha256::digest(bytes))

@@ -133,7 +133,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         let actions=if profile.show_context{actions::matching_actions_at(&app,&prefs,revision,&snapshot.text,&snapshot.files,&executable)}else{Vec::new()};
         let call_control=if profile.enabled&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
-        let builtins=if profile.show_context{opensill_core::builtins::plan(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups})}else{Vec::new()};
+        let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
         Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})
     };
     let metrics=profile.show_metrics.then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();

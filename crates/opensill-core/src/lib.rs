@@ -248,6 +248,7 @@ pub mod actions;
 pub mod calls;
 
 pub mod builtins;
+pub mod shortener;
 
 #[cfg(test)]
 mod validation_tests{

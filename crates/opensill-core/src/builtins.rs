@@ -18,7 +18,8 @@ pub fn has_extension(path:&str,extensions:&[&str])->bool{
     // Match Path::extension semantics for dotfiles as well as ordinary names.
     name.rsplit_once('.').is_some_and(|(stem,ext)|!stem.is_empty()&&extensions.iter().any(|e|ext.eq_ignore_ascii_case(e)))
 }
-pub fn plan(c:Input<'_>)->Vec<Item>{
+pub fn plan(c:Input<'_>)->Vec<Item>{plan_with_shortener(c,crate::shortener::Provider::default())}
+pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Vec<Item>{
     let mut out=Vec::new();
     let mut add=|id,group,label:&str,value:&str|{
         if !c.disabled.contains(&group){out.push(Item{id,group,label:label.into(),value:value.into()});}
@@ -50,7 +51,9 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
     if let Some(canonical)= (c.kind==ContextKind::Url).then(||crate::safe_http_url(c.text).ok()).flatten(){
         add(Id::OpenLink,Group::Links,"Open URL","");
         if c.text.len()<=1024{add(Id::Qr,Group::Links,"QR code","");}
-        if canonical.len()<=2000{add(Id::Shorten,Group::Links,"Shorten (is.gd)…","");}
+        if canonical.len()<=crate::shortener::MAX_INPUT{
+            if let Some(host)=shortener.host(){add(Id::Shorten,Group::Links,&format!("Shorten ({host})…"),host);}
+        }
         if let Ok(u)=url::Url::parse(c.text.trim()){
             let parts:Vec<_>=u.path_segments().into_iter().flatten().filter(|s|!s.is_empty()).take(2).collect();
             if u.host_str()==Some("github.com")&&parts.len()==2&&parts.iter().all(|s|s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'))){
@@ -171,6 +174,24 @@ mod code_review_tests{
                 assert!(plan(input).iter().any(|a|a.id==Id::Ai&&a.label==label));
                 assert!(!plan(Input{disabled:&[Group::Ai],..input}).iter().any(|a|a.label==label));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod shortener_policy_tests{
+    use super::*;
+    use crate::shortener::Provider;
+    #[test]fn opt_out_preserves_other_link_tools(){
+        let c=Input{text:"https://example.org",kind:ContextKind::Url,files:&[],image:false,executable:"",languages:&[],disabled:&[]};
+        let items=plan_with_shortener(c,Provider::Disabled);
+        assert!(items.iter().any(|a|a.id==Id::OpenLink));assert!(items.iter().any(|a|a.id==Id::Qr));
+        assert!(!items.iter().any(|a|a.id==Id::Shorten));
+        for provider in [Provider::IsGd,Provider::VGd]{
+            let items=plan_with_shortener(c,provider);
+            let short=items.iter().find(|a|a.id==Id::Shorten).unwrap();
+            assert_eq!(Some(short.value.as_str()),provider.host());
+            assert!(short.label.contains(provider.host().unwrap()));
         }
     }
 }

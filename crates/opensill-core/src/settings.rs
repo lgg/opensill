@@ -56,6 +56,7 @@ pub struct Settings {
     pub profiles: BTreeMap<String, Profile>,
     pub translation_language: String,
     pub browser: String,
+    pub shortener:crate::shortener::Provider,
     pub terminal_directory: String,
     pub history_policy:HistoryPolicy,
     pub actions: Vec<crate::actions::Rule>,
@@ -69,7 +70,7 @@ pub struct Settings {
     pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),terminal_directory:String::new(),history_policy:HistoryPolicy::default(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),shortener:Default::default(),terminal_directory:String::new(),history_policy:HistoryPolicy::default(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
