@@ -993,6 +993,7 @@ async function filesSmoke(page){
  if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);return progressReply;}
  if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
+ if(cmd==="save_ocr_text")return "C:/OpenSill-OCR.txt";
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
  if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
  if(cmd==="copy_output_paths")return "1 output path(s) copied";
@@ -1019,8 +1020,10 @@ async function filesSmoke(page){
  await nodes.get("copy-ocr").click();await settle();
  ensure(calls.some(c=>c.cmd==="copy_ocr_text"&&c.args.expectedToken==="ocr-1"&&Object.keys(c.args).length===1),"OCR copy did not use native result identity");
  ensure(!calls.some(c=>c.cmd==="copy_text"),"OCR copy trusted textarea-normalized text");
+ await nodes.get("save-ocr").click();await settle();
+ ensure(calls.some(c=>c.cmd==="save_ocr_text"&&c.args.expectedToken==="ocr-1"&&Object.keys(c.args).length===1)&&nodes.get("status").textContent==="OCR saved: C:/OpenSill-OCR.txt","OCR export lost reviewed identity or status");
  copyAccepted=false;await nodes.get("copy-ocr").click();await settle();
- ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("status").textContent.includes("changed"),"stale OCR result remained copyable");
+ ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("save-ocr").disabled&&nodes.get("status").textContent.includes("changed"),"stale OCR result remained exportable");
  copyAccepted=true;await nodes.get("ocr").click();await settle();
  const firstRow=nodes.get("files").children[0];
  ensure(firstRow.children[1].disabled&&!firstRow.children[2].disabled,"image ordering boundaries unavailable");
@@ -1145,6 +1148,9 @@ async function filesSmoke(page){
  appendReply={status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("output").children.length===1&&nodes.get("status").textContent==="No new images added","duplicate selection invalidated results");
  appendReply={status:"selected",selection:{files:[{path:"new.png"},{path:"added.png"}],token:"4"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("files").children.length===2&&nodes.get("files").children[1].children[0].textContent==="2. added.png"&&nodes.get("output").children.length===0,"append did not retain order or invalidate obsolete output");
  appendReply={status:"selected",selection:{files:Array.from({length:20},(_,i)=>({path:i+".png"})),token:"5"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("append-images").disabled,"full image batch still offered add");
+ holdProcess=true;const wrongOutput=nodes.get("form").events.submit({preventDefault(){}});await settle();
+ resolveProcess({saved:["unverified.png"],failed:[],cancelled:false,token:"other:9"});await wrongOutput;await settle();holdProcess=false;
+ ensure(nodes.get("output").children.length===0&&nodes.get("copy-output-paths").disabled&&nodes.get("status").textContent.includes("Invalid processing response"),"foreign operation result became actionable");
  const appendCount=calls.filter(c=>c.cmd==="append_images").length;await nodes.get("append-images").click();await settle();ensure(calls.filter(c=>c.cmd==="append_images").length===appendCount,"full batch attempted to append");
  return tally.count();
 }

@@ -543,7 +543,7 @@ pub(crate) fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],curr
     // a mutable alias. Revalidate the original selection before publication.
     if crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Output directory changed; choose it again".into());}
     let stem:String=stem.chars().take(100).collect();
-    if stem.is_empty()||stem.contains(['\\','/'])||!matches!(ext,"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Invalid output filename".into());}
+    if stem.is_empty()||stem.contains(['\\','/'])||!matches!(ext,"jpg"|"png"|"webp"|"bmp"|"pdf"|"txt"){return Err("Invalid output filename".into());}
     if !crate::local_path::new_file(&resolved.join(format!("{stem}.{ext}"))){return Err("Invalid local output destination".into());}
     let mut tmp=tempfile::NamedTempFile::new_in(&resolved).map_err(|e|e.to_string())?;
     tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
@@ -685,9 +685,44 @@ pub async fn copy_ocr_text(app:AppHandle,window:tauri::WebviewWindow,expected_to
         crate::clipboard_write::text_checked(text.to_string(),||crate::require_utility(&app,&window,"utility-files").is_err()||!state.checked_ocr(&expected_token).is_ok_and(|value|value.is_some()))?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
+/// Save exactly the reviewed OCR result as UTF-8 text, without overwriting
+/// a prior file or using the webview's normalized textarea value.
+#[tauri::command]
+pub async fn save_ocr_text(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<Option<String>,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let state=app.state::<Files>();
+        let text=state.checked_ocr(&expected_token)?.ok_or("OCR result changed; recognize images again")?;
+        let current=||{
+            crate::require_utility(&app,&window,"utility-files")?;
+            if state.checked_ocr(&expected_token)?.as_deref()!=Some(text.as_ref()){return Err("OCR result changed; recognize images again".into());}
+            Ok(())
+        };
+        current()?;
+        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
+        let folder=folder.into_path().map_err(|e|e.to_string())?;
+        write_new_checked(&folder,"OpenSill-OCR","txt",text.as_bytes(),current).map(Some)
+    }).await.map_err(|e|e.to_string())?
+}
 #[cfg(test)]
 mod ocr_tests{
     use super::*;
+    #[test]fn ocr_text_export_preserves_exact_utf8_and_never_overwrites(){
+        let dir=tempfile::tempdir().unwrap();
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
+        let (_,token)=state.begin_ocr(&selection.token).unwrap();
+        let recognized="Привет\r\n日本語\n";
+        state.publish_ocr(&token,recognized).unwrap();
+        let text=state.checked_ocr(&token).unwrap().unwrap();
+        let first=write_new(dir.path(),"OpenSill-OCR","txt",text.as_bytes()).unwrap();
+        let second=write_new(dir.path(),"OpenSill-OCR","txt",b"other").unwrap();
+        assert_ne!(first,second);assert_eq!(std::fs::read(first).unwrap(),recognized.as_bytes());
+        assert_eq!(std::fs::read(second).unwrap(),b"other");
+        state.clear();assert!(state.checked_ocr(&token).unwrap().is_none());
+    }
     #[test]fn last_image_receives_only_remaining_batch_budget(){
         use std::time::Duration;
         assert_eq!(ocr_timeout(Duration::ZERO).unwrap(),Duration::from_secs(30));

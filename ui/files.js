@@ -7,7 +7,7 @@ function updateControls(){
  $("controls").disabled=busy||document.hidden;
  $("append-images").disabled=busy||document.hidden||token===null||(selectionModel?.files.length??0)>=20;
  $("process").disabled=$("ocr").disabled=busy||document.hidden||!hasImages;
- $("copy-ocr").disabled=busy||document.hidden||ocrToken===null||!$("ocr-result").value.trim();
+ $("copy-ocr").disabled=$("save-ocr").disabled=busy||document.hidden||ocrToken===null||!$("ocr-result").value.trim();
  $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
  $("copy-output-paths").disabled=busy||document.hidden||!outputModel?.token||!outputModel.saved.length;
 }
@@ -19,7 +19,7 @@ async function pollProgress(){
   const result=await invoke("image_operation_progress",{operationId:id});
   if(activeJob!==id||epoch!==viewEpoch||document.hidden)return;
   const labels={choose_folder:"Choose output folder",prepare_pdf:"Processing PDF pages",save_pdf:"Saving PDF",convert:"Converting images",ocr:"Recognizing images"};
-  if(!result||!labels[result.phase]||!Number.isInteger(result.total)||result.total<1||result.total>20||!Number.isInteger(result.completed)||result.completed<0||result.completed>result.total)return;
+  if(!result||!Object.hasOwn(labels,result.phase)||typeof result.cancelled!=="boolean"||!Number.isInteger(result.total)||result.total<1||result.total>20||!Number.isInteger(result.completed)||result.completed<0||result.completed>result.total)return;
   $("job-progress").max=result.total;$("job-progress").value=result.completed;$("job-progress").hidden=false;
   $("job-progress-label").textContent=(result.cancelled?"Cancellation requested · ":"")+labels[result.phase]+" · "+result.completed+"/"+result.total;
  }catch(_){/* Progress is optional; the operation's final result is authoritative. */}
@@ -158,7 +158,7 @@ function imageOptions(){
  if(!Number.isInteger(quality)||quality<1||quality>100)throw Error("Choose a whole quality value from 1–100");
  return {format,resizeEnabled,width,height,quality,expectedToken:expected()};
 }
-$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{const options=imageOptions(),previous=outputModel,reviewed=token;status("Processing locally…");clearOutput();const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));if(!Array.isArray(out?.saved)||!out.saved.every(p=>typeof p==="string"&&p)||!Array.isArray(out.failed)||out.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string"))throw Error("Invalid processing response");if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{const options=imageOptions(),previous=outputModel,reviewed=token;status("Processing locally…");clearOutput();const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));if(!Array.isArray(out?.saved)||out.saved.length>20||!out.saved.every(p=>typeof p==="string"&&p)||!Array.isArray(out.failed)||out.failed.length>20||out.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string")||typeof out.cancelled!=="boolean"||!(out.token===null||typeof out.token==="string"&&out.token.startsWith(reviewed+":")&&out.token===reviewed+":"+jobCounter)||out.token!==null&&!out.saved.length)throw Error("Invalid processing response");if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
 function showOutput(out){outputModel=out;renderOutput();}
 function sizeLabel(bytes){
  if(bytes<1024)return bytes+" B";
@@ -216,8 +216,18 @@ $("ocr").addEventListener("click",()=>run(async()=>{const language=$("ocr-langua
  const result=await job(operationId=>invoke("recognize_images",{expectedToken:expected(),language,operationId}));if(typeof result?.token!=="string"||!result.token||typeof result.text!=="string"||!Array.isArray(result.failed)||result.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string")||!Number.isInteger(result.recognized)||!Number.isInteger(result.empty)||result.recognized<0||result.empty<0)throw Error("Invalid OCR result");ocrToken=result.token;ocrModel=result;renderOcr();status((result.cancelled?"Cancelled · ":"")+result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed");}));
 $("copy-ocr").addEventListener("click",()=>run(async()=>{
  if(ocrToken===null||!$("ocr-result").value.trim())throw Error("No recognized text to copy");
- if(await invoke("copy_ocr_text",{expectedToken:ocrToken})){status("Copied");return;}
+ const copied=await invoke("copy_ocr_text",{expectedToken:ocrToken});if(typeof copied!=="boolean")throw Error("OCR copy outcome unavailable");if(copied){status("Copied");return;}
  resetOcr();status("OCR result changed; recognize the images again");
+}));
+$("save-ocr").addEventListener("click",()=>run(async()=>{
+ if(ocrToken===null||!ocrModel?.text.trim())return;
+ const reviewed=ocrToken;
+ try{
+  const path=await invoke("save_ocr_text",{expectedToken:reviewed});
+  if(reviewed!==ocrToken)return;
+  if(path!==null&&(typeof path!=="string"||!path))throw Error("OCR save outcome unavailable; check the destination");
+  status(path===null?"Cancelled":"OCR saved: "+path);
+ }catch(e){if(reviewed===ocrToken&&String(e).includes("OCR result changed"))resetOcr();throw e;}
 }));
 
 // A minimized job may finish normally; keep its exact native result token
