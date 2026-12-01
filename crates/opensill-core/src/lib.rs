@@ -182,17 +182,23 @@ mod tests {
     }
 }
 
+pub const MAX_QR_INPUT:usize=1024;
+/// Shared eligibility for the planner and both QR renderers. Text is encoded
+/// verbatim, not trimmed or interpreted as a URL.
+pub fn qr_eligible(text:&str)->bool{!text.trim().is_empty()&&text.len()<=MAX_QR_INPUT&&!text.contains('\0')}
+fn qr_code(text:&str)->Result<qrcode::QrCode,String>{
+    if !qr_eligible(text){return Err("QR input must contain nonblank text, at most 1024 UTF-8 bytes, without NUL".into());}
+    qrcode::QrCode::new(text.as_bytes()).map_err(|e|e.to_string())
+}
 pub fn qr_svg(text: &str) -> Result<String, String> {
-    if text.is_empty() || text.len() > 1024 { return Err("QR input must be 1–1024 bytes".into()); }
-    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
+    let code=qr_code(text)?;
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(180,180).build())
 }
 
 /// Export a crisp raster QR with an integer module scale and a four-module
 /// quiet zone. No resampling, fonts or external renderer required.
 pub fn qr_bitmap(text:&str)->Result<image::DynamicImage,String>{
-    if text.is_empty()||text.len()>1024{return Err("QR input must be 1–1024 bytes".into());}
-    let code=qrcode::QrCode::new(text.as_bytes()).map_err(|e|e.to_string())?;
+    let code=qr_code(text)?;
     let width=code.width() as u32;
     let modules=width+8;let scale=(512/modules).max(1);let side=modules*scale;
     let bitmap=image::RgbImage::from_fn(side,side,|x,y|{
@@ -214,6 +220,15 @@ mod qr_bitmap_tests{
             let dark=mx>=4&&my>=4&&mx<modules-4&&my<modules-4&&code[((mx-4)as usize,(my-4)as usize)]==qrcode::Color::Dark;
             assert_eq!(image.get_pixel(x,y).0,if dark{[0,0,0]}else{[255,255,255]});
         }}
+    }
+    #[test]fn both_renderers_accept_exact_multiline_unicode_text_and_share_limits(){
+        let input="  Привет\n世界 & ?  ";
+        let code=qr_code(input).unwrap();
+        assert_eq!(code.to_colors(),qrcode::QrCode::new(input.as_bytes()).unwrap().to_colors());
+        assert_ne!(code.to_colors(),qrcode::QrCode::new(input.trim().as_bytes()).unwrap().to_colors());
+        assert!(qr_svg(input).unwrap().contains("<svg"));assert!(qr_bitmap(input).is_ok());
+        for invalid in ["", " \n\t", "a\0b", &"я".repeat(513)]{assert!(!qr_eligible(invalid));assert!(qr_svg(invalid).is_err());assert!(qr_bitmap(invalid).is_err());}
+        assert!(qr_eligible(&"я".repeat(512)));
     }
     #[test]fn raster_rejects_empty_or_oversized_input_and_encodes_png(){
         assert!(qr_bitmap("").is_err());assert!(qr_bitmap(&"x".repeat(1025)).is_err());

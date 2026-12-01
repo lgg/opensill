@@ -62,9 +62,12 @@ pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Ve
             }
         }
     }
+    if matches!(c.kind,ContextKind::Text|ContextKind::Json)&&crate::qr_eligible(c.text){
+        add(Id::Qr,Group::Links,"QR from text","");
+    }
     if let Some(canonical)= (c.kind==ContextKind::Url).then(||crate::safe_http_url(c.text).ok()).flatten(){
         add(Id::OpenLink,Group::Links,"Open URL","");
-        if c.text.len()<=1024{add(Id::Qr,Group::Links,"QR code","");}
+        if crate::qr_eligible(c.text){add(Id::Qr,Group::Links,"QR code","");}
         if canonical.len()<=crate::shortener::MAX_INPUT{
             if let Some(host)=shortener.host(){add(Id::Shorten,Group::Links,&format!("Shorten ({host})…"),host);}
         }
@@ -161,6 +164,15 @@ mod tests{
             assert!(!items.iter().any(|a|matches!(a.id,Id::OpenFolder|Id::Reveal|Id::OpenDocument|Id::TerminalHere|Id::Images)));
         }
         assert!(plan(input("C:/image.png",ContextKind::Path)).iter().any(|a|a.id==Id::OpenDocument));
+    }
+    #[test]fn qr_from_text_is_local_bounded_and_group_controlled(){
+        for (text,kind) in [("Привет\n世界",ContextKind::Text),("{\"a\":1}",ContextKind::Json),("https://example.org",ContextKind::Url)]{
+            let c=input(text,kind);let items=plan(c);
+            let qr:Vec<_>=items.iter().filter(|a|a.id==Id::Qr).collect();assert_eq!(qr.len(),1);assert!(qr[0].value.is_empty());
+            assert!(!plan(Input{disabled:&[Group::Links],..c}).iter().any(|a|a.id==Id::Qr));
+        }
+        for text in ["", " \t", "a\0b", &"я".repeat(513)]{assert!(!plan(input(text,ContextKind::Text)).iter().any(|a|a.id==Id::Qr));}
+        assert!(!plan(input("C:/private.txt",ContextKind::Path)).iter().any(|a|a.id==Id::Qr));
     }
     #[test]fn language_dedup_and_limits(){
         let langs=vec!["ru".into(),"RU".into(),"en".into()];
