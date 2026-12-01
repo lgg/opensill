@@ -1,9 +1,30 @@
 //! Local image processing, independent of the desktop shell.
 use image::{DynamicImage, ImageFormat, GenericImageView, ImageReader, ImageDecoder, Limits};
-use std::{io::{self,Cursor,Write,Seek,SeekFrom},path::Path};
+use std::{io::{self,Cursor,Read,Write,Seek,SeekFrom},path::Path};
 const MAX_PIXELS:u64=40_000_000;
 const MAX_ENCODED:usize=256*1024*1024;
 const MAX_PDF:usize=128*1024*1024;
+const MAX_INPUT:u64=100*1024*1024;
+
+// Keep decoder reads and seeks inside the length observed on the opened
+// handle, even if another application appends to the image during decoding.
+// This avoids buffering a second full encoded copy just to enforce the limit.
+struct BoundedInput<R>{inner:R,len:u64,pos:u64}
+impl<R:Read> Read for BoundedInput<R>{
+    fn read(&mut self,buf:&mut [u8])->io::Result<usize>{
+        let count=(self.len.saturating_sub(self.pos)).min(buf.len() as u64) as usize;
+        if count==0{return Ok(0);}
+        let read=self.inner.read(&mut buf[..count])?;
+        self.pos+=read as u64;Ok(read)
+    }
+}
+impl<R:Seek> Seek for BoundedInput<R>{
+    fn seek(&mut self,from:SeekFrom)->io::Result<u64>{
+        let next=match from{SeekFrom::Start(n)=>i128::from(n),SeekFrom::Current(n)=>i128::from(self.pos)+i128::from(n),SeekFrom::End(n)=>i128::from(self.len)+i128::from(n)};
+        if next<0||next>i128::from(self.len){return Err(io::Error::new(io::ErrorKind::InvalidInput,"Image seek outside input bounds"));}
+        self.pos=self.inner.seek(SeekFrom::Start(next as u64))?;Ok(self.pos)
+    }
+}
 
 // Enforce the budget before extending the buffer, including encoders that seek.
 struct BoundedOutput{cursor:Cursor<Vec<u8>>,limit:usize}
@@ -30,8 +51,12 @@ impl Seek for BoundedOutput{
 }
 pub fn load(path:&Path)->Result<DynamicImage,String>{
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
-    if file.metadata().map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
-    let mut reader=ImageReader::new(std::io::BufReader::new(file)).with_guessed_format().map_err(|e|e.to_string())?;
+    let metadata=file.metadata().map_err(|e|e.to_string())?;
+    if !metadata.is_file(){return Err("Choose a regular image file".into());}
+    let len=metadata.len();
+    if len==0||len>MAX_INPUT{return Err("Image is empty or exceeds 100 MB".into());}
+    let input=BoundedInput{inner:file,len,pos:0};
+    let mut reader=ImageReader::new(std::io::BufReader::new(input)).with_guessed_format().map_err(|e|e.to_string())?;
     let mut limits=Limits::default();limits.max_image_width=Some(16000);limits.max_image_height=Some(16000);limits.max_alloc=Some(256*1024*1024);
     reader.limits(limits);
     let mut decoder=reader.into_decoder().map_err(|e|e.to_string())?;
@@ -58,9 +83,10 @@ pub fn resize(img:DynamicImage,max_width:u32,max_height:u32)->Result<DynamicImag
 /// Flatten alpha explicitly for formats with no transparency.
 fn opaque_rgb(img:&DynamicImage)->image::RgbImage{
     if !img.color().has_alpha(){return img.to_rgb8();}
-    let rgba=img.to_rgba8();
-    image::RgbImage::from_fn(rgba.width(),rgba.height(),|x,y|{
-        let p=rgba.get_pixel(x,y).0;let a=u32::from(p[3]);
+    // DynamicImage exposes RGBA8 pixels directly. Avoid allocating an entire
+    // intermediate RGBA image before the RGB output (notably for screenshots).
+    image::RgbImage::from_fn(img.width(),img.height(),|x,y|{
+        let p=img.get_pixel(x,y).0;let a=u32::from(p[3]);
         image::Rgb([0,1,2].map(|i|((u32::from(p[i])*a+255*(255-a)+127)/255) as u8))
     })
 }
@@ -204,5 +230,30 @@ mod optional_resize_tests{
         assert_eq!(prepare(image.clone(),Some((160,160))).unwrap().dimensions(),(160,100));
         assert_eq!(prepare(image.clone(),Some((640,640))).unwrap().dimensions(),(320,200));
         assert!(prepare(image,Some((0,160))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bounded_input_tests{
+    use super::*;
+    #[test]fn decoder_cannot_read_appended_bytes_or_seek_past_observed_length(){
+        let mut input=BoundedInput{inner:Cursor::new(b"abcdAPPENDED".to_vec()),len:4,pos:0};
+        let mut bytes=Vec::new();input.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"abcd");
+        assert_eq!(input.seek(SeekFrom::End(-2)).unwrap(),2);
+        assert!(input.seek(SeekFrom::Current(3)).is_err());
+        assert!(input.seek(SeekFrom::Start(u64::MAX)).is_err());
+        assert!(input.seek(SeekFrom::End(i64::MIN)).is_err());
+        assert_eq!(input.seek(SeekFrom::Current(0)).unwrap(),2);
+        bytes.clear();input.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"cd");
+    }
+    #[test]fn short_input_and_empty_reads_remain_well_defined(){
+        let mut input=BoundedInput{inner:Cursor::new(b"ab".to_vec()),len:4,pos:0};
+        assert_eq!(input.read(&mut []).unwrap(),0);
+        let mut bytes=Vec::new();input.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"ab");
+        assert_eq!(input.seek(SeekFrom::Current(0)).unwrap(),2);
+    }
+    #[test]fn pixel_conversion_preserves_alpha_flattening_for_non_rgba8(){
+        let img=DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_pixel(1,1,image::LumaA([0,128])));
+        assert_eq!(opaque_rgb(&img).get_pixel(0,0).0,[127,127,127]);
     }
 }
