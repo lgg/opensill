@@ -8,21 +8,29 @@ pub struct Files(Mutex<FileBatch>,crate::utility::Busy,Operations);
 /// Cancellation is independent of the utility lease. Exact IDs prevent
 /// delayed cancellation from stopping a later operation.
 #[derive(Clone,Default)]
-struct Operations(Arc<Mutex<Option<(String,Arc<AtomicBool>)>>>);
+struct Operations(Arc<Mutex<OperationState>>);
+#[derive(Default)]
+struct OperationState{revision:Option<u64>,last_counter:u64,active:Option<(String,Arc<AtomicBool>)>}
 struct Operation{owner:Operations,id:String,cancelled:Arc<AtomicBool>}
 impl Operations{
     fn begin(&self,revision:&str,id:&str)->Result<Operation,String>{
         let suffix=id.strip_prefix(revision).and_then(|s|s.strip_prefix(':')).ok_or("Invalid image operation identity")?;
         if id.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid image operation identity".into());}
+        let generation=revision.parse::<u64>().map_err(|_|"Invalid image revision")?;
+        let counter=suffix.parse::<u64>().map_err(|_|"Invalid image operation counter")?;
+        if revision!=generation.to_string()||suffix!=counter.to_string()||counter==0{return Err("Invalid image operation identity".into());}
         let mut slot=self.0.lock().map_err(|_|"Image operation unavailable")?;
-        if slot.is_some(){return Err("Another image operation is active".into());}
+        if slot.active.is_some(){return Err("Another image operation is active".into());}
+        if slot.revision.is_some_and(|previous|generation<previous){return Err("Obsolete image revision".into());}
+        if slot.revision==Some(generation)&&counter<=slot.last_counter{return Err("Image operation identity already used".into());}
         let cancelled=Arc::new(AtomicBool::new(false));
-        *slot=Some((id.to_owned(),cancelled.clone()));
+        slot.revision=Some(generation);slot.last_counter=counter;
+        slot.active=Some((id.to_owned(),cancelled.clone()));
         Ok(Operation{owner:self.clone(),id:id.to_owned(),cancelled})
     }
     fn cancel(&self,id:&str)->bool{
         let slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        if let Some((_,flag))=slot.as_ref().filter(|(active,_)|active==id){
+        if let Some((_,flag))=slot.active.as_ref().filter(|(active,_)|active==id){
             flag.store(true,Ordering::Release);true
         }else{false}
     }
@@ -33,7 +41,7 @@ impl Operation{
 impl Drop for Operation{
     fn drop(&mut self){
         let mut slot=self.owner.0.lock().unwrap_or_else(|e|e.into_inner());
-        if slot.as_ref().is_some_and(|(active,_)|active==&self.id){*slot=None;}
+        if slot.active.as_ref().is_some_and(|(active,_)|active==&self.id){slot.active=None;}
     }
 }
 #[tauri::command]
@@ -57,7 +65,7 @@ impl Files{
         // A WebView reload restarts the JS operation counter. Rotate the
         // native revision even if the selected paths did not change.
         batch.revision=batch.revision.wrapping_add(1);
-        batch.ocr_result=None;
+        batch.ocr_result=None;batch.output=None;
         Ok(batch.selection())
     }
     fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Files unavailable")?.revision)}
@@ -80,10 +88,27 @@ impl Files{
             "remove"=>{batch.paths.remove(index);},
             _=>return Err("Invalid image edit".into()),
         }
-        batch.revision=batch.revision.wrapping_add(1);batch.ocr_result=None;
+        batch.revision=batch.revision.wrapping_add(1);batch.ocr_result=None;batch.output=None;
         let released=if batch.paths.is_empty(){batch._temp.take()}else{None};
         let selection=batch.selection();
         drop(batch);drop(released);Ok(selection)
+    }
+    fn begin_output(&self,expected:&str)->Result<FileBatch,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision.to_string()!=expected||batch.paths.is_empty(){return Err("Image selection changed; reload before processing".into());}
+        batch.output=None;Ok(batch.clone())
+    }
+    fn publish_output(&self,revision:u64,operation:&str,paths:&[String])->Result<Option<String>,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        // Completed files remain on disk even when the editor has closed.
+        // Never attach their buttons to the replacement batch or page.
+        if batch.revision!=revision||paths.is_empty(){return Ok(None);}
+        let token=operation.to_owned();
+        batch.output=Some(OutputRecord{token:token.clone(),paths:paths.to_vec()});Ok(Some(token))
+    }
+    fn output_path(&self,token:&str,index:usize)->Result<String,String>{
+        let batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        batch.output.as_ref().filter(|output|output.token==token).and_then(|output|output.paths.get(index)).cloned().ok_or("Output changed; select a current result".into())
     }
     fn begin_ocr(&self,expected:&str)->Result<(FileBatch,String),String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
@@ -109,7 +134,9 @@ impl Files{
     }
 }
 #[derive(Clone,Default)]
-struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>,revision:u64,ocr_epoch:u64,ocr_result:Option<Arc<str>>}
+struct FileBatch{paths:Vec<PathBuf>,_temp:Option<Arc<tempfile::TempDir>>,revision:u64,ocr_epoch:u64,ocr_result:Option<Arc<str>>,output:Option<OutputRecord>}
+#[derive(Clone)]
+struct OutputRecord{token:String,paths:Vec<String>}
 impl FileBatch{
     fn local(paths:Vec<PathBuf>)->Self{Self{paths,..Default::default()}}
     fn ocr_token(&self)->String{format!("{:016x}:{:016x}",self.revision,self.ocr_epoch)}
@@ -151,28 +178,32 @@ pub async fn edit_image_batch(app:AppHandle,window:tauri::WebviewWindow,expected
 #[derive(Serialize)]
 pub struct FileFailure{file:String,error:String}
 #[derive(Default,Serialize)]
-pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool}
+pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>}
 #[tauri::command]
 pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String,operation_id:String)->Result<ImageOutput,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can process its batch".into());}
+    crate::require_utility(&app,&window,"utility-files")?;
+    if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
     let bounds=if resize_enabled{images::validate_resize(width,height)?;Some((width,height))}else{None};
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
+    app.state::<Files>().checked(&expected_token)?;
     let operation=app.state::<Files>().2.begin(&expected_token,&operation_id)?;
+    let batch=app.state::<Files>().begin_output(&expected_token)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let batch=app.state::<Files>().checked(&expected_token)?;let paths=&batch.paths;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let paths=&batch.paths;
         if operation.cancelled(){return Ok(ImageOutput{cancelled:true,..Default::default()});}
-        if paths.is_empty(){return Err("Choose images first".into());}
-        if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
+        if operation.cancelled(){return Ok(ImageOutput{cancelled:true,..Default::default()});}
+        crate::require_utility(&app,&window,"utility-files")?;
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         let reviewed_folder=crate::local_path::checked_directory(&folder)?;
         // The folder picker can outlive the image utility. Do not start writing
         // a batch that was cleared while the dialog was open.
         app.state::<Files>().checked(&expected_token)?;
         let state=app.state::<Files>();
-        let cancelled=||operation.cancelled()||state.revision().ok()!=Some(batch.revision);
+        let cancelled=||operation.cancelled()||crate::ensure_running(&app).is_err()||state.revision().ok()!=Some(batch.revision);
         let current=||{
             if cancelled(){return Err("Image processing cancelled".into());}
             if crate::local_path::checked_directory(&folder)?!=reviewed_folder{return Err("Output directory changed; choose it again".into());}
@@ -209,7 +240,26 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
                 }
             }
         }
+        output.cancelled|=cancelled();
+        if crate::ensure_running(&app).is_ok(){output.token=state.publish_output(batch.revision,&operation_id,&output.saved)?;}
         Ok(output)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize)->Result<(),String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let lease=app.state::<Files>().1.acquire()?;
+    let monitor=crate::utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let state=app.state::<Files>();let text=state.output_path(&expected_token,index)?;
+        let path=crate::existing_local_path(&text)?;
+        if !path.is_file(){return Err("Saved output no longer exists as a local file".into());}
+        crate::local_directory_for(&path)?;
+        crate::require_utility(&app,&window,"utility-files")?;
+        if state.output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}
+        crate::shell_open::reveal(path,crate::launch::position(&app,monitor))
     }).await.map_err(|e|e.to_string())?
 }
 fn ensure_batch_revision(actual:u64,expected:u64)->Result<(),String>{
@@ -322,16 +372,18 @@ pub async fn ocr_languages(app:AppHandle,window:tauri::WebviewWindow)->Result<Ve
 }
 #[tauri::command]
 pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,language:Option<String>,operation_id:String)->Result<OcrOutput,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can request OCR".into());}
+    crate::require_utility(&app,&window,"utility-files")?;
     if language.as_deref().is_some_and(|tag|!crate::winrt::valid_ocr_language(tag)){return Err("Invalid OCR language".into());}
     let lease=app.state::<Files>().1.acquire()?;
+    app.state::<Files>().checked(&expected_token)?;
     let operation=app.state::<Files>().2.begin(&expected_token,&operation_id)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
         let (batch,token)=app.state::<Files>().begin_ocr(&expected_token)?;let paths=&batch.paths;
         let mut worker=crate::winrt_worker::Worker::default();
         let start=std::time::Instant::now();
-        let stale=||app.state::<Files>().revision().ok()!=Some(batch.revision);
+        let stale=||crate::ensure_running(&app).is_err()||app.state::<Files>().revision().ok()!=Some(batch.revision);
         let cancelled=||operation.cancelled()||stale();
         let mut result=ocr_batch_until(paths,|path|{
             if cancelled(){return Err("Image window closed; OCR cancelled".into());}
@@ -351,11 +403,13 @@ pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected
 }
 #[tauri::command]
 pub async fn copy_ocr_text(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can copy its OCR result".into());}
+    crate::require_utility(&app,&window,"utility-files")?;
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let Some(text)=app.state::<Files>().checked_ocr(&expected_token)? else{return Ok(false);};
+        crate::require_utility(&app,&window,"utility-files")?;
+        let state=app.state::<Files>();let Some(text)=state.checked_ocr(&expected_token)? else{return Ok(false);};
+        if state.checked_ocr(&expected_token)?.as_deref()!=Some(text.as_ref()){return Ok(false);}
         crate::clipboard_write::text(text.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
@@ -837,6 +891,10 @@ mod cancellation_tests{
         let second=state.begin("1","1:2").unwrap();
         assert!(!state.cancel("1:1"));assert!(!second.cancelled());
         drop(second);assert!(!state.cancel("1:2"));
+        assert!(state.begin("1","1:1").is_err());assert!(state.begin("1","1:2").is_err());
+        for invalid in ["1:0","1:03","1:18446744073709551616"]{assert!(state.begin("1",invalid).is_err());}
+        let third=state.begin("1","1:3").unwrap();drop(third);
+        let fresh=state.begin("2","2:1").unwrap();drop(fresh);assert!(state.begin("1","1:4").is_err());
     }
     #[test]fn cancelled_ocr_preserves_completed_pages_and_discards_in_flight_result(){
         let count=std::cell::Cell::new(0);
@@ -869,5 +927,22 @@ mod output_alias_tests{
         assert!(result.unwrap_err().contains("changed"));
         assert_eq!(std::fs::read_dir(&first).unwrap().count(),0);
         assert_eq!(std::fs::read_dir(&second).unwrap().count(),0);
+    }
+}
+
+#[cfg(test)]
+mod output_identity_tests{
+    use super::*;
+    #[test]fn outputs_are_bound_to_operation_and_revoked_by_reprocessing_or_reload(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["a.png".into()])).unwrap();
+        let batch=state.begin_output(&selection.token).unwrap();
+        let first=state.publish_output(batch.revision,"1:1",&["one.png".into(),"two.png".into()]).unwrap().unwrap();
+        assert_eq!(state.output_path(&first,1).unwrap(),"two.png");assert!(state.output_path(&first,2).is_err());
+        state.begin_ocr(&selection.token).unwrap();assert_eq!(state.output_path(&first,0).unwrap(),"one.png");
+        state.begin_output(&selection.token).unwrap();assert!(state.output_path(&first,0).is_err());
+        let second=state.publish_output(batch.revision,"1:2",&["new.png".into()]).unwrap().unwrap();
+        assert!(state.output_path(&first,0).is_err());assert_eq!(state.output_path(&second,0).unwrap(),"new.png");
+        state.reload().unwrap();assert!(state.output_path(&second,0).is_err());
+        assert!(state.publish_output(batch.revision,"1:3",&["late.png".into()]).unwrap().is_none());
     }
 }

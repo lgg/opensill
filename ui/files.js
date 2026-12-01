@@ -84,12 +84,13 @@ $("choose").addEventListener("click",()=>run(async()=>{
 $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{$("status").textContent="Processing locally…";clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);$("status").textContent=(out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed";});});
 function showOutput(out){
  const epoch=++outputEpoch,reviewed=token;
- const rows=out.saved.map(path=>{
+ const outputToken=typeof out.token==="string"&&out.token?out.token:null;
+ const rows=out.saved.map((path,index)=>{
   const li=document.createElement("li"),label=document.createElement("span"),b=document.createElement("button");
-  label.textContent=path;b.type="button";b.textContent="Reveal";
+  label.textContent=path;b.type="button";b.textContent="Reveal";b.disabled=outputToken===null;
   b.addEventListener("click",()=>run(()=>{
-   if(epoch!==outputEpoch||reviewed!==token)throw Error("Output list changed; choose a current result");
-   return invoke("reveal_path",{text:path});
+   if(outputToken===null||epoch!==outputEpoch||reviewed!==token||document.hidden)throw Error("Output list changed; choose a current result");
+   return invoke("reveal_output",{expectedToken:outputToken,index});
   }));
   li.append(label,b);return li;
  });
