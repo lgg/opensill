@@ -173,11 +173,17 @@ async function panelSmoke(page){
  await click("Copied files");ensure(calls.some(c=>c.cmd==="clipboard_paths"&&c.args.expectedSequence===456),"file action lost clipboard sequence");
  await click("Image tools");ensure(calls.some(c=>c.cmd==="clipboard_image_tools"&&c.args.expectedSequence===456),"image action lost clipboard sequence");
  await click("Save image");ensure(calls.some(c=>c.cmd==="save_clipboard_image"&&c.args.expectedSequence===456),"save action lost clipboard sequence");
- responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_toggle:true,can_next:true}}};
+ responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_play:true,can_pause:true,can_toggle:true,can_next:true}}};
  await api.poll();const widgets=nodes.get("widgets").children;
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
  const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
  ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="next"&&c.args.expectedApp==="Player.App"),"media session identity not forwarded");
+ await widgets.find(b=>b.textContent==="Pause").click();await settle();
+ ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="pause"&&c.args.expectedApp==="Player.App"),"Pause used toggle instead of explicit native action");
+ responses.panel_context.media.media={...responses.panel_context.media.media,can_pause:false};
+ await api.poll();ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"unsupported explicit pause shown");
+ const mediaCalls=calls.filter(c=>c.cmd==="media_key").length;
+ await next.click();await settle();ensure(calls.filter(c=>c.cmd==="media_key").length===mediaCalls,"obsolete detached media button dispatched action");
  responses.panel_context={...context,context_stamp:"writing",context:{...context.context,snapshot:{...snapshot,text:" test ",kind:"text"},builtins:[{id:"ai",label:"Rewrite",value:"Rewrite clearly and concisely."},{id:"transform",label:"Trim whitespace",value:"trim"}],actions:[],quick_apps:[]}};
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.instruction==="Rewrite clearly and concisely."&&c.args.text===" test "),"AI preset not forwarded");
@@ -770,6 +776,8 @@ async function panelRaceSmoke(page){
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.muted===true&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
+ await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.volume===45&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
@@ -789,7 +797,7 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"||b.textContent==="Unmute speaker"),"stale speaker action still available");
  failSpeaker=false;await api.poll();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"speaker recovery missing");
- context.media.media={title:"Unknown player",artist:"",app:"",playing:true,can_toggle:true,can_next:true,can_previous:true};
+ context.media.media={title:"Unknown player",artist:"",app:"",playing:true,can_play:true,can_pause:true,can_toggle:true,can_next:true,can_previous:true};
  await api.poll();
  ensure(!nodes.get("widgets").children.some(b=>["Pause","Next","Previous"].includes(b.textContent)),"unidentified media exposed unbound session actions");
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"unidentified session not explained");

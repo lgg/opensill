@@ -16,7 +16,12 @@ fn valid(r:&Request)->bool{
         Request::Media|Request::History|Request::AudioStatus|Request::OcrLanguages=>true,
         Request::MicrophoneSet(_,token)=>crate::audio::valid_device_token(token),
         Request::Speaker(volume,muted,token)=>volume.is_none_or(|v|v<=100)&&(volume.is_some()!=muted.is_some())&&crate::audio::valid_device_token(token),
-        Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|crate::winrt::valid_media_app(a)),
+        Request::MediaControl(s,app)=>match (s.as_str(),app.as_deref()){
+            ("play"|"pause",Some(a))=>crate::winrt::valid_media_app(a),
+            ("next"|"previous",a)=>a.is_none_or(crate::winrt::valid_media_app),
+            ("play_pause",None)=>true,
+            _=>false,
+        },
         Request::Ocr(s,language)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0')&&language.as_deref().is_none_or(crate::winrt::valid_ocr_language),
         Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
     }
@@ -109,6 +114,6 @@ mod tests{
     }
     #[test]fn rejects_invalid_commands(){
         assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));
-        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::History));let token="a".repeat(64);assert!(!valid(&Request::Speaker(Some(101),None,token.clone())));assert!(!valid(&Request::Speaker(None,None,token.clone())));assert!(valid(&Request::Speaker(None,Some(true),token.clone())));assert!(valid(&Request::Speaker(None,Some(false),token.clone())));assert!(!valid(&Request::Speaker(Some(40),Some(true),token.clone())));assert!(!valid(&Request::Speaker(Some(40),None,String::new())));assert!(valid(&Request::MicrophoneSet(true,token)));assert!(!valid(&Request::MicrophoneSet(false,String::new())));
+        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::MediaControl("play".into(),Some("player.exe".into()))));assert!(!valid(&Request::MediaControl("pause".into(),None)));assert!(!valid(&Request::MediaControl("play_pause".into(),Some("player.exe".into()))));assert!(valid(&Request::History));let token="a".repeat(64);assert!(!valid(&Request::Speaker(Some(101),None,token.clone())));assert!(!valid(&Request::Speaker(None,None,token.clone())));assert!(valid(&Request::Speaker(None,Some(true),token.clone())));assert!(valid(&Request::Speaker(None,Some(false),token.clone())));assert!(!valid(&Request::Speaker(Some(40),Some(true),token.clone())));assert!(!valid(&Request::Speaker(Some(40),None,String::new())));assert!(valid(&Request::MicrophoneSet(true,token)));assert!(!valid(&Request::MicrophoneSet(false,String::new())));
     }
 }

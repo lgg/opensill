@@ -1,7 +1,7 @@
 //! Native Windows 10 media and OCR adapters. Initialize COM per blocking operation.
 use serde::{Serialize,Deserialize};
 #[derive(Clone,Default,Serialize,Deserialize)]
-pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool,pub can_toggle:bool,pub can_next:bool,pub can_previous:bool}
+pub struct MediaInfo{pub title:String,pub artist:String,pub app:String,pub playing:bool,pub can_play:bool,pub can_pause:bool,pub can_toggle:bool,pub can_next:bool,pub can_previous:bool}
 #[cfg(windows)]
 pub(crate) struct Com;
 #[cfg(windows)]
@@ -27,13 +27,15 @@ pub fn media()->Result<MediaInfo,String>{
     let session=manager.GetCurrentSession().map_err(|_|"No active media session")?;
     let info=session.TryGetMediaPropertiesAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let playback=session.GetPlaybackInfo().map_err(|e|e.to_string())?;
-    let playing=playback.PlaybackStatus().map(|v|v==Status::Playing).unwrap_or(false);
+    let playing=playback.PlaybackStatus().map_err(|e|e.to_string())?==Status::Playing;
     let controls=playback.Controls().map_err(|e|e.to_string())?;
+    let can_play=controls.IsPlayEnabled().unwrap_or(false);
+    let can_pause=controls.IsPauseEnabled().unwrap_or(false);
     let can_toggle=controls.IsPlayPauseToggleEnabled().unwrap_or(false);
     let can_next=controls.IsNextEnabled().unwrap_or(false);let can_previous=controls.IsPreviousEnabled().unwrap_or(false);
     let app=session.SourceAppUserModelId().map(|v|v.to_string_lossy()).unwrap_or_default();
     let identified=valid_media_app(&app);
-    Ok(MediaInfo{title:bounded_media_label(info.Title().map(|v|v.to_string_lossy()).unwrap_or_default()),artist:bounded_media_label(info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default()),app:if identified{app}else{String::new()},playing,can_toggle:identified&&can_toggle,can_next:identified&&can_next,can_previous:identified&&can_previous})
+    Ok(MediaInfo{title:bounded_media_label(info.Title().map(|v|v.to_string_lossy()).unwrap_or_default()),artist:bounded_media_label(info.Artist().map(|v|v.to_string_lossy()).unwrap_or_default()),app:if identified{app}else{String::new()},playing,can_play:identified&&can_play,can_pause:identified&&can_pause,can_toggle:identified&&can_toggle,can_next:identified&&can_next,can_previous:identified&&can_previous})
 }
 #[cfg(not(windows))]
 pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
@@ -104,9 +106,12 @@ pub fn ocr(_: &std::path::Path,_:Option<&str>)->Result<String,String>{Err("Windo
 fn same_media_session(expected_app:Option<&str>,actual:&str)->bool{
     valid_media_app(actual)&&expected_app==Some(actual)
 }
+fn playback_satisfied(action:&str,playing:bool)->bool{
+    matches!((action,playing),("play",true)|("pause",false))
+}
 #[cfg(windows)]
 pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+    use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
     let _com=Com::init()?;
     let manager=Manager::RequestAsync().and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let session=match manager.GetCurrentSession(){
@@ -120,11 +125,23 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
     };
     let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
     if !same_media_session(expected_app,&actual){return Err("Media session identity unavailable or changed; refresh and retry".into());}
-    let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;
-    let supported=match action{"play_pause"=>controls.IsPlayPauseToggleEnabled(),"next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),_=>return Err("Unknown media action".into())}.map_err(|e|e.to_string())?;
+    let playback=session.GetPlaybackInfo().map_err(|e|e.to_string())?;
+    let playing=playback.PlaybackStatus().map_err(|e|e.to_string())?==Status::Playing;
+    // The label "Play"/"Pause" expresses the intended state. A second
+    // click from another monitor cannot reverse the first one.
+    if playback_satisfied(action,playing){return Ok(Some(true));}
+    let controls=playback.Controls().map_err(|e|e.to_string())?;
+    let supported=match action{
+        "play"=>controls.IsPlayEnabled(),"pause"=>controls.IsPauseEnabled(),
+        "next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),
+        // Only offered as a generic system key when no native session was
+        // identified. Never toggle an identified session with this action.
+        _=>return Err("Unknown targeted media action".into()),
+    }.map_err(|e|e.to_string())?;
     if !supported{return Ok(Some(false));}
     let result=match action{
-        "play_pause"=>session.TryTogglePlayPauseAsync(),
+        "play"=>session.TryPlayAsync(),
+        "pause"=>session.TryPauseAsync(),
         "next"=>session.TrySkipNextAsync(),
         "previous"=>session.TrySkipPreviousAsync(),
         _=>return Err("Unknown media action".into()),
@@ -142,6 +159,11 @@ mod metadata_tests{
         assert!(!same_media_session(Some("old.exe"),"player.exe"));
         assert!(!same_media_session(Some(""),""));
         assert!(same_media_session(Some("player.exe"),"player.exe"));
+    }
+    #[test]fn explicit_playback_does_not_reverse_already_satisfied_state(){
+        assert!(playback_satisfied("play",true));assert!(playback_satisfied("pause",false));
+        assert!(!playback_satisfied("play",false));assert!(!playback_satisfied("pause",true));
+        for action in ["next","previous","play_pause"]{assert!(!playback_satisfied(action,true));assert!(!playback_satisfied(action,false));}
     }
     #[test]fn bounds_metadata_without_truncating_identity(){
         assert_eq!(bounded_media_label("😀".repeat(513)).chars().count(),512);

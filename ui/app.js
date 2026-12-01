@@ -38,14 +38,14 @@ async function run(work) {
   busy = true;interactionEpoch++;
   try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
 }
-let group="widgets";
+let group="widgets",renderGeneration=0;
 function clearContext(){snapshot={text:"",kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
   b.textContent = name;b.dataset.actionKey=group+":"+identity;
-  const expected=group==="actions"?signature:null;
+  const expected=group==="actions"?signature:null,generation=renderGeneration;
   b.addEventListener("click", () => run(async()=>{
-    if(suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
+    if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
     let baseline=null;
     if(expected!==null){
       try{
@@ -53,13 +53,14 @@ function button(name, fn, identity=name) {
         baseline=await invoke("validate_panel_context",{expected});
         // The native reply may have been queued before a blur invalidated
         // the UI. Never dispatch a captured closure after that invalidation.
-        if(expected!==signature||document.hidden)throw Error("Context changed; refresh and retry");
+        if(generation!==renderGeneration||expected!==signature||document.hidden)throw Error("Context changed; refresh and retry");
       }catch(e){clearContext();render();throw e;}
     }
     await fn(baseline);
   })); $(group).append(b);
 }
 function render() {
+  renderGeneration++;
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
   const preview=$("preview");const detail=snapshot.text?.replace(/\s+/g," ").trim()||((snapshot.files||[]).length?`${snapshot.files.length} file(s)`:"");
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":Array.from(detail).slice(0,100).join("")+(Array.from(detail).length>100?"…":"");
@@ -76,25 +77,40 @@ function render() {
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
       if(mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
-      for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaPlaying===null?"Play / pause":mediaPlaying?"Pause":"Play","play_pause",mediaSession?.can_toggle],["Next","next",mediaSession?.can_next]]){
-        if(!mediaSession||(expectedApp&&allowed!==false))button(label,()=>invoke("media_key",{action,expectedApp}));
+      const playbackAction=mediaSession?(mediaPlaying?"pause":"play"):"play_pause";
+      const playbackAllowed=mediaSession?(mediaPlaying?mediaSession.can_pause:mediaSession.can_play):true;
+      for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaSession?(mediaPlaying?"Pause":"Play"):"Play / pause",playbackAction,playbackAllowed],["Next","next",mediaSession?.can_next]]){
+        if(!mediaSession||(expectedApp&&allowed===true))button(label,()=>invoke("media_key",{action,expectedApp}));
       }
-      button("Volume −",()=>invoke("media_key",{action:"volume_down"}));button("Volume +",()=>invoke("media_key",{action:"volume_up"}));
-      const reviewedSpeaker=speaker;
+      const reviewedSpeaker=speaker,generation=renderGeneration;
+      async function changeVolume(volume,muted){
+        try{speaker=await invoke("speaker_volume",{volume,muted,expectedDevice:reviewedSpeaker.device_token});}
+        catch(e){speaker=null;throw e;}finally{mediaKey="";render();}
+      }
+      if(reviewedSpeaker?.device_token){
+        button("Volume −",()=>changeVolume(Math.max(0,reviewedSpeaker.volume-5),null));
+        button("Volume +",()=>changeVolume(Math.min(100,reviewedSpeaker.volume+5),null));
+      }else{
+        button("System volume −",()=>invoke("media_key",{action:"volume_down"}));
+        button("System volume +",()=>invoke("media_key",{action:"volume_up"}));
+      }
       if(reviewedSpeaker?.device_token){
         const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
         label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
         range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
         range.addEventListener("pointerdown",()=>{speakerDragging=true;});
         range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
-        range.addEventListener("change",()=>{speakerDragging=false;run(async()=>{try{speaker=await invoke("speaker_volume",{volume:Number(range.value),muted:null,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}});});
+        range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
+          if(generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
+          await changeVolume(Number(range.value),null);
+        });});
         range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;});
         label.append(value,range);$("widgets").append(label);
       }
-      button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){try{speaker=await invoke("speaker_volume",{volume:null,muted:!reviewedSpeaker.muted,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}}else await invoke("media_key",{action:"mute"});});
+      button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});
     }},
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
-    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}}
+    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"])widgets[key]?.();
   group="actions";
