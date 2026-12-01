@@ -400,7 +400,7 @@ async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000*1000;
  class TestDate extends Date{static now(){return clock;}}
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete,failCopy=false;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete,failCopy=false,malformedDetail=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
    if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
@@ -411,7 +411,7 @@ async function historySmoke(page){
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
    if(cmd==="history_remove"||cmd==="history_clear")return new Promise((_resolve,reject)=>finishDelete=reject);
    if(cmd==="history_copy"){if(failCopy)throw Error("item removed");return;}
-   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false};}
+   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");if(malformedDetail)return {text:"private",files:[],formats:null};return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false};}
  }}},confirm:()=>true};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  ensure(nodes.get("entries").children.length===1,"initial history missing");
@@ -427,7 +427,12 @@ async function historySmoke(page){
  failCopy=false;await inspect.click();await settle();
  failDetail=true;await inspect.click();await settle();
  ensure(nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","failed inspection retained previous private detail");
- failDetail=false;await inspect.click();await settle();
+ failDetail=false;malformedDetail=true;await inspect.click();await settle();
+ ensure(nodes.get("detail").hidden&&nodes.get("detail-copy-text").disabled&&nodes.get("detail-text").textContent==="","malformed detail partially published private data");
+ malformedDetail=false;await inspect.click();await settle();
+ const beforePolicy=calls.filter(c=>c.cmd==="save_history_policy").length;nodes.get("retention-days").value="0";await nodes.get("retention").events.submit({preventDefault(){}});await settle();
+ ensure(calls.filter(c=>c.cmd==="save_history_policy").length===beforePolicy&&nodes.get("entries").children.length===1,"invalid retention discarded rows or reached backend");
+ nodes.get("retention-days").value="7";
  revision="2";rows=[];await intervals[0]();await settle();
  ensure(nodes.get("detail").hidden,"deleted item still visible");ensure(nodes.get("entries").children.length===0,"deleted item not removed");
  document.hidden=true;revision="3";await intervals[0]();await settle();
@@ -561,7 +566,7 @@ async function historySmoke(page){
    if(cmd==="history_revision")return "1";
    if(cmd==="history_enabled")return true;
    if(cmd==="history_entries")return [{id:9,kind:"text",preview:"retention-sensitive",copied_at:copiedAt}];
-   if(cmd==="history_detail"){if(holdDetail)await new Promise(r=>finishDetail=r);return {text:"retention-sensitive",files:[],formats:["Text"],thumbnail:null,image_error:null};}
+   if(cmd==="history_detail"){if(holdDetail)await new Promise(r=>finishDetail=r);return {text:"retention-sensitive",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false};}
    if(cmd==="history_policy"){if(policyFails)throw Error("policy unavailable");return policy;}
    if(cmd==="save_history_policy"){policy=args.policy;if(holdSave)await new Promise(r=>finishSave=r);if(saveFails)throw Error("cleanup failed");}
  }}},confirm:()=>true};

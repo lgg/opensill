@@ -29,6 +29,11 @@ async function inspect(id){
  closeDetail();const epoch=++detailEpoch;const dataAtStart=dataEpoch;
  const d=await invoke("history_detail",{id});if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
  if(!visibleRows().some(row=>row.id===id)){expireDisplayed();return;}
+ if(typeof d?.text!=="string"||!Array.isArray(d.files)||d.files.some(x=>typeof x!=="string")||
+    !Array.isArray(d.formats)||d.formats.some(x=>typeof x!=="string")||
+    !(d.thumbnail===null||typeof d.thumbnail==="string"&&d.thumbnail.startsWith("data:image/png;base64,"))||
+    !(d.image_error===null||typeof d.image_error==="string")||typeof d.can_copy_text!=="boolean"||
+    typeof d.can_copy_paths!=="boolean")throw Error("Invalid history detail");
  inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
 for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
  if(document.hidden||$(id).disabled||inspected===null||!visibleRows().some(row=>row.id===inspected))throw Error("History item no longer available");
@@ -58,7 +63,9 @@ function render(){
           entries=entries.filter(item=>item.id!==row.id);revision=null;
           if(inspected===row.id)closeDetail();render();
         }
-        if(cmd==="history_copy")await invoke("history_copy",{id:row.id,mode:"original"});else await invoke(cmd,{id:row.id});await load();
+        const operationEpoch=dataEpoch;
+        if(cmd==="history_copy")await invoke("history_copy",{id:row.id,mode:"original"});else await invoke(cmd,{id:row.id});
+        if(operationEpoch===dataEpoch&&!document.hidden)await load();
       }));li.append(b);
     }
     $("entries").append(li);
@@ -104,6 +111,9 @@ async function loadState(epoch=dataEpoch){
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
   catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery&&!document.hidden){revision=null;entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
+  if(!Array.isArray(rows)||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||typeof row.preview!=="string"||
+    typeof row.kind!=="string"||!Number.isSafeInteger(row.copied_at)||row.copied_at<0)||
+    new Set(rows.map(row=>row.id)).size!==rows.length)throw Error("Invalid history rows");
   entries=rows;revision=rev;expireDisplayed();
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
   render();$("status").textContent=entries.length+(fullQuery===null?" items":" matching items")+" · "+(enabled?"Recording future copies":"Recording disabled");
@@ -142,7 +152,7 @@ $("enabled").addEventListener("change",async()=>{
  }
 });
 $("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
-$("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;invalidateRows();await invoke("history_clear");await load();}));
+$("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;const epoch=dataEpoch;invalidateRows();await invoke("history_clear");if(epoch===dataEpoch&&!document.hidden)await load();}));
 $("kind-filter").addEventListener("change",()=>{if(document.hidden)return;closeDetail();render();});
 $("search").addEventListener("input",()=>{
  if(document.hidden)return;closeDetail();
@@ -163,15 +173,18 @@ async function revokeNative(token){
     await invoke("native_history_hide",{token});
 }
 async function hideNative(){
-    nativeEpoch++;const token=nativeToken;nativeToken=null;$("native-items").replaceChildren();
-    try{await revokeNative(token);}catch(e){if(!document.hidden)$("status").textContent=String(e);}
+    const epoch=++nativeEpoch,token=nativeToken;nativeToken=null;$("native-items").replaceChildren();
+    try{await revokeNative(token);}catch(e){if(epoch===nativeEpoch&&!document.hidden)$("status").textContent=String(e);}
 }
 $("native-hide").addEventListener("click",hideNative);
 $("native-load").addEventListener("click",()=>run(async()=>{
     const hiding=hideNative(),epoch=nativeEpoch;await hiding;
     if(epoch!==nativeEpoch||document.hidden)return;
     const view=await invoke("native_history_entries");
-    if(typeof view?.token!=="string"||!Array.isArray(view.items))throw Error("Invalid Windows history preview");
+    if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.some(item=>typeof item?.id!=="string"||!item.id||typeof item.preview!=="string")||new Set(view.items.map(item=>item.id)).size!==view.items.length){
+        if(typeof view?.token==="string"&&view.token)await revokeNative(view.token);
+        throw Error("Invalid Windows history preview");
+    }
     if(epoch!==nativeEpoch||document.hidden){await revokeNative(view.token);return;}
     nativeToken=view.token;
     for(const item of view.items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
@@ -182,25 +195,32 @@ $("native-load").addEventListener("click",()=>run(async()=>{
     $("status").textContent=view.items.length+" Windows history items";
 }));
 
+function validPolicy(p){
+ return Number.isInteger(p?.max_items)&&p.max_items>=10&&p.max_items<=500&&Number.isInteger(p.retention_days)&&p.retention_days>=1&&p.retention_days<=30&&Number.isInteger(p.max_megabytes)&&p.max_megabytes>=8&&p.max_megabytes<=128;
+}
 async function loadPolicy(epoch=dataEpoch){
  if(!storageAvailable)return;
  policyKnown=false;setStorageControls(true);
  const p=await invoke("history_policy");
  if(epoch!==dataEpoch||!storageAvailable||document.hidden)return;
+ if(!validPolicy(p))throw Error("Invalid history retention settings");
  $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
  retentionDays=p.retention_days;policyKnown=true;setStorageControls(true);expireDisplayed();
 }
 $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!storageAvailable||!policyKnown)return;
- if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
  const policy={max_items:Number($("max-items").value),retention_days:Number($("retention-days").value),max_megabytes:Number($("max-megabytes").value)};
+ if(!validPolicy(policy))throw Error("History limits: 10–500 items, 1–30 days, 8–128 MiB (whole numbers)");
+ if(!window.confirm("Apply retention limits and delete records that exceed them?"))return;
+ const epoch=dataEpoch;
  // A smaller retention budget may invalidate any displayed row or detail.
  // Do not retain the old private data while a cleanup is running or after
  // a partial persistence failure. A successful read must repopulate it.
  policyKnown=false;setStorageControls(true);invalidateRows();
  try{await invoke("save_history_policy",{policy});}
- catch(e){try{await loadPolicy();}catch(_){}throw e;}
- await loadPolicy();await load();$("status").textContent="Retention settings saved";
+ catch(e){if(epoch===dataEpoch&&!document.hidden){try{await loadPolicy(epoch);}catch(_){}}throw e;}
+ if(epoch!==dataEpoch||document.hidden)return;
+ await loadPolicy(epoch);await load(epoch);if(epoch===dataEpoch&&!document.hidden)$("status").textContent="Retention settings saved";
 });});
 
 

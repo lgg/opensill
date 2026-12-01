@@ -304,27 +304,50 @@ impl History{
         if store.initialize(self.policy())?{self.changed();}
         op(store.connection.as_mut().ok_or("History unavailable")?)
     }
-    pub fn remove(&self,id:i64)->Result<(),String>{self.with_delete_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
-    pub fn clear(&self)->Result<(),String>{
+    #[cfg(test)]
+    pub fn remove(&self,id:i64)->Result<(),String>{self.remove_checked(id,||Ok(()))}
+    pub fn remove_checked(&self,id:i64,current:impl Fn()->Result<(),String>)->Result<(),String>{
+        current()?;
+        self.with_delete_db(|db|{
+            current()?;
+            let tx=db.transaction().map_err(|e|e.to_string())?;
+            let removed=tx.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;
+            current()?;
+            tx.commit().map_err(|e|e.to_string())?;
+            if removed>0{self.changed();}
+            Ok(())
+        })
+    }
+    #[cfg(test)]
+    pub fn clear(&self)->Result<(),String>{self.clear_checked(||Ok(()))}
+    pub fn clear_checked(&self,current:impl Fn()->Result<(),String>)->Result<(),String>{
+        current()?;
         let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
-        self.generation.fetch_add(1,Ordering::AcqRel);
+        current()?;
         // Full erasure does not require decoding or migrating old clipboard
         // records. Delete both schemas atomically, even after a failed migration.
         if store.connection.is_none(){
             let path=store.path.as_ref().ok_or("History unavailable")?;
-            if !path.try_exists().map_err(|e|e.to_string())?{self.changed();return Ok(());}
+            if !path.try_exists().map_err(|e|e.to_string())?{
+                current()?;self.generation.fetch_add(1,Ordering::AcqRel);self.changed();return Ok(());
+            }
             let mut db=connect_storage(path)?;
-            clear_tables(&mut db)?;
+            clear_tables(&mut db,&current)?;
             store.connection=Some(db);store.applied_policy=None;
         }else{
-            clear_tables(store.connection.as_mut().ok_or("History unavailable")?)?;
+            clear_tables(store.connection.as_mut().ok_or("History unavailable")?,&current)?;
         }
+        // Keep the database lock until queued capture tickets are revoked.
+        // A rolled-back or rejected clear must not cancel unrelated captures.
+        self.generation.fetch_add(1,Ordering::AcqRel);
         self.changed();Ok(())
     }
 }
-fn clear_tables(db:&mut Connection)->Result<(),String>{
+fn clear_tables(db:&mut Connection,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    current()?;
     let tx=db.transaction().map_err(|e|e.to_string())?;
     tx.execute_batch("DELETE FROM history_v2; DROP TABLE IF EXISTS history;").map_err(|e|e.to_string())?;
+    current()?;
     tx.commit().map_err(|e|e.to_string())
 }
 #[cfg(test)]
@@ -344,6 +367,25 @@ mod tests{
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         h.set_enabled_checked(true,||{assert!(matches!(h.commit_gate.try_lock(),Err(std::sync::TryLockError::WouldBlock)));Ok(())}).unwrap();
         assert!(h.enabled());
+    }
+    #[test]fn revoked_delete_rolls_back_without_changing_revision(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();h.record_bundle(&Bundle::text("keep")).unwrap();
+        let id=h.entries().unwrap()[0].id;let revision=h.revision();
+        let checks=std::cell::Cell::new(0);
+        let result=h.remove_checked(id,||{checks.set(checks.get()+1);if checks.get()==3{Err("closed".into())}else{Ok(())}});
+        assert_eq!(result.unwrap_err(),"closed");assert_eq!(h.revision(),revision);
+        assert!(h.check_restore(id).is_ok());
+        h.remove_checked(id,||Ok(())).unwrap();assert!(h.check_restore(id).is_err());
+    }
+    #[test]fn revoked_clear_preserves_records_and_capture_generation(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        h.set_enabled(true).unwrap();h.record_bundle(&Bundle::text("keep")).unwrap();
+        let generation=h.generation();let revision=h.revision();let checks=std::cell::Cell::new(0);
+        let result=h.clear_checked(||{checks.set(checks.get()+1);if checks.get()==4{Err("closed".into())}else{Ok(())}});
+        assert_eq!(result.unwrap_err(),"closed");assert_eq!(h.generation(),generation);assert_eq!(h.revision(),revision);
+        assert_eq!(h.entries().unwrap().len(),1);
+        h.clear_checked(||Ok(())).unwrap();assert!(h.entries().unwrap().is_empty());assert_ne!(h.generation(),generation);
     }
     #[test]fn clear_without_database_does_not_create_one(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();

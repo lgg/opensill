@@ -495,13 +495,13 @@ async fn history_detail(app:tauri::AppHandle,window:tauri::WebviewWindow,state:t
 async fn history_remove(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
     require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {require_utility(&app,&window,"utility-history")?;h.remove(id)}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || h.remove_checked(id,||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_clear(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<(),String> {
     require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {require_utility(&app,&window,"utility-history")?;h.clear()}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || h.clear_checked(||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send_checked(&[0x5b,0x56],||panel_context::require_widget(&app,&window,|p|p.show_windows_history).is_ok())}
