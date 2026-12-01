@@ -78,6 +78,22 @@ impl Files{
         let old=std::mem::replace(&mut *batch,value);
         drop(batch);drop(old);Ok(selection)
     }
+    fn append(&self,expected:&str,paths:Vec<PathBuf>)->Result<ImageSelection,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision.to_string()!=expected{return Err("Image selection changed; reload before adding".into());}
+        let mut combined=batch.paths.clone();
+        for path in paths{
+            // Preserve explicit page order and skip duplicate path spellings.
+            // Different aliases are allowed: they may intentionally form separate pages.
+            if !combined.contains(&path){combined.push(path);}
+        }
+        if combined.len()>20{return Err("Choose up to 20 images in total".into());}
+        if combined!=batch.paths{
+            batch.paths=combined;batch.revision=batch.revision.wrapping_add(1);
+            batch.ocr_result=None;batch.output=None;
+        }
+        Ok(batch.selection())
+    }
     fn edit(&self,expected:&str,index:usize,operation:&str)->Result<ImageSelection,String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
         if batch.revision.to_string()!=expected{return Err("Image selection changed; reload before editing".into());}
@@ -161,6 +177,22 @@ pub async fn choose_images(app:AppHandle,window:tauri::WebviewWindow)->Result<Op
         if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
         crate::require_utility(&app,&window,"utility-files")?;
         Ok(Some(app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?))
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn append_images(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<Option<ImageSelection>,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let lease=app.state::<Files>().1.acquire()?;
+    // Check revision even if the existing batch is empty.
+    if app.state::<Files>().revision()?.to_string()!=expected_token{return Err("Image selection changed; reload before adding".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(None);};
+        let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
+        if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
+        crate::require_utility(&app,&window,"utility-files")?;
+        Ok(Some(app.state::<Files>().append(&expected_token,paths)?))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -819,6 +851,27 @@ mod document_policy_tests{
 #[cfg(test)]
 mod revision_tests{
     use super::*;
+    #[test]fn append_keeps_order_temporary_input_and_invalidates_old_results(){
+        let state=Files::default();let dir=Arc::new(tempfile::tempdir().unwrap());
+        let first=dir.path().join("clipboard.png");let other=PathBuf::from("other.png");
+        let initial=state.replace(FileBatch{paths:vec![first.clone()],_temp:Some(dir.clone()),..Default::default()}).unwrap();
+        let (_,ocr)=state.begin_ocr(&initial.token).unwrap();state.publish_ocr(&ocr,"old text").unwrap();
+        let unchanged=state.append(&initial.token,vec![first.clone()]).unwrap();assert_eq!(unchanged.token,initial.token);
+        assert!(state.checked_ocr(&ocr).unwrap().is_some());
+        let next=state.append(&initial.token,vec![other.clone(),first.clone()]).unwrap();
+        assert_ne!(next.token,initial.token);assert!(state.checked_ocr(&ocr).unwrap().is_none());
+        let batch=state.checked(&next.token).unwrap();assert_eq!(batch.paths,vec![first,other]);
+        assert!(Arc::ptr_eq(batch._temp.as_ref().unwrap(),&dir));
+        assert!(state.append(&initial.token,vec!["late.png".into()]).is_err());
+    }
+    #[test]fn append_over_limit_is_atomic_and_closed_batch_rejects_late_picker(){
+        let state=Files::default();let initial=state.replace(FileBatch::local((0..20).map(|i|PathBuf::from(format!("{i}.png"))).collect())).unwrap();
+        assert!(state.append(&initial.token,vec!["extra.png".into()]).is_err());
+        assert_eq!(state.checked(&initial.token).unwrap().paths.len(),20);
+        state.clear();assert!(state.append(&initial.token,vec!["late.png".into()]).is_err());
+        let empty=state.reload().unwrap();
+        assert_eq!(state.append(&empty.token,vec!["new.png".into()]).unwrap().files.len(),1);
+    }
     #[test]fn late_picker_cannot_repopulate_closed_window(){
         let state=Files::default();let revision=state.revision().unwrap();
         state.clear();

@@ -5,6 +5,7 @@ let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage
 function status(message){statusMessage=message;if(!document.hidden)$("status").textContent=message;}
 function updateControls(){
  $("controls").disabled=busy||document.hidden;
+ $("append-images").disabled=busy||document.hidden||token===null||(selectionModel?.files.length??0)>=20;
  $("process").disabled=$("ocr").disabled=document.hidden||!hasImages;
  $("copy-ocr").disabled=document.hidden||ocrToken===null||!$("ocr-result").value.trim();
  $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
@@ -97,6 +98,19 @@ $("choose").addEventListener("click",()=>run(async()=>{
  try{picked=await invoke("choose_images");}
  catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
  if(picked===null){status("Cancelled");return;}applySelection(picked);
+}));
+$("append-images").addEventListener("click",()=>run(async()=>{
+ if(token===null||(selectionModel?.files.length??0)>=20)return;
+ const expectedToken=token;let picked;
+ try{picked=await invoke("append_images",{expectedToken});}
+ catch(e){
+  // A lost acknowledgement may have changed the native revision. Reload
+  // rather than allowing actions on obsolete results.
+  resetSelection();try{await reload();}catch(_){}throw e;
+ }
+ if(picked===null){status("Cancelled");return;}
+ if(picked.token===expectedToken){status("No new images added");return;}
+ applySelection(picked);
 }));
 $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
 function showOutput(out){outputModel=out;renderOutput();}
