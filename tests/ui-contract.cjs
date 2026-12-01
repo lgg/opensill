@@ -717,6 +717,7 @@ async function settingsSmoke(page){
  ensure(!calls.some(c=>c.cmd==="set_clipboard_enabled"||c.cmd==="set_selection_enabled"),"startup choices silently changed current session");
  ensure(save.args.value.browser==="C:/Tools/browser.exe"&&save.args.value.terminal_directory==="C:/Projects","picked paths not saved");
  ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
+ ensure(nodes.get("profile-state").textContent==="Default profile","default profile state missing");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
  nodes.get("thickness").value="120";
  nodes.get("mode").value="mirrored";await nodes.get("mode").events.change();ensure(nodes.get("profile-mode-help").textContent.includes("default profile"),"mirrored mode did not explain dormant monitor overrides");
@@ -732,9 +733,13 @@ async function settingsSmoke(page){
  save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="next","new editor token missing");
  ensure(save.args.value.profiles["panel-test"].thickness===120,"display edit not persisted");
+ ensure(nodes.get("profile-state").textContent.includes("Independent override")&&nodes.get("profile-state").textContent.includes("Disconnected"),"saved disconnected override state missing");
  await nodes.get("reset-profile").click();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(Object.keys(calls.filter(c=>c.cmd==="save_settings").at(-1).args.value.profiles).length===0,"reset created another override");
+ ensure(nodes.get("profile-state").textContent.includes("Inherits defaults"),"reset did not identify inherited profile");
+ nodes.get("profile").value="";await nodes.get("profile").events.change();
+ ensure(!nodes.get("profile").children.some(o=>o.value==="panel-test"),"deleted disconnected override remained selectable");
  nodes.get("thickness").value="150";nodes.get("copy-target").value="panel-new";await nodes.get("copy-profile").click();
  nodes.get("profile").value="panel-new";await nodes.get("profile").events.change();ensure(nodes.get("thickness").value===150,"copied profile not applied to destination draft");
  await nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down").click();

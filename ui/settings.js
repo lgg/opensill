@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let settings,current="",token="",saving=false,loading=false,picking=false,orderEpoch=0,diagnosticsEpoch=0,displayEpoch=0,aiOpening=false,reloadOnReveal=false,monitorIds=[];
+let settings,current="",token="",saving=false,loading=false,picking=false,orderEpoch=0,diagnosticsEpoch=0,displayEpoch=0,aiOpening=false,reloadOnReveal=false,monitorIds=[],monitorInventory=[];
 const startupFlags=["clipboard_on_startup","selection_on_startup"];
 const panelFields=["mode","default_profile","profiles","translation_language","browser","terminal_directory","shortener","excluded_apps","disabled_builtin_groups","extra_translation_languages","shortcut","clipboard_on_startup","selection_on_startup"];
 const widgets=["desktop","custom","files","call","clipboard","media","metrics","countdown"];
@@ -23,7 +23,7 @@ function editorControls(){
  $("open-ai-settings").disabled=locked||aiOpening;
 }
 function statusFor(epoch,message){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=message;}
-function invalidateEditor(){settings=null;token="";current="";monitorIds=[];orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
+function invalidateEditor(){settings=null;token="";current="";monitorIds=[];monitorInventory=[];$("profile-state").textContent="";orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
 const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
 function profile(){return current?(settings.profiles[current]||settings.default_profile):settings.default_profile;}
 function ensureProfileSlot(id){if(id&&!Object.hasOwn(settings.profiles,id)&&Object.keys(settings.profiles).length>=64)throw Error("Display profile limit reached; reset an unused profile first");}
@@ -37,7 +37,10 @@ function validGlobalDraft(s){
  if(!s.shortcut.trim()||s.shortcut.length>80||/[\u0000-\u001f\u007f-\u009f]/.test(s.shortcut))throw Error("Enter a valid global shortcut");
  if([s.browser,s.terminal_directory].some(x=>x.length>1024||/[\u0000-\u001f\u007f-\u009f]/.test(x)))throw Error("Invalid browser or terminal path");
 }
-function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showModeHelp();renderOrder();renderCopyTargets();}
+function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showProfileState();showModeHelp();renderOrder();renderCopyTargets();}
+function showProfileState(){
+ $("profile-state").textContent=!current?"Default profile":(Object.hasOwn(settings.profiles,current)?"Independent override":"Inherits defaults until edited")+(monitorIds.includes(current)?"":" · Disconnected monitor");
+}
 const modeHelp={
  mirrored:"Every enabled panel uses the default profile and shares the current context.",
  independent:"Each monitor can use its own profile; current clipboard and foreground context are shared.",
@@ -47,7 +50,11 @@ const modeHelp={
 function showModeHelp(){const mode=$("mode").value;$("mode-help").textContent=modeHelp[mode]||"";$("profile-mode-help").textContent=current&&(mode==="mirrored"||mode==="follow_focus")?"This monitor override is saved for Independent or Hybrid mode; the current mode uses the default profile.":"";}
 function renderDisplays(ids){
  if(!Array.isArray(ids)||ids.some(d=>!profileId(d?.id)||typeof d.name!=="string"||!["width","height","work_width","work_height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)||!["x","y"].every(k=>Number.isSafeInteger(d[k]))||!Number.isFinite(d.scale)||d.scale<=0)||new Set(ids.map(d=>d.id)).size!==ids.length)throw Error("Invalid monitor inventory");
- monitorIds=ids.map(d=>d.id);
+ monitorIds=ids.map(d=>d.id);monitorInventory=ids;
+ renderProfileOptions();
+}
+function renderProfileOptions(){
+ const ids=monitorInventory;
  const options=[],defaultOption=document.createElement("option");defaultOption.value="";defaultOption.textContent="Default";options.push(defaultOption);
  const known=new Set([...ids.map(d=>d.id),...Object.keys(settings.profiles),...(current?[current]:[])]);
  for(const id of known){
@@ -55,7 +62,7 @@ function renderDisplays(ids){
   option.textContent=d?d.name+" · "+d.width+"×"+d.height+" @ ("+d.x+", "+d.y+") · "+Math.round(d.scale*100)+"% · work "+d.work_width+"×"+d.work_height+(d.focused?" · focused":"")+" · "+(d.panel_status||"unknown"):id.slice(0,24)+" (disconnected)";
   options.push(option);
  }
- $("profile").replaceChildren(...options);$("profile").value=current;renderCopyTargets();
+ $("profile").replaceChildren(...options);$("profile").value=current;showProfileState();renderCopyTargets();
 }
 function renderCopyTargets(){
  const previous=$("copy-target").value,options=[];
@@ -78,7 +85,7 @@ $("copy-profile").addEventListener("click",()=>{
   if(!window.confirm("Replace the destination profile with the current profile? Save settings to apply."))return;
   const copied=structuredClone(profile());
   if(target)settings.profiles[target]=copied;else{copied.enabled=true;settings.default_profile=copied;}
-  renderCopyTargets();$("status").textContent="Profile copied; save settings to apply";
+  renderProfileOptions();$("status").textContent="Profile copied; save settings to apply";
  }catch(e){$("status").textContent=String(e);}
 });
 $("reset-widget-order").addEventListener("click",()=>{
@@ -116,10 +123,10 @@ async function load(){
  }catch(e){if(epoch===displayEpoch&&!document.hidden){invalidateEditor();statusFor(epoch,String(e));}}
  finally{loading=false;editorControls();if(reloadOnReveal&&!document.hidden){reloadOnReveal=false;if(!settings)void load();}}
 }
-$("profile").addEventListener("change",()=>{if(document.hidden||!settings||saving||loading||picking)return;const next=$("profile").value;try{if(next&&!monitorIds.includes(next)&&!Object.hasOwn(settings.profiles,next))throw Error("Unknown display profile");capture();current=next;display();}catch(e){$("profile").value=current;$("status").textContent=String(e);}});
-$("form").addEventListener("submit",async e=>{e.preventDefault();if(document.hidden||!settings||saving||loading||picking)return;saving=true;const epoch=displayEpoch;editorControls();try{capture();for(const k of ["mode","translation_language","browser","terminal_directory","shortcut","shortener"])settings[k]=$(k).value;for(const k of startupFlags)settings[k]=$(k).checked;settings.disabled_builtin_groups=["text","links","files","developer","ai"].filter(g=>!$("builtin-"+g).checked);settings.extra_translation_languages=$("extra_translation_languages").value.split(",").map(x=>x.trim()).filter(Boolean);settings.excluded_apps=$("excluded_apps").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);validGlobalDraft(settings);const next=await invoke("save_settings",{value:structuredClone(settings),expectedToken:token});if(typeof next!=="string"||!next){invalidateEditor();throw Error("Save response unavailable; reload settings before editing");}token=next;statusFor(epoch,"Saved");}catch(e){statusFor(epoch,String(e));}finally{saving=false;editorControls();}});
+$("profile").addEventListener("change",()=>{if(document.hidden||!settings||saving||loading||picking)return;const next=$("profile").value;try{if(next&&!monitorIds.includes(next)&&!Object.hasOwn(settings.profiles,next))throw Error("Unknown display profile");capture();current=next;renderProfileOptions();display();}catch(e){$("profile").value=current;$("status").textContent=String(e);}});
+$("form").addEventListener("submit",async e=>{e.preventDefault();if(document.hidden||!settings||saving||loading||picking)return;saving=true;const epoch=displayEpoch;editorControls();try{capture();for(const k of ["mode","translation_language","browser","terminal_directory","shortcut","shortener"])settings[k]=$(k).value;for(const k of startupFlags)settings[k]=$(k).checked;settings.disabled_builtin_groups=["text","links","files","developer","ai"].filter(g=>!$("builtin-"+g).checked);settings.extra_translation_languages=$("extra_translation_languages").value.split(",").map(x=>x.trim()).filter(Boolean);settings.excluded_apps=$("excluded_apps").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);validGlobalDraft(settings);const next=await invoke("save_settings",{value:structuredClone(settings),expectedToken:token});if(typeof next!=="string"||!next){invalidateEditor();throw Error("Save response unavailable; reload settings before editing");}token=next;showProfileState();renderProfileOptions();statusFor(epoch,"Saved");}catch(e){statusFor(epoch,String(e));}finally{saving=false;editorControls();}});
 $("reload-settings").addEventListener("click",async()=>{if(document.hidden||saving||loading||picking||!window.confirm("Reload settings and discard unsaved changes?"))return;await load();});
-$("reset-profile").addEventListener("click",()=>{if(document.hidden||saving||loading||picking||!current||!settings)return;delete settings.profiles[current];display();$("status").textContent="Profile will inherit defaults after saving";});
+$("reset-profile").addEventListener("click",()=>{if(document.hidden||saving||loading||picking||!current||!settings)return;if(!window.confirm("Reset this monitor profile to defaults? Unsaved edits to this profile will be discarded."))return;delete settings.profiles[current];display();renderProfileOptions();$("status").textContent="Profile will inherit defaults after saving";});
 // Initial load is started after all listeners are registered.
 
 function renderOrder(){
@@ -128,7 +135,7 @@ function renderOrder(){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=name;li.append(label);
   for(const [title,delta] of [["Move up",-1],["Move down",1]]){
    const b=document.createElement("button");b.type="button";b.textContent=title;b.disabled=i+delta<0||i+delta>=order.length;
-   b.addEventListener("click",()=>{if(document.hidden||epoch!==orderEpoch||saving||loading||picking||!settings)return;const j=i+delta;if(j<0||j>=order.length)return;try{const editable=editableProfile().widget_order;[editable[i],editable[j]]=[editable[j],editable[i]];$("reset-profile").disabled=!current;renderOrder();}catch(e){$("status").textContent=String(e);}});li.append(b);
+   b.addEventListener("click",()=>{if(document.hidden||epoch!==orderEpoch||saving||loading||picking||!settings)return;const j=i+delta;if(j<0||j>=order.length)return;try{const editable=editableProfile().widget_order;[editable[i],editable[j]]=[editable[j],editable[i]];$("reset-profile").disabled=!current;showProfileState();renderOrder();}catch(e){$("status").textContent=String(e);}});li.append(b);
   }root.append(li);
  }
 }
