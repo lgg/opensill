@@ -68,9 +68,23 @@ fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Setting
 /// monitor profile change. Preserve the reviewed input across focus changes,
 /// but never let an approval override these explicit revocations.
 enum ReviewTarget{Custom(String),Builtin(u64)}
+/// Settings which alter the meaning or destination of a reviewed action.
+/// Cosmetic preferences and changes to other custom rules are deliberately
+/// excluded so an unrelated settings save does not cancel an active review.
+#[derive(PartialEq,Eq)]
+struct ReviewEnvironment{
+    mode:opensill_core::settings::Mode,prefer_selection:bool,
+    browser:String,terminal_directory:String,
+}
+impl ReviewEnvironment{
+    fn capture(settings:&opensill_core::settings::Settings,panel:&str)->Self{
+        Self{mode:settings.mode,prefer_selection:settings.profile(panel).prefer_selection,
+            browser:settings.browser.clone(),terminal_directory:settings.terminal_directory.clone()}
+    }
+}
 pub(crate) struct ReviewGuard{
     target:ReviewTarget,policy:u64,selection_epoch:u64,clipboard_epoch:u64,display_epoch:u64,
-    source:Option<actions::InputSource>,has_payload:bool,
+    source:Option<actions::InputSource>,has_payload:bool,environment:ReviewEnvironment,panel:String,
 }
 fn review_policy(settings:&opensill_core::settings::Settings,panel:&str,key:&str,policy:u64)->Result<(),String>{
     let profile=settings.profile(panel);
@@ -84,12 +98,13 @@ fn builtin_review_policy(settings:&opensill_core::settings::Settings,panel:&str,
     if expected!=actual||settings.capture_policy()!=policy||!profile.enabled||!profile.show_context{return Err("Built-in action settings changed; choose the action again".into());}Ok(())
 }
 impl ReviewGuard{
-    fn new(app:&AppHandle,key:String)->Self{
-        Self::from_target(app,ReviewTarget::Custom(key))
+    fn new(app:&AppHandle,panel:&str,key:String)->Self{
+        Self::from_target(app,panel,ReviewTarget::Custom(key))
     }
-    pub(crate) fn builtin(app:&AppHandle,revision:u64)->Self{Self::from_target(app,ReviewTarget::Builtin(revision))}
-    fn from_target(app:&AppHandle,target:ReviewTarget)->Self{
-        Self{target,policy:app.state::<Preferences>().shared().0.capture_policy(),
+    pub(crate) fn builtin(app:&AppHandle,panel:&str,revision:u64)->Self{Self::from_target(app,panel,ReviewTarget::Builtin(revision))}
+    fn from_target(app:&AppHandle,panel:&str,target:ReviewTarget)->Self{
+        let settings=app.state::<Preferences>().shared().0;
+        Self{target,policy:settings.capture_policy(),environment:ReviewEnvironment::capture(&settings,panel),panel:panel.to_owned(),
             selection_epoch:app.state::<crate::selection::SelectionState>().generation(),
             clipboard_epoch:app.state::<crate::clipboard::ClipboardState>().generation(),
             display_epoch:app.state::<crate::displays::DisplayState>().topology_generation(),
@@ -101,9 +116,10 @@ impl ReviewGuard{
     }
     pub(crate) fn check(&self,app:&AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
         crate::ensure_running(app)?;
-        if app.get_webview_window(window.label()).is_none(){return Err("Source panel closed; choose the action again".into());}
+        if self.panel!=window.label()||app.get_webview_window(window.label()).is_none(){return Err("Source panel closed or changed; choose the action again".into());}
         if app.state::<crate::displays::DisplayState>().topology_generation()!=self.display_epoch{return Err("Monitor configuration changed; choose the action again".into());}
         let (settings,revision)=app.state::<Preferences>().shared();
+        if self.environment!=ReviewEnvironment::capture(&settings,window.label()){return Err("Action source or launch settings changed; choose the action again".into());}
         match &self.target{
             ReviewTarget::Custom(key)=>review_policy(&settings,window.label(),key,self.policy)?,
             ReviewTarget::Builtin(expected)=>builtin_review_policy(&settings,window.label(),self.policy,*expected,revision)?,
@@ -122,7 +138,7 @@ impl ReviewGuard{
 #[tauri::command]
 pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String,expected_version:Option<crate::clipboard::Version>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let mut review=ReviewGuard::new(&app,key.clone());
+    let mut review=ReviewGuard::new(&app,window.label(),key.clone());
     let baseline=crate::clipboard::version();
     let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
     let facts=input_facts(&context.snapshot);
@@ -163,7 +179,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let url=actions::render_url_files(&template,&text,&files)?;
                     if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
                     review.check(&app,&window)?;
-                    crate::open_browser(url,&app.state::<Preferences>().get().browser,crate::launch::position(&app,monitor))
+                    crate::open_browser(url,&review.environment.browser,crate::launch::position(&app,monitor))
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
@@ -366,6 +382,21 @@ mod versioned_action_tests{
         settings.default_profile.show_context=false;assert!(builtin_review_policy(&settings,"panel-a",policy,7,7).is_err());
         settings.default_profile.show_context=true;settings.excluded_apps.push("editor.exe".into());
         assert!(builtin_review_policy(&settings,"panel-a",policy,7,7).is_err());
+    }
+    #[test]fn review_environment_is_bound_to_source_and_launch_settings(){
+        let mut settings=opensill_core::settings::Settings::default();
+        let initial=ReviewEnvironment::capture(&settings,"panel-a");
+        settings.default_profile.theme=opensill_core::settings::Theme::Light;
+        assert!(initial==ReviewEnvironment::capture(&settings,"panel-a"));
+        settings.default_profile.prefer_selection=false;
+        assert!(initial!=ReviewEnvironment::capture(&settings,"panel-a"));
+        settings.default_profile.prefer_selection=true;
+        settings.browser="C:/browser.exe".into();
+        assert!(initial!=ReviewEnvironment::capture(&settings,"panel-a"));
+        settings.browser.clear();settings.terminal_directory="C:/work".into();
+        assert!(initial!=ReviewEnvironment::capture(&settings,"panel-a"));
+        settings.terminal_directory.clear();settings.mode=opensill_core::settings::Mode::Independent;
+        assert!(initial!=ReviewEnvironment::capture(&settings,"panel-a"));
     }
     #[test]fn edited_action_cannot_use_old_key(){
         let mut r=Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"before".into()}};

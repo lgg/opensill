@@ -220,6 +220,11 @@ window.addEventListener("blur",()=>{
   if(!busy&&!micBusy&&!timerBusy)$("status").textContent="Refreshing context…";
   poll();
 });
+document.addEventListener("visibilitychange",()=>{
+  pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;
+  if(document.hidden){unavailable(true);$("status").textContent="Panel hidden";return;}
+  poll();
+});
 function showMic(value){
   microphoneDevice=value?.device_token||null;
   const muted=microphoneDevice&&typeof value.muted==="boolean"?value.muted:null;microphoneMuted=muted;

@@ -930,6 +930,15 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("preview").textContent==="new context"&&!nodes.get("settings").disabled&&nodes.get("actions").children.length===1,"expanded panel did not restore fresh context");
  context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null};
  await api.poll();ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent==="","panel rendered raw data without native preview");
+ context.context_stamp="visibility";context.context.snapshot={preview:"visible private text",kind:"text",status:"ready",source:"selection",files:[]};
+ await api.poll();ensure(nodes.get("preview").textContent==="visible private text","visibility fixture not rendered");
+ hold=true;const pendingVisible=api.poll();await settle();
+ document.hidden=true;document.events.visibilitychange();
+ ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0&&nodes.get("widgets").children.length===0,"hidden panel retained private context");
+ pending(context);await pendingVisible;hold=false;
+ ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"hidden panel restored an obsolete poll");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("preview").textContent==="visible private text"&&nodes.get("actions").children.length===1,"revealed panel did not recover fresh context");
  return tally.count();
 }
 async function aiSmoke(page){

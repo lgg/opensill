@@ -64,7 +64,7 @@ async fn set_clipboard_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,
 async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensill_core::builtins::Id,value:String,expected_context:String,expected_version:Option<clipboard::Version>)->Result<String,String>{
     use opensill_core::builtins::Id;
     let (prefs,revision)=app.state::<settings::Preferences>().shared();
-    let mut review=actions::ReviewGuard::builtin(&app,revision);
+    let mut review=actions::ReviewGuard::builtin(&app,window.label(),revision);
     let baseline=clipboard::version();
     let context=panel_context::checked_builtin_context(&app,&window,&expected_context,id,&value)?;
     review.bind_snapshot(&context.snapshot);review.check(&app,&window)?;
