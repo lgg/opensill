@@ -369,6 +369,10 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
                     if bytes.len()%2!=0{continue;}
                     if let Some(i)=bytes.chunks_exact(2).position(|c|c==[0,0]){bytes.truncate((i+1)*2);}else{continue;}
                 }
+                if format==Format::Files{
+                    let Some(normalized)=crate::clipboard_formats::normalized_drop(&bytes)else{continue;};
+                    bytes=normalized;
+                }
                 remaining-=bytes.len();bundle.parts.push(Part{format,bytes});
             }
         }

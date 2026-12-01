@@ -73,9 +73,9 @@ mod native{
             self.request_with_checks(exe,args,request,request_limit,response_limit,timeout,&cancel,&cancel)
         }
         fn request_with_checks(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
-            if preflight(){return Err(TransportError::Cancelled);}
-            if timeout.is_zero(){return Err(TransportError::Timeout);}
             let start=std::time::Instant::now();
+            if preflight(){return Err(TransportError::Cancelled);}
+            if start.elapsed()>=timeout{return Err(TransportError::Timeout);}
             if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
             let remaining=timeout.saturating_sub(start.elapsed());
             if remaining.is_zero(){self.session.take();return Err(TransportError::Timeout);}
@@ -111,10 +111,11 @@ mod native{
             Ok(Self{child,tx,_job:job})
         }
         fn request(&mut self,request:Req,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            let start=std::time::Instant::now();
             if preflight(){return Err(TransportError::Cancelled);}
+            if start.elapsed()>=timeout{return Err(TransportError::Timeout);}
             let(tx,rx)=mpsc::sync_channel(1);
             self.tx.try_send((request,tx)).map_err(|_|TransportError::Unavailable)?;
-            let start=std::time::Instant::now();
             loop{
                 if cancel(){return Err(TransportError::Cancelled);}
                 let left=timeout.saturating_sub(start.elapsed());
@@ -133,6 +134,15 @@ mod native{
     #[cfg(test)]
     mod process_tests{
         use super::*;
+        #[test]
+        fn preflight_time_is_included_in_request_budget(){
+            let mut client=Client::<u32,u32>::default();
+            let missing=std::path::Path::new("not-started.exe");
+            assert_eq!(client.request_with_checks(missing,&[],42,128,128,Duration::from_millis(10),||{
+                std::thread::sleep(Duration::from_millis(30));false
+            },||false),Err(TransportError::Timeout));
+            assert!(client.session.is_none());
+        }
         #[test]
         fn preflight_only_gate_never_kills_a_dispatched_mutation(){
             let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))

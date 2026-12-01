@@ -62,6 +62,22 @@ pub(crate) fn valid_text(bytes:&[u8])->bool{
     // suffixes from a corrupt or externally modified history record.
     char::decode_utf16(bytes[..bytes.len()-2].chunks_exact(2).map(|u|u16::from_le_bytes([u[0],u[1]]))).all(|c|matches!(c,Ok(ch) if ch!='\0'))
 }
+/// Rebuild the validated Unicode DROPFILES payload without allocator
+/// padding, arbitrary bytes before pFiles or hidden suffixes after the list.
+/// Retain the native POINT/fNC fields. Never reinterpret ANSI data.
+pub(crate) fn normalized_drop(data:&[u8])->Option<Vec<u8>>{
+    let paths=parse_drop(data);
+    if paths.is_empty(){return None;}
+    let mut result=vec![0;20];
+    result[..4].copy_from_slice(&20u32.to_le_bytes());
+    result[4..16].copy_from_slice(&data[4..16]);
+    result[16..20].copy_from_slice(&1u32.to_le_bytes());
+    for path in paths{
+        let text=path.to_str()?;
+        for unit in text.encode_utf16().chain(Some(0)){result.extend_from_slice(&unit.to_le_bytes());}
+    }
+    result.extend_from_slice(&[0,0]);Some(result)
+}
 pub fn parse_drop(data:&[u8])->Vec<PathBuf>{
     // DROPFILES: pFiles DWORD, POINT, fNC BOOL, fWide BOOL.
     if data.len()<22{return Vec::new();}
@@ -129,7 +145,9 @@ pub fn restore_checked(bundle:Bundle,owner:isize,expected_version:Option<crate::
     // Allocate/copy first, before locking the shared clipboard.
     for p in bundle.parts{
         let id=format_id(&p.format);if id==0{return Err("Clipboard format unavailable".into());}
-        data.push((id,Allocation::from_bytes(&p.bytes)?));
+        let normalized;
+        let bytes=if p.format==Format::Files{normalized=normalized_drop(&p.bytes).ok_or("Unsupported file drop format")?;&normalized}else{&p.bytes};
+        data.push((id,Allocation::from_bytes(bytes)?));
     }
     for _ in 0..3{
         if unsafe{OpenClipboard(owner as HWND)}==0{std::thread::sleep(std::time::Duration::from_millis(40));continue;}
@@ -177,6 +195,23 @@ mod tests{
 mod malformed_tests{
     use super::*;
     fn drop_bytes(s:&str)->Vec<u8>{let mut b=vec![0;20];b[0]=20;b[16]=1;b.extend(s.encode_utf16().flat_map(u16::to_le_bytes));b}
+    #[test]fn normalization_excludes_hidden_allocation_padding_and_keeps_paths_and_point(){
+        let mut original=vec![0xAB;28];original[..4].copy_from_slice(&28u32.to_le_bytes());
+        original[4..8].copy_from_slice(&(-123i32).to_le_bytes());original[8..12].copy_from_slice(&456i32.to_le_bytes());
+        original[12..16].copy_from_slice(&1u32.to_le_bytes());original[16..20].copy_from_slice(&9u32.to_le_bytes());
+        let list="C:\\файл.txt\0D:\\emoji-😀.png\0\0";
+        original.extend(list.encode_utf16().flat_map(u16::to_le_bytes));original.extend_from_slice(b"trailing private bytes");
+        let clean=normalized_drop(&original).unwrap();
+        assert_eq!(&clean[..4],&20u32.to_le_bytes());assert_eq!(&clean[4..16],&original[4..16]);
+        assert_eq!(&clean[16..20],&1u32.to_le_bytes());assert_eq!(clean.len(),20+list.encode_utf16().count()*2);
+        assert_eq!(parse_drop(&clean),parse_drop(&original));assert_eq!(normalized_drop(&clean),Some(clean));
+    }
+    #[test]fn normalization_rejects_empty_or_malformed_file_lists(){
+        assert!(normalized_drop(&drop_bytes("C:\\file.txt\0")).is_none());
+        assert!(normalized_drop(&drop_bytes("\0\0")).is_none());
+        let mut ansi=drop_bytes("C:\\file.txt\0\0");ansi[16]=0;
+        assert!(normalized_drop(&ansi).is_none());
+    }
     #[test]fn file_list_requires_double_terminator(){
         assert!(parse_drop(&drop_bytes("C:\\a.txt\0")).is_empty());
         assert_eq!(parse_drop(&drop_bytes("C:\\a.txt\0\0")).len(),1);
