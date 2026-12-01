@@ -28,7 +28,13 @@ $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){
  if(document.hidden||!entries.some(row=>row.id===id&&unexpired(row)))throw Error("History item no longer available");
  closeDetail();const epoch=++detailEpoch;const dataAtStart=dataEpoch;
+ const reviewedRevision=await invoke("history_revision");
+ if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
+ if(typeof reviewedRevision!=="string"||!reviewedRevision)throw Error("Invalid history revision");
  const d=await invoke("history_detail",{id});if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
+ const after=await invoke("history_revision");
+ if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
+ if(typeof after!=="string"||!after||after!==reviewedRevision){invalidateRows();throw Error("History changed during inspection; refresh and select the item again");}
  if(!visibleRows().some(row=>row.id===id)){expireDisplayed();return;}
  if(typeof d?.text!=="string"||d.text.length>65536||!Array.isArray(d.files)||d.files.length>100||d.files.some(x=>typeof x!=="string")||d.files.reduce((sum,x)=>sum+x.length+2,0)>65536||
     !Array.isArray(d.formats)||d.formats.length>7||d.formats.some(x=>typeof x!=="string")||
@@ -124,8 +130,15 @@ async function loadState(epoch=dataEpoch){
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
   catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery&&!document.hidden){revision=null;entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
-  if(!Array.isArray(rows)||rows.length>500||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||typeof row.preview!=="string"||
-    !["text","rich text","files","image"].includes(row.kind)||!Number.isSafeInteger(row.copied_at)||row.copied_at<0)||
+  // A read may finish before a concurrent deduplication, deletion or
+  // retention transaction completes. Do not publish rows from an older
+  // revision; the next poll will retry the same query against current data.
+  const after=await invoke("history_revision");
+  if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
+  if(typeof after!=="string"||!after)throw Error("Invalid history revision");
+  if(after!==rev){invalidateRows();$("status").textContent="History changed during read; refreshing…";return;}
+  if(!Array.isArray(rows)||rows.length>500||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||typeof row.preview!=="string"||Array.from(row.preview).length>181||
+    !["text","rich text","files","image"].includes(row.kind)||!Number.isSafeInteger(row.copied_at)||row.copied_at<0||row.copied_at>8640000000000)||
     new Set(rows.map(row=>row.id)).size!==rows.length)throw Error("Invalid history rows");
   entries=rows;revision=rev;expireDisplayed();
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();

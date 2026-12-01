@@ -446,7 +446,7 @@ async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000*1000;
  class TestDate extends Date{static now(){return clock;}}
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete,failCopy=false,malformedDetail=false,truncatedDetail=false;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete,failCopy=false,malformedDetail=false,truncatedDetail=false,holdMainDetail=false,finishMainDetail;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
    if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
@@ -457,7 +457,7 @@ async function historySmoke(page){
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
    if(cmd==="history_remove"||cmd==="history_clear")return new Promise((_resolve,reject)=>finishDelete=reject);
    if(cmd==="history_copy"){if(failCopy)throw Error("item removed");return;}
-   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");if(malformedDetail)return {text:"private",files:[],formats:null};return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false,preview_truncated:truncatedDetail};}
+   if(cmd==="history_detail"){if(holdMainDetail)await new Promise(r=>finishMainDetail=r);if(failDetail)throw Error("missing item");if(malformedDetail)return {text:"private",files:[],formats:null};return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false,preview_truncated:truncatedDetail};}
  }}},confirm:()=>true};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  ensure(nodes.get("entries").children.length===1,"initial history missing");
@@ -571,6 +571,21 @@ async function historySmoke(page){
  nodes.get("search").value="";await nodes.get("search").events.input();ensure(nodes.get("entries").children.length===50,"filter reset did not restore rendering limit");
  failCopy=true;await nodes.get("entries").children[0].children.find(b=>b.textContent==="Copy").click();await settle();ensure(!nodes.get("entries").children[0].children[0].textContent.endsWith("entry 0"),"failed copy retained unverified row");failCopy=false;
  await intervals[0]();await settle();await nodes.get("entries").children[0].children.find(b=>b.textContent==="Copy").click();await settle();ensure(nodes.get("status").textContent==="Original clipboard formats copied","original format copy outcome missing");
+ // An old read can complete successfully after a retention/deletion
+ // transaction advanced the native revision. Never republish its rows.
+ revision="snapshot-start";hold=true;const superseded=intervals[0]();await settle();
+ revision="snapshot-new";rows=[{id:201,kind:"text",preview:"new record",copied_at:1}];
+ hold=false;pending([{id:200,kind:"text",preview:"obsolete record",copied_at:1}]);await superseded;await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden,"superseded history snapshot was published");
+ await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===1&&nodes.get("entries").children[0].children[0].textContent.includes("new record"),"history revision retry failed");
+ revision="snapshot-next";rows=[{id:202,kind:"text",preview:"x".repeat(182),copied_at:1}];await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("status").textContent.includes("Invalid history rows"),"oversized history preview was published");
+ rows=[{id:203,kind:"text",preview:"current record",copied_at:1}];await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===1,"valid rows did not recover after malformed preview");
+ holdMainDetail=true;const oldInspection=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ revision="snapshot-delete";rows=[];holdMainDetail=false;finishMainDetail();await oldInspection;await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","old inspected content was republished after deletion");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
