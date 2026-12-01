@@ -244,6 +244,21 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     }
 }
 fn confirm(app:&AppHandle,text:&str)->Result<bool,String>{crate::confirm_native(app,"OpenSill — custom action",text)}
+fn read_manifest(path:&std::path::Path)->Result<Manifest,String>{
+    use std::io::Read;
+    let actual=crate::local_path::canonical_local(path)?;
+    if !actual.is_file(){return Err("Choose a local manifest file".into());}
+    let file=std::fs::File::open(&actual).map_err(|e|e.to_string())?;
+    let metadata=file.metadata().map_err(|e|e.to_string())?;
+    if !metadata.is_file(){return Err("Choose a regular manifest file".into());}
+    if metadata.len()==0||metadata.len()>MANIFEST_LIMIT as u64{return Err("Manifest empty or too large".into());}
+    let mut raw=Vec::new();
+    file.take(MANIFEST_LIMIT as u64+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len()>MANIFEST_LIMIT{return Err("Manifest too large".into());}
+    let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    plugin.validate_authoring()?;
+    Ok(plugin)
+}
 #[tauri::command]
 pub async fn import_manifest(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<Manifest>,String>{
     crate::require_utility(&app,&window,"utility-actions")?;
@@ -251,10 +266,7 @@ pub async fn import_manifest(app:AppHandle,window:tauri::WebviewWindow)->Result<
         crate::require_utility(&app,&window,"utility-actions")?;
         let Some(path)=app.dialog().file().add_filter("OpenSill plugin manifest",&["json"]).blocking_pick_file()else{return Ok(None);};
         let path=path.into_path().map_err(|e|e.to_string())?;
-        if !crate::local_path::existing(&path)||!path.is_file(){return Err("Choose a local manifest file".into());}
-        if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>MANIFEST_LIMIT as u64{return Err("Manifest too large".into());}
-        let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(MANIFEST_LIMIT as u64+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>MANIFEST_LIMIT{return Err("Manifest too large".into());}data};
-        let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate_authoring()?;
+        let plugin=read_manifest(&path)?;
         crate::require_utility(&app,&window,"utility-actions")?;
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
@@ -467,6 +479,20 @@ mod manifest_roundtrip_tests{
         Manifest{schema:1,id:"test".into(),name:"Test".into(),version:"1".into(),enabled:false,
             actions:(0..count).map(|i|Rule{id:format!("r-{i}"),name:"Copy".into(),enabled:true,
                 trigger:actions::Trigger::Always,action:Action::Copy{template:"x".repeat(length)}}).collect()}
+    }
+    #[test]fn local_import_validates_opened_file_and_preserves_manifest(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("manifest.json");
+        let value=manifest(1,10);let bytes=encode_manifest(&value).unwrap();
+        std::fs::write(&path,&bytes).unwrap();
+        assert_eq!(read_manifest(&path).unwrap(),value);
+        assert!(read_manifest(d.path()).is_err());
+        assert!(read_manifest(&d.path().join("missing.json")).is_err());
+        for raw in [vec![],vec![b'x';MANIFEST_LIMIT+1],b"{invalid}".to_vec()]{
+            std::fs::write(&path,raw).unwrap();assert!(read_manifest(&path).is_err());
+        }
+        let mut invalid=value;invalid.schema=99;
+        std::fs::write(&path,serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(read_manifest(&path).is_err());
     }
     #[test]fn exported_manifest_respects_import_budget(){
         let small=manifest(1,10);

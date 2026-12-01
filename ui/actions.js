@@ -92,7 +92,9 @@ $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{
  reset();render();$("status").textContent="Validated; save to activate";
  });});
 $("import").addEventListener("click",()=>run(async()=>{
- clearImport();const p=await invoke("import_manifest");if(!p){$("status").textContent="Cancelled";return;}
+ clearImport();const epoch=visibilityEpoch,p=await invoke("import_manifest");
+ if(epoch!==visibilityEpoch||document.hidden)return;
+ if(!p){$("status").textContent="Cancelled";return;}
  pendingImport=p;$("preview").textContent=JSON.stringify(p,null,2);$("accept-import").hidden=false;$("cancel-import").hidden=false;$("status").textContent="Review manifest below before importing";
 }));
 function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;$("preview").textContent="";}
@@ -114,7 +116,7 @@ async function load(){
 }
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&!document.hidden&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 document.addEventListener("visibilitychange",()=>{
- if(document.hidden){clearSampleResult();visibilityEpoch++;rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
+ if(document.hidden){clearSampleResult();clearImport();visibilityEpoch++;rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
  $("editor").hidden=false;$("editor").disabled=busy||!loaded;$("reload-extensions").disabled=busy;
  if(!loaded&&!busy)void run(load);else render();
 });
