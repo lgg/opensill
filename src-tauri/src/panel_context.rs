@@ -22,12 +22,12 @@ impl KeyboardContext{
         let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
         // Repeated hotkey presses on the same panel must not erase the only
         // external target. Never transfer a frozen selection to another panel.
-        if data.is_none()&&slot.as_ref().is_some_and(|s|s.panel==panel&&crate::foreground::window_pid(s.target)==Some(s.pid)){return;}
-        *slot=data;
+        if !(data.is_none()&&slot.as_ref().is_some_and(|s|s.panel==panel&&crate::foreground::window_pid(s.target)==Some(s.pid))){*slot=data;}
         // A pause/refresh may race with capture between reading the state and
         // acquiring this slot. Preserve the target for call controls, not text.
-        let state=app.state::<SelectionState>();let policy=app.state::<Preferences>().shared().0.capture_policy();
-        if let Some(s)=slot.as_mut(){if !state.enabled()||s.selection_epoch!=state.generation()||s.policy!=policy{s.selection=None;}}
+        let state=app.state::<SelectionState>();let prefs=app.state::<Preferences>().shared().0;let policy=prefs.capture_policy();
+        let profile=prefs.profile(panel);
+        if let Some(s)=slot.as_mut(){if !profile.enabled||!profile.show_context||!profile.prefer_selection||!state.enabled()||s.selection_epoch!=state.generation()||s.policy!=policy{s.selection=None;}}
     }
     pub(crate) fn discard_selection(&self){
         if let Some(s)=self.0.lock().unwrap_or_else(|e|e.into_inner()).as_mut(){s.selection=None;}
@@ -99,11 +99,13 @@ struct SnapshotView{
 impl SnapshotView{
     fn new(snapshot:&Snapshot,show_preview:bool)->Self{
         let preview=if show_preview{
-            let text=bounded_preview(&snapshot.text);
-            if !text.is_empty(){Some(text)}
-            else if !snapshot.files.is_empty(){Some(format!("{} file(s)",snapshot.files.len()))}
-            else if snapshot.image_available{Some("Clipboard image".into())}
-            else{None}
+            if !snapshot.files.is_empty(){Some(format!("{} file(s)",snapshot.files.len()))}
+            else{
+                let text=bounded_preview(&snapshot.text);
+                if !text.is_empty(){Some(text)}
+                else if snapshot.image_available{Some("Clipboard image".into())}
+                else{None}
+            }
         }else{None};
         Self{kind:snapshot.kind,status:snapshot.status.clone(),source:snapshot.source.clone(),sequence:snapshot.sequence,preview}
     }
@@ -153,11 +155,24 @@ pub struct PanelContext{
     pub countdown:Option<crate::timer::CountdownStatus>,
 }
 fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool,interactive:bool,panel:&str,epochs:(u64,u64,u64))->String{
-    use std::hash::{Hash,Hasher};
-    let mut h=std::collections::hash_map::DefaultHasher::new();
+    use std::{collections::hash_map::RandomState,hash::{BuildHasher,Hash,Hasher},sync::OnceLock};
+    // Keep the equality fingerprint stable for this process only. Avoid
+    // publishing a deterministic digest of a hidden clipboard/selection.
+    static HASHER:OnceLock<RandomState>=OnceLock::new();
+    let mut h=HASHER.get_or_init(RandomState::new).build_hasher();
     snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);interactive.hash(&mut h);panel.hash(&mut h);epochs.hash(&mut h);
     // Local redraw optimization only; this fingerprint is not an authorization token.
     format!("{:016x}",h.finish())
+}
+impl PanelContext{
+    fn revoke(&mut self){
+        self.interactive=false;self.context=None;self.profile.show_context=false;
+        self.context_stamp.clear();self.media=Default::default();
+        self.call_timer=None;self.metrics=None;self.countdown=None;
+    }
+}
+fn publication_current(expected:(u64,u64,u64,u64),actual:(u64,u64,u64,u64),usable:bool,target_current:bool)->bool{
+    usable&&target_current&&expected==actual
 }
 #[tauri::command]
 pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<String>)->PanelContext{
@@ -188,19 +203,19 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let same=still_usable&&live==crate::foreground::target()&&target.and_then(token)==identity
         &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s));
     if !still_usable||(!same&&frozen.is_some()&&matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label())){profile.show_context=false;}
-    let target_token=if same{identity}else{executable.clear();None};
+    let target_token=if same{identity.clone()}else{executable.clear();None};
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
         else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
     let current_epochs=(clipboard.generation(),selected.generation(),displays.topology_generation());
     let epochs=(clipboard_epoch,selection_epoch,display_epoch);
     // Never publish an actionable snapshot assembled across a capture reset or monitor change.
     let still_usable=still_usable&&current_epochs.2==display_epoch;
-    if current_epochs!=epochs||app.state::<Preferences>().shared().0.capture_policy()!=policy{profile.show_context=false;}
+    if current_epochs!=epochs||app.state::<Preferences>().shared().1!=revision{profile.show_context=false;}
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden or changed")}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable,window.label(),epochs);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
-        let call_control=if profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
+        let call_control=if still_usable&&profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
         let view=SnapshotView::new(&snapshot,profile.show_context&&profile.show_preview);
@@ -210,9 +225,18 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
     let call_timer=(still_usable&&profile.show_call).then(||app.state::<crate::timer::CallTimer>().status());
     let media=if still_usable{app.state::<crate::media_state::MediaState>().get().for_widgets(profile.show_media,profile.show_call)}else{Default::default()};
-    PanelContext{context_stamp,interactive:still_usable,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
+    let mut result=PanelContext{context_stamp,interactive:still_usable,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media,
-        call_timer,metrics,countdown}
+        call_timer,metrics,countdown};
+    // Rule compilation, native focus queries and widget reads can take
+    // time. Revalidate at publication, not just before assembling actions.
+    let target_current=!same||(live==crate::foreground::target()&&target.and_then(token)==identity
+        &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s)));
+    let usable_now=still_usable&&usable_panel(&app,&window);
+    let current=(clipboard.generation(),selected.generation(),displays.topology_generation(),app.state::<Preferences>().shared().1);
+    let expected=(clipboard_epoch,selection_epoch,display_epoch,revision);
+    if !publication_current(expected,current,usable_now,target_current){result.revoke();}
+    result
 }
 // Custom action inputs are obtained from the native snapshot, never from
 // editable IPC arguments. The stamp is a freshness check, not a secret.
@@ -292,6 +316,9 @@ mod tests{
         assert!(take_builtin_context(context(),"0000000000000000",Id::Shorten,"v.gd").is_err());
         let mut hidden=context();hidden.profile.show_context=false;
         assert!(take_builtin_context(hidden,stamp,Id::Shorten,"v.gd").is_err());
+        let mut revoked=context();revoked.revoke();
+        assert!(!revoked.interactive&&revoked.context.is_none()&&!revoked.profile.show_context&&revoked.context_stamp.is_empty());
+        assert!(take_builtin_context(revoked,stamp,Id::Shorten,"v.gd").is_err());
     }
     #[test]fn panel_serialization_never_contains_full_text_or_paths(){
         let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec!["C:/private.txt".into()],image_available:false,sequence:None};
@@ -311,9 +338,9 @@ mod tests{
         assert_eq!(bounded_preview("  hello\r\n  world\t! \u{202e}\0"),"hello world !");
         assert_eq!(bounded_preview(&"x".repeat(100)),"x".repeat(100));
         assert_eq!(bounded_preview(&format!("{}  y","x".repeat(99))),format!("{}…","x".repeat(99)));
-        let mut snapshot=Snapshot::empty("ready");snapshot.files=vec!["C:/secret.txt".into()];
+        let mut snapshot=Snapshot::empty("ready");snapshot.files=vec!["C:/secret.txt".into()];snapshot.text="C:/secret.txt".into();
         assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("1 file(s)"));
-        snapshot.files.clear();snapshot.image_available=true;
+        snapshot.files.clear();snapshot.text.clear();snapshot.image_available=true;
         assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("Clipboard image"));
         assert!(SnapshotView::new(&snapshot,false).preview.is_none());
     }
@@ -330,6 +357,14 @@ mod tests{
         assert_eq!(identity_token(16,32),"10:20");
         assert_ne!(identity_token(16,32),identity_token(16,33));
         assert_ne!(identity_token(16,32),identity_token(17,32));
+    }
+    #[test]fn publication_requires_consistent_settings_capture_topology_and_target(){
+        let expected=(1,2,3,4);assert!(publication_current(expected,expected,true,true));
+        for actual in [(2,2,3,4),(1,3,3,4),(1,2,4,4),(1,2,3,5)]{
+            assert!(!publication_current(expected,actual,true,true));
+        }
+        assert!(!publication_current(expected,expected,false,true));
+        assert!(!publication_current(expected,expected,true,false));
     }
     #[test]fn stamp_changes_with_target_and_settings(){
         let s=Snapshot::empty("waiting");
