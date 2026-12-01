@@ -677,6 +677,7 @@ async function desktopSmoke(page){
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
    if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:"pin-1"}]};}
+   if(cmd==="edit_quick_app")return;
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
@@ -743,6 +744,13 @@ async function desktopSmoke(page){
  ensure(calls.filter(c=>c.cmd==="quick_launch").length===launches,"detached pinned app button remained actionable");
  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Launch").click();
   ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-example"&&c.args.expectedPin==="pin-1"),"desktop launch lost reviewed pin identity");
+  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();
+  ensure(nodes.get("app-label").value==="Example"&&nodes.get("app-path").value==="C:/example.exe"&&!nodes.get("cancel-pin-edit").hidden,"pinned app edit did not load selected row");
+  nodes.get("app-label").value="Renamed";await nodes.get("pin-app").click();await settle();
+  ensure(calls.some(c=>c.cmd==="edit_quick_app"&&c.args.id==="app-example"&&c.args.name==="Renamed"&&c.args.expectedList==="list-1"),"pin edit did not bind original pin and catalog token");
+  ensure(nodes.get("cancel-pin-edit").hidden&&nodes.get("app-label").value==="","saved pin left an edit draft");
+  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();await nodes.get("cancel-pin-edit").click();
+  ensure(nodes.get("pin-app").textContent==="Save pinned app"&&nodes.get("app-path").value==="","cancelled edit retained original target");
   await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
   ensure(calls.some(c=>c.cmd==="remove_quick_app"&&c.args.expectedList==="list-1"),"pin deletion lost reviewed list identity");
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");

@@ -85,14 +85,36 @@ pub async fn choose_quick_app(app:AppHandle,window:tauri::WebviewWindow)->Result
         Ok(Some(path.to_str().ok_or("Unsupported executable path encoding")?.to_owned()))
     }).await.map_err(|e|e.to_string())?
 }
+fn make_pin(name:String,executable:String)->Result<QuickApp,String>{
+    use sha2::{Sha256,Digest};
+    let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
+    let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};
+    item.validate()?;Ok(item)
+}
+fn update_pin(items:&mut [QuickApp],id:&str,item:QuickApp)->Result<(),String>{
+    let index=items.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+    if items.iter().enumerate().any(|(i,a)|i!=index&&a.id==item.id){return Err("Executable is already pinned; edit that entry instead".into());}
+    items[index]=item;Ok(())
+}
+#[tauri::command]
+pub async fn edit_quick_app(app:AppHandle,window:tauri::WebviewWindow,id:String,name:String,executable:String,expected_list:String)->Result<(),String>{
+    crate::require_utility(&app,&window,"utility-desktop")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        if !local_exe(std::path::Path::new(&executable)){return Err("Executable not found or unsupported".into());}
+        let item=make_pin(name,executable)?;
+        crate::require_utility(&app,&window,"utility-desktop")?;
+        app.state::<crate::settings::Preferences>().try_update_checked(|s|{
+            check_list(&s.quick_apps,&expected_list)?;
+            update_pin(&mut s.quick_apps,&id,item)
+        },||crate::require_utility(&app,&window,"utility-desktop"))
+    }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn add_quick_app(app:AppHandle,window:tauri::WebviewWindow,name:String,executable:String,expected_list:String)->Result<(),String>{
     crate::require_utility(&app,&window,"utility-desktop")?;
     tauri::async_runtime::spawn_blocking(move||{
-        use sha2::{Sha256,Digest};
         if !local_exe(std::path::Path::new(&executable)){return Err("Executable not found or unsupported".into());}
-        let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
-        let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};item.validate()?;
+        let item=make_pin(name,executable)?;
         crate::require_utility(&app,&window,"utility-desktop")?;
         app.state::<crate::settings::Preferences>().try_update_checked(|s|{
             check_list(&s.quick_apps,&expected_list)?;
@@ -144,6 +166,22 @@ mod tests{
         assert!(check_list(&[b.clone(),a.clone()],&revision).is_err());
         assert!(check_list(&[a],&revision).is_err());
         assert!(check_list(&[],&revision).is_err());
+    }
+    #[test]fn editing_pin_preserves_position_and_rejects_duplicate_destination(){
+        let a=make_pin("First".into(),"C:/first.exe".into()).unwrap();
+        let b=make_pin("Second".into(),"C:/second.exe".into()).unwrap();
+        let mut items=[a.clone(),b.clone()];
+        let revision=review_token(&items);let old_pin=review_token(&a);
+        let renamed=make_pin("  Renamed  ".into(),a.executable.clone()).unwrap();
+        update_pin(&mut items,&a.id,renamed).unwrap();
+        assert_eq!(items[0].name,"Renamed");assert_eq!(items[0].id,a.id);
+        assert!(check_pin(&items[0],Some(&old_pin)).is_err());assert!(check_list(&items,&revision).is_err());
+        assert!(update_pin(&mut items,&a.id,b.clone()).is_err());
+        assert_eq!(items[0].name,"Renamed");
+        let replacement=make_pin("Replacement".into(),"C:/third.exe".into()).unwrap();
+        update_pin(&mut items,&a.id,replacement.clone()).unwrap();
+        assert_eq!(items[0].id,replacement.id);assert_eq!(items[1].id,b.id);
+        assert!(update_pin(&mut items,&a.id,a.clone()).is_err());
     }
     #[test]fn move_pin_rejects_stale_or_invalid_moves(){
         let make=|id:&str|QuickApp{id:id.into(),name:id.into(),executable:"C:/app.exe".into()};

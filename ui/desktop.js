@@ -140,7 +140,9 @@ $("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
-let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false;
+let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false,pinEdit=null,visibilityEpoch=0;
+function resetPinDraft(){pinEdit=null;$("app-label").value="";$("app-path").value="";$("pin-app").textContent="Save pinned app";$("cancel-pin-edit").hidden=true;}
+function startPinEdit(item){pinEdit=item.id;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
 async function pinRun(fn){
  if(pinBusy||document.hidden)return;pinBusy=true;
  $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=true;
@@ -162,16 +164,23 @@ async function loadPins(){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=item.name+"\n"+item.executable;li.append(label);
   const up=pinButton("Up",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:-1,expectedList:token})));up.disabled=i===0;
   const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1,expectedList:token})));down.disabled=i===items.length-1;
-  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token})),up,down,pinButton("Remove",()=>editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}))));$("pinned").append(li);
+  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token})),pinButton("Edit",()=>startPinEdit(item)),up,down,pinButton("Remove",async()=>{await editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}));if(pinEdit===item.id)resetPinDraft();}));$("pinned").append(li);
  }
+ if(pinEdit!==null&&!items.some(item=>item.id===pinEdit)){resetPinDraft();$("status").textContent="Edited pin no longer exists";}
  pinReady=true;
 }
-$("pick-app").addEventListener("click",()=>pinRun(async()=>{const p=await invoke("choose_quick_app");if(!p)return;$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
-$("pin-app").addEventListener("click",()=>pinRun(async()=>{if(!pinReady)throw Error("Reload pinned apps first");await editPins(()=>invoke("add_quick_app",{name:$("app-label").value,executable:$("app-path").value,expectedList:pinToken}));$("app-label").value="";$("app-path").value="";$("status").textContent="Pinned app saved";}));
+$("pick-app").addEventListener("click",()=>pinRun(async()=>{const epoch=visibilityEpoch,p=await invoke("choose_quick_app");if(!p||document.hidden||epoch!==visibilityEpoch)return;$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
+$("cancel-pin-edit").addEventListener("click",()=>{if(!pinBusy&&!document.hidden)resetPinDraft();});
+$("pin-app").addEventListener("click",()=>pinRun(async()=>{
+ if(!pinReady)throw Error("Reload pinned apps first");
+ const id=pinEdit,name=$("app-label").value,executable=$("app-path").value,expectedList=pinToken;
+ await editPins(()=>id===null?invoke("add_quick_app",{name,executable,expectedList}):invoke("edit_quick_app",{id,name,executable,expectedList}));
+ resetPinDraft();if(!document.hidden)$("status").textContent="Pinned app saved";
+}));
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{await loadPins();$("status").textContent="Pinned apps refreshed";}));
 document.addEventListener("visibilitychange",()=>{
  if(document.hidden){
-  timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
+  visibilityEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
   cancelDrag();volumeEpoch++;speakerDevice=null;speakerMuted=null;$("volume").disabled=$("speaker-mute").disabled=true;$("volume-value").textContent="";
   pinEpoch++;pinReady=false;pinToken=null;$("pinned").replaceChildren();$("pin-app").disabled=$("reload-pins").disabled=$("pick-app").disabled=true;
   return;
