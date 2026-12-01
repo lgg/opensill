@@ -185,3 +185,8 @@ Baseline `b03c25b`, source head `4761fd9`. Explicit full history clear bypasses 
 ## Focus lifecycle and image cancellation checkpoint — 2026-12-01
 
 Baseline `9475e65`, source head `7244644`. Revalidate frozen focus and exact context slot; suppress context on obsolete/hidden panels, hide before destruction, and guard shutdown. Stop future image output publication after batch invalidation, preserving completed outputs. Clear selection/action preview immediately on blur and reject late replies. All 211 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal argument lists matched. Three Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Allocation safety, action dispatch and recording baseline checkpoint — 2026-12-01
+
+Baseline `d50f9b4`, source head `4a20774`. Initialize native clipboard allocation padding before ownership transfer; reject delayed context-validation replies after UI invalidation; refresh rejected media-session capabilities; establish missing opt-in baselines on ineligible observations; retain the masked AI key for retry only when storage fails. 217 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. All 33 desktop Rust modules searched for changed recording_ticket calls. Two new Rust regression tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
