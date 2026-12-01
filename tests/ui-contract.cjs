@@ -529,7 +529,7 @@ async function desktopSmoke(page){
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
-     if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
+     if(args.volume!==null||args.muted!==null)return new Promise(r=>resolveChange=r);
      read++;if(read===1)return {volume:20,muted:false,device_token:"speaker-a"};
      if(read===2)return new Promise(r=>resolveOld=r);
      return {volume:70,muted:false,device_token:"speaker-a"};
@@ -746,6 +746,7 @@ async function panelRaceSmoke(page){
  await settle();
  hold=true;const old=api.poll();await settle();await nodes.get("microphone").click();
  pending(context);await old;ensure(nodes.get("microphone").textContent==="Mic muted","late poll reverted microphone");
+ ensure(calls.filter(c=>c.cmd==="microphone").at(-1).args.muted===true,"Mic on did not request explicit mute");
  const oldTimer=api.poll();await settle();await nodes.get("timer").click();pending(context);await oldTimer;
  ensure(nodes.get("timer").textContent.includes("Stop"),"late poll reverted timer");
  hold=false;await api.poll();
@@ -754,7 +755,7 @@ async function panelRaceSmoke(page){
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeMic,"poll started during microphone mutation");
  resolveMic({muted:true,device_token:"mic-a"});await mic;holdMic=false;
  ensure(nodes.get("microphone").textContent==="Mic muted","mic completion not reflected");
- ensure(calls.filter(c=>c.cmd==="microphone").every(c=>c.args.expectedDevice==="mic-a"),"microphone mutation lost displayed endpoint");
+ ensure(calls.filter(c=>c.cmd==="microphone").every(c=>c.args.expectedDevice==="mic-a"&&typeof c.args.muted==="boolean"),"microphone mutation lost displayed endpoint or explicit mute state");
  holdTimer=true;const timer=nodes.get("timer").click();await settle();
  const beforeTimer=calls.filter(c=>c.cmd==="panel_context").length;
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeTimer,"poll started during call timer mutation");
@@ -763,7 +764,7 @@ async function panelRaceSmoke(page){
  await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
- ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.toggle&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.muted===true&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");

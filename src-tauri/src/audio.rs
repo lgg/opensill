@@ -28,7 +28,7 @@ fn identity(device:&windows::Win32::Media::Audio::IMMDevice)->Result<String,Stri
     Ok(device_token(&value))
 }
 #[cfg(windows)]
-pub fn microphone(toggle:bool,expected:Option<&str>)->Result<Microphone,String>{
+pub fn microphone(set_muted:Option<bool>,expected:Option<&str>)->Result<Microphone,String>{
     use windows::Win32::{Media::Audio::{IMMDeviceEnumerator,MMDeviceEnumerator,eCapture,eCommunications,Endpoints::IAudioEndpointVolume},System::Com::{CoInitializeEx,CoUninitialize,CoCreateInstance,COINIT_MULTITHREADED,CLSCTX_ALL}};
     struct Guard;
     impl Drop for Guard{fn drop(&mut self){unsafe{CoUninitialize()};}}
@@ -38,25 +38,23 @@ pub fn microphone(toggle:bool,expected:Option<&str>)->Result<Microphone,String>{
         let enumerator:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL).map_err(|e|e.to_string())?;
         let device=enumerator.GetDefaultAudioEndpoint(eCapture,eCommunications).map_err(|e|e.to_string())?;
         let device_token=identity(&device)?;
-        check_device(&device_token,expected,toggle)?;
+        check_device(&device_token,expected,set_muted.is_some())?;
         let endpoint:IAudioEndpointVolume=device.Activate(CLSCTX_ALL,None).map_err(|e|e.to_string())?;
-        let mut muted=endpoint.GetMute().map_err(|e|e.to_string())?.as_bool();
-        if toggle{
+        if let Some(muted)=set_muted{
             let current=enumerator.GetDefaultAudioEndpoint(eCapture,eCommunications).map_err(|e|e.to_string())?;
             check_device(&identity(&current)?,Some(&device_token),true)?;
-            endpoint.SetMute(!muted,std::ptr::null()).map_err(|e|e.to_string())?;
-            muted=endpoint.GetMute().map_err(|e|e.to_string())?.as_bool();
+            endpoint.SetMute(muted,std::ptr::null()).map_err(|e|e.to_string())?;
         }
-        Ok(Microphone{muted,device_token})
+        Ok(Microphone{muted:endpoint.GetMute().map_err(|e|e.to_string())?.as_bool(),device_token})
     }
 }
 #[cfg(not(windows))]
-pub fn microphone(_:bool,_:Option<&str>)->Result<Microphone,String>{Err("Windows adapter only".into())}
+pub fn microphone(_:Option<bool>,_:Option<&str>)->Result<Microphone,String>{Err("Windows adapter only".into())}
 
 #[cfg(windows)]
-pub fn speaker(volume:Option<u8>,toggle:bool,expected:Option<&str>)->Result<Speaker,String>{
+pub fn speaker(volume:Option<u8>,set_muted:Option<bool>,expected:Option<&str>)->Result<Speaker,String>{
     use windows::Win32::{Media::Audio::{IMMDeviceEnumerator,MMDeviceEnumerator,eRender,eMultimedia,Endpoints::IAudioEndpointVolume},System::Com::{CoInitializeEx,CoUninitialize,CoCreateInstance,COINIT_MULTITHREADED,CLSCTX_ALL}};
-    if volume.is_some_and(|v|v>100)||volume.is_some()&&toggle{return Err("Choose a volume (0–100) or toggle mute, not both".into());}
+    if volume.is_some_and(|v|v>100)||volume.is_some()&&set_muted.is_some(){return Err("Choose a volume (0–100) or mute state, not both".into());}
     struct Guard;impl Drop for Guard{fn drop(&mut self){unsafe{CoUninitialize()}}}
     unsafe{
         CoInitializeEx(None,COINIT_MULTITHREADED).ok().map_err(|e|e.to_string())?;
@@ -64,7 +62,7 @@ pub fn speaker(volume:Option<u8>,toggle:bool,expected:Option<&str>)->Result<Spea
         let enumerator:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL).map_err(|e|e.to_string())?;
         let device=enumerator.GetDefaultAudioEndpoint(eRender,eMultimedia).map_err(|e|e.to_string())?;
         let device_token=identity(&device)?;
-        let mutating=volume.is_some()||toggle;
+        let mutating=volume.is_some()||set_muted.is_some();
         check_device(&device_token,expected,mutating)?;
         let endpoint:IAudioEndpointVolume=device.Activate(CLSCTX_ALL,None).map_err(|e|e.to_string())?;
         if mutating{
@@ -72,14 +70,14 @@ pub fn speaker(volume:Option<u8>,toggle:bool,expected:Option<&str>)->Result<Spea
             check_device(&identity(&current)?,Some(&device_token),true)?;
         }
         if let Some(v)=volume{endpoint.SetMasterVolumeLevelScalar(f32::from(v)/100.,std::ptr::null()).map_err(|e|e.to_string())?;}
-        if toggle{let muted=endpoint.GetMute().map_err(|e|e.to_string())?.as_bool();endpoint.SetMute(!muted,std::ptr::null()).map_err(|e|e.to_string())?;}
+        if let Some(muted)=set_muted{endpoint.SetMute(muted,std::ptr::null()).map_err(|e|e.to_string())?;}
         let level=endpoint.GetMasterVolumeLevelScalar().map_err(|e|e.to_string())?;
         if !level.is_finite(){return Err("Invalid audio endpoint volume".into());}
         Ok(Speaker{volume:(level.clamp(0.,1.)*100.).round() as u8,muted:endpoint.GetMute().map_err(|e|e.to_string())?.as_bool(),device_token})
     }
 }
 #[cfg(not(windows))]
-pub fn speaker(_:Option<u8>,_:bool,_:Option<&str>)->Result<Speaker,String>{Err("Windows adapter only".into())}
+pub fn speaker(_:Option<u8>,_:Option<bool>,_:Option<&str>)->Result<Speaker,String>{Err("Windows adapter only".into())}
 #[cfg(test)]
 mod tests{
     use super::*;

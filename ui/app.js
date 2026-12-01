@@ -6,7 +6,7 @@ let configKey="",statusKey="",mediaKey="";
 let targetToken=null;
 let activeApp="";
 let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
-let microphoneDevice=null;
+let microphoneDevice=null,microphoneMuted=null;
 let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
 let snapshot = {text:"",kind:"empty"};
 let busy = false;
@@ -21,7 +21,7 @@ function unavailable(collapsed=false){
  ready=false;for(const id of stateControls)$(id).disabled=true;
  $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
  $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
- microphoneDevice=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
+ microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
 let capture = true;
@@ -87,11 +87,11 @@ function render() {
         range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
         range.addEventListener("pointerdown",()=>{speakerDragging=true;});
         range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
-        range.addEventListener("change",()=>{speakerDragging=false;run(async()=>{try{speaker=await invoke("speaker_volume",{volume:Number(range.value),toggle:false,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}});});
+        range.addEventListener("change",()=>{speakerDragging=false;run(async()=>{try{speaker=await invoke("speaker_volume",{volume:Number(range.value),muted:null,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}});});
         range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;});
         label.append(value,range);$("widgets").append(label);
       }
-      button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){try{speaker=await invoke("speaker_volume",{volume:null,toggle:true,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}}else await invoke("media_key",{action:"mute"});});
+      button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){try{speaker=await invoke("speaker_volume",{volume:null,muted:!reviewedSpeaker.muted,expectedDevice:reviewedSpeaker.device_token});}catch(e){speaker=null;throw e;}finally{mediaKey="";render();}}else await invoke("media_key",{action:"mute"});});
     }},
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
     countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);node.addEventListener("click",()=>run(()=>invoke("show_desktop")));$("widgets").append(node);}}
@@ -225,11 +225,11 @@ window.addEventListener("blur",()=>{
 });
 function showMic(value){
   microphoneDevice=value?.device_token||null;
-  const muted=microphoneDevice?value.muted:null;
+  const muted=microphoneDevice&&typeof value.muted==="boolean"?value.muted:null;microphoneMuted=muted;
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
-$("microphone").addEventListener("click",async()=>{if(!ready||micBusy||!microphoneDevice)return;const expectedDevice=microphoneDevice;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{toggle:true,expectedDevice}));}catch(e){showMic(null);$("status").textContent=String(e);}finally{interactionEpoch++;micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
+$("microphone").addEventListener("click",async()=>{if(!ready||micBusy||!microphoneDevice||microphoneMuted===null)return;const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{muted,expectedDevice}));}catch(e){showMic(null);$("status").textContent=String(e);}finally{interactionEpoch++;micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
 function showTimer(s){$("timer").textContent=s===null?"Start call timer":Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Stop";}
 $("timer").addEventListener("click",async()=>{if(!ready||timerBusy)return;timerBusy=true;interactionEpoch++;$("timer").disabled=true;try{showTimer(await invoke("timer_toggle"));}catch(e){$("status").textContent=String(e);}finally{interactionEpoch++;timerBusy=false;$("timer").disabled=!ready;}});
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
