@@ -49,3 +49,6 @@ AI input shows the native UTF-8 byte limits; sending requires storing or clearin
 Transient history read errors preserve unsaved retention limits if the stored policy has not changed. Replacing a nonempty image selection from the panel or path utility requires explicit approval; cancellation keeps the current editor. Conversion completion and cancellation are verified against the exact native operation and result counts.
 
 Image encoding explicitly converts high-bit-depth inputs to the destination codec's supported sample precision (WebP/BMP 8-bit RGB(A), PNG integer precision up to 16-bit). Malformed media state does not expose playback controls; invalid or oversized result text cannot replace a reviewed native result.
+
+
+QR preview can be reloaded after a failed read or decode. Clipboard-history refresh invalidates obsolete queued recordings. Image processing retains committed previous outputs on failed processing or cancellation without completed results; restoring actionable output controls after an uncertain response requires the exact native output token. Calendar keyboard navigation uses a single tab entry, day/week arrows, Home/End and month/year navigation with PageUp/PageDown and Shift. Panel snapshot validation rejects malformed context and unbound call actions, recovering on a subsequent valid snapshot.
