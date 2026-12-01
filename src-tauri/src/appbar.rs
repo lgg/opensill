@@ -11,6 +11,13 @@ mod native{
     static RESTART:AtomicU32=AtomicU32::new(0);
     #[derive(Clone,Copy)]
     struct Entry{registered:bool,edge:Edge,full:Rect,thickness:u32,actual:Option<Rect>,dirty:bool}
+    impl Entry{
+        fn merge_notification(&mut self,current:&Self)->bool{
+            if !current.registered{return false;}
+            self.dirty|=current.dirty;
+            true
+        }
+    }
     thread_local!{static BARS:RefCell<HashMap<isize,Entry>>=RefCell::new(HashMap::new());}
     fn message(name:&str)->u32{let w:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();unsafe{RegisterWindowMessageW(w.as_ptr())}}
     fn data(hwnd:HWND)->APPBARDATA{
@@ -44,6 +51,13 @@ mod native{
     #[cfg(test)]
     mod activation_tests{
         use super::*;
+        #[test]fn reentrant_shell_notification_survives_geometry_publication(){
+            let mut next=Entry{registered:true,edge:Edge::Bottom,full:Rect{x:0,y:0,width:1920,height:1080},thickness:92,actual:None,dirty:false};
+            let mut notified=next;notified.dirty=true;
+            assert!(next.merge_notification(&notified));assert!(next.dirty);
+            notified.registered=false;
+            assert!(!next.merge_notification(&notified));
+        }
         #[test]fn activation_uses_low_word_not_minimized_flag(){
             assert_eq!(activation_lparam(0),0);
             assert_eq!(activation_lparam(0x10000),0);
@@ -119,11 +133,10 @@ mod native{
             // The shell can deliver TaskbarCreated or destroy the window
             // reentrantly while we are asking for a position.
             let Some(current)=bars.get(&handle)else{return false;};
-            if !current.registered{return false;}
             // ABN_POSCHANGED or a topology notification may arrive during
             // ABM_QUERYPOS/SETPOS. Preserve that invalidation for the next
             // pass rather than replacing it with the original clean entry.
-            entry.dirty|=current.dirty;
+            if !entry.merge_notification(current){return false;}
             bars.insert(handle,entry);true
         });
         if !saved{remove(handle);return Err("AppBar registration changed during positioning".into());}

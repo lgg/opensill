@@ -182,6 +182,14 @@ impl ClipboardState {
                                     previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
                                     if should_record{
                                         let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
+                                        // Rich rendering may reveal a privacy marker not
+                                        // present in the first lightweight capture. Revoke
+                                        // the published preview too, not just its history.
+                                        if let Ok((status,_))=&rich{
+                                            if revokes_preview(status,captured){
+                                                let _=state.publish_capture(status.clone(),capture_generation,initial_owner,policy);
+                                            }
+                                        }
                                         let candidate=history_candidate(rich,captured,bundle);
                                         if different&&candidate.parts.is_empty(){
                                             state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
@@ -238,9 +246,12 @@ impl ClipboardState {
 // A transport/read error can mean the privacy marker itself could not be
 // read. Do not persist the earlier lightweight snapshot without successful
 // revalidation. A successful empty rich response may retain lightweight data.
+fn revokes_preview(status:&Snapshot,captured:Option<u32>)->bool{
+    same_known_sequence(status.sequence,captured)&&matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")
+}
 fn history_candidate(rich:Result<(Snapshot,Bundle),crate::clipboard_worker::ReadError>,captured:Option<u32>,light:Bundle)->Bundle{
     match rich{
-        Ok((status,data)) if captured.is_some()&&status.sequence==captured&&!matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")=>{
+        Ok((status,data)) if same_known_sequence(status.sequence,captured)&&!revokes_preview(&status,captured)=>{
             if data.parts.is_empty(){light}else{data}
         }
         _=>Bundle::default(),
@@ -362,6 +373,16 @@ mod tests {
         }
         assert!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),Some(43)),Bundle::default())),seq,light.clone()).parts.is_empty());
         assert_eq!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),seq),Bundle::default())),seq,light.clone()),light);
+    }
+    #[test]fn late_private_marker_revokes_only_matching_preview(){
+        for reason in ["private clipboard","excluded application","invalid clipboard format"]{
+            let private=with_sequence(Snapshot::empty(reason),Some(42));
+            assert!(revokes_preview(&private,Some(42)));
+            assert!(!revokes_preview(&private,Some(43)));
+            assert!(!revokes_preview(&private,None));
+        }
+        let visible=with_sequence(Snapshot::text("value".into()),Some(42));
+        assert!(!revokes_preview(&visible,Some(42)));
     }
     #[test]fn unknown_sequence_never_authorizes_content(){
         assert!(!same_known_sequence(None,None));
