@@ -9,6 +9,7 @@ function updateControls(){
  $("process").disabled=$("ocr").disabled=busy||document.hidden||!hasImages;
  $("copy-ocr").disabled=busy||document.hidden||ocrToken===null||!$("ocr-result").value.trim();
  $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
+ $("copy-output-paths").disabled=busy||document.hidden||!outputModel?.token||!outputModel.saved.length;
 }
 function clearProgress(){$("job-progress").hidden=true;$("job-progress-label").textContent="";}
 async function pollProgress(){
@@ -78,7 +79,7 @@ $("resize-enabled").addEventListener("change",updateOptions);
 $("format").addEventListener("change",updateOptions);
 updateOptions();
 $("copy-ocr").disabled=true;
-function clearOutput(){outputEpoch++;outputModel=null;list("output",[]);}
+function clearOutput(){outputEpoch++;outputModel=null;list("output",[]);$("output-summary").textContent="";$("copy-output-paths").disabled=true;}
 function closePreview(){previewEpoch++;$("image-preview").hidden=true;$("image-preview-photo").removeAttribute("src");$("image-preview-info").textContent="";}
 $("close-image-preview").addEventListener("click",closePreview);
 function resetSelection(){
@@ -174,7 +175,7 @@ function outputSizeLabel(size){
 }
 function renderOutput(){
  const epoch=++outputEpoch,reviewed=token,out=outputModel;
- if(document.hidden||!out){list("output",[]);return;}
+ if(document.hidden||!out){list("output",[]);$("output-summary").textContent="";$("copy-output-paths").disabled=true;return;}
  const outputToken=typeof out.token==="string"&&out.token?out.token:null;
  const rows=out.saved.map((path,index)=>{
   const li=document.createElement("li"),label=document.createElement("span");
@@ -193,7 +194,20 @@ function renderOutput(){
  });
  for(const failure of out.failed){const li=document.createElement("li");li.textContent="Failed: "+failure.file+" — "+failure.error;rows.push(li);}
  $("output").replaceChildren(...rows);
+ const sizes=out.sizes,complete=Array.isArray(sizes)&&sizes.length===out.saved.length&&sizes.every(s=>Number.isSafeInteger(s?.input_bytes)&&s.input_bytes>0&&Number.isSafeInteger(s.output_bytes)&&s.output_bytes>0);
+ const total=complete&&out.saved.length?sizes.reduce((a,s)=>({input_bytes:a.input_bytes+s.input_bytes,output_bytes:a.output_bytes+s.output_bytes}),{input_bytes:0,output_bytes:0}):null;
+ $("output-summary").textContent=out.saved.length+" saved · "+out.failed.length+" failed"+(total?" · Total: "+outputSizeLabel(total):"");
+ updateControls();
 }
+$("copy-output-paths").addEventListener("click",()=>run(async()=>{
+ const reviewed=outputModel?.token,epoch=outputEpoch;
+ if(!reviewed||!outputModel.saved.length)return;
+ const current=()=>epoch===outputEpoch&&!document.hidden&&outputModel?.token===reviewed;
+ try{
+  const result=await invoke("copy_output_paths",{expectedToken:reviewed});
+  if(current()){if(typeof result!=="string"||!result)throw Error("Copy result unavailable");status(result);}
+ }catch(e){if(current()){if(String(e).includes("Output changed")){outputModel={...outputModel,token:null};renderOutput();}status(String(e));}}
+}));
 async function reload(){resetSelection();applySelection(await invoke("image_files"));}
 $("reload-images").addEventListener("click",()=>run(reload));
 run(async()=>{try{await reload();}finally{await loadLanguages();}},true);

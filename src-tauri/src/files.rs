@@ -163,6 +163,10 @@ impl Files{
         let batch=self.0.lock().map_err(|_|"Files unavailable")?;
         batch.output.as_ref().filter(|output|output.token==token).and_then(|output|output.paths.get(index)).cloned().ok_or("Output changed; select a current result".into())
     }
+    fn output_paths(&self,token:&str)->Result<Vec<String>,String>{
+        let batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        batch.output.as_ref().filter(|output|output.token==token&&!output.paths.is_empty()).map(|output|output.paths.clone()).ok_or("Output changed; select a current result".into())
+    }
     fn begin_ocr(&self,expected:&str)->Result<(FileBatch,String),String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
         if batch.revision.to_string()!=expected||batch.paths.is_empty(){return Err("Image selection changed. Reload images before OCR.".into());}
@@ -449,9 +453,36 @@ pub async fn output_file_action(app:AppHandle,window:tauri::WebviewWindow,expect
         Ok("Opened".into())
     }).await.map_err(|e|e.to_string())?
 }
+/// Copy the complete committed output list, in native processing order.
+/// The webview supplies only the reviewed result identity, never paths.
+#[tauri::command]
+pub async fn copy_output_paths(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<String,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let state=app.state::<Files>();
+        let paths=state.output_paths(&expected_token)?;
+        let current=||crate::require_utility(&app,&window,"utility-files").is_ok()&&state.output_paths(&expected_token).is_ok_and(|actual|actual==paths);
+        crate::clipboard_write::text_checked(paths.join("\r\n"),||!current())?;
+        Ok(format!("{} output path(s) copied",paths.len()))
+    }).await.map_err(|e|e.to_string())?
+}
 #[cfg(test)]
 mod image_size_tests{
     use super::*;
+    #[test]fn output_path_list_is_ordered_and_bound_to_the_committed_result(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
+        let batch=state.begin_output(&selection.token).unwrap();
+        assert!(state.output_paths("old").is_err());
+        let paths=vec!["second.png".to_owned(),"first.png".to_owned()];
+        state.publish_output(batch.revision,"1:1",&paths).unwrap();
+        assert_eq!(state.output_paths("1:1").unwrap(),paths);
+        state.publish_output(batch.revision,"1:2",&["new.pdf".into()]).unwrap();
+        assert!(state.output_paths("1:1").is_err());assert_eq!(state.output_paths("1:2").unwrap(),vec!["new.pdf".to_owned()]);
+        state.clear();assert!(state.output_paths("1:2").is_err());
+    }
     #[test]fn cancelling_before_processing_preserves_only_the_current_output_record(){
         let state=Files::default();let selection=state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
         let batch=state.begin_output(&selection.token).unwrap();

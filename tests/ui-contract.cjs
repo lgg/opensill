@@ -966,6 +966,7 @@ async function filesSmoke(page){
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
  if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
+ if(cmd==="copy_output_paths")return "1 output path(s) copied";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");if(rejectChoose)return {status:"rejected",message:"Choose up to 20 local image files"};chosen=true;return {status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};}
  if(cmd==="process_images"){if(cancelFolder)return {saved:[],failed:[],cancelled:true,token:null,preserved:true};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
@@ -1011,6 +1012,9 @@ async function filesSmoke(page){
  let conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.expectedToken==="2"&&!conversion.args.resizeEnabled&&conversion.args.width===0&&conversion.args.quality===100,"format-only conversion sent resize or wrong token");
  ensure(nodes.get("output").children[0].children[0].textContent.includes("2.0 KiB → 1.0 KiB · 50.0% smaller · 640 × 320"),"compression result lacks actual byte savings and dimensions");
+ ensure(nodes.get("output-summary").textContent.includes("Total: 2.0 KiB → 1.0 KiB")&&!nodes.get("copy-output-paths").disabled,"batch output summary or copy control missing");
+ await nodes.get("copy-output-paths").click();await settle();
+ ensure(calls.some(c=>c.cmd==="copy_output_paths"&&c.args.expectedToken===conversion.args.operationId&&Object.keys(c.args).length===1)&&nodes.get("status").textContent==="1 output path(s) copied","copy all trusted UI paths or lost result");
  const oldOutput=nodes.get("output").children[0].children[1];
  await oldOutput.click();await settle();
  ensure(calls.some(c=>c.cmd==="reveal_output"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&!("text" in c.args)),"output reveal missing");
@@ -1044,6 +1048,7 @@ async function filesSmoke(page){
  failReload=true;await nodes.get("reload-images").click();await settle();
  ensure(nodes.get("files").children.length===0&&nodes.get("ocr-result").value==="","failed reload retained stale input/output");
  ensure(nodes.get("ocr").disabled&&nodes.get("process").disabled&&nodes.get("copy-ocr").disabled,"failed reload left stale actions enabled");
+ ensure(nodes.get("copy-output-paths").disabled&&nodes.get("output-summary").textContent==="","failed reload left stale output paths copyable");
  const count=calls.filter(c=>c.cmd==="copy_ocr_text").length;await nodes.get("copy-ocr").click();await settle();
  ensure(calls.filter(c=>c.cmd==="copy_ocr_text").length===count,"failed reload allowed stale OCR copy");
  failReload=false;await nodes.get("reload-images").click();await settle();
