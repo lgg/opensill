@@ -56,7 +56,10 @@ pub fn load(path:&Path)->Result<DynamicImage,String>{
     let len=metadata.len();
     if len==0||len>MAX_INPUT{return Err("Image is empty or exceeds 100 MB".into());}
     let input=BoundedInput{inner:file,len,pos:0};
-    let mut reader=ImageReader::new(std::io::BufReader::new(input)).with_guessed_format().map_err(|e|e.to_string())?;
+    decode_input(std::io::BufReader::new(input))
+}
+fn decode_input(input:impl io::BufRead+Seek)->Result<DynamicImage,String>{
+    let mut reader=ImageReader::new(input).with_guessed_format().map_err(|e|e.to_string())?;
     let mut limits=Limits::default();limits.max_image_width=Some(16000);limits.max_image_height=Some(16000);limits.max_alloc=Some(256*1024*1024);
     reader.limits(limits);
     let mut decoder=reader.into_decoder().map_err(|e|e.to_string())?;
@@ -251,6 +254,18 @@ mod bounded_input_tests{
         assert_eq!(input.read(&mut []).unwrap(),0);
         let mut bytes=Vec::new();input.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"ab");
         assert_eq!(input.seek(SeekFrom::Current(0)).unwrap(),2);
+    }
+    #[test]fn supported_formats_decode_through_the_bounded_reader(){
+        let original=DynamicImage::new_rgba8(16,8);
+        for format in ["jpg","png","webp","bmp"]{
+            let mut encoded=encode(&original,format,80).unwrap();let len=encoded.len() as u64;
+            encoded.extend_from_slice(b"ignored append");
+            let input=BoundedInput{inner:Cursor::new(encoded),len,pos:0};
+            assert_eq!(decode_input(io::BufReader::new(input)).unwrap().dimensions(),(16,8),"{format}");
+        }
+        let png=encode(&original,"png",80).unwrap();
+        let input=BoundedInput{inner:Cursor::new(png),len:8,pos:0};
+        assert!(decode_input(io::BufReader::new(input)).is_err());
     }
     #[test]fn pixel_conversion_preserves_alpha_flattening_for_non_rgba8(){
         let img=DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_pixel(1,1,image::LumaA([0,128])));
