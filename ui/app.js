@@ -7,7 +7,7 @@ let targetToken=null;
 let activeApp="";
 let customActions=[],builtinActions=[],quickApps=[];let callControl=null;
 let microphoneDevice=null,microphoneMuted=null;
-let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
+let mediaTitle="";let mediaPlaying=null;let mediaSession=null,mediaUnknown=false;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
 let snapshot = {preview:null,kind:"empty"};
 let busy = false;
 let interactionEpoch=0,visibilityEpoch=0;
@@ -32,7 +32,7 @@ function unavailable(collapsed=false){
  ready=false;for(const id of stateControls)$(id).disabled=true;
  $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
  $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
- callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
+ callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;mediaUnknown=false;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
 let capture = true;
@@ -83,6 +83,9 @@ function button(name, fn, identity=name) {
     }
     await fn(baseline);
   })); $(group).append(b);
+}
+function validMedia(m){
+ return m&&["title","artist","app"].every(k=>typeof m[k]==="string"&&m[k].length<=1024)&&["playing","can_play","can_pause","can_toggle","can_next","can_previous"].every(k=>typeof m[k]==="boolean")?m:null;
 }
 function validSpeaker(s){return s&&typeof s.device_token==="string"&&s.device_token.length>0&&Number.isInteger(s.volume)&&s.volume>=0&&s.volume<=100&&typeof s.muted==="boolean"?s:null;}
 function renderVolume(){
@@ -135,11 +138,11 @@ function render() {
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
-      if(mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
+      if(mediaUnknown||mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
       const playbackAction=mediaSession?(mediaPlaying?"pause":"play"):"play_pause";
       const playbackAllowed=mediaSession?((mediaPlaying?mediaSession.can_pause:mediaSession.can_play)===true||mediaSession.can_toggle===true):true;
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaSession?(mediaPlaying?"Pause":"Play"):"Play / pause",playbackAction,playbackAllowed],["Next","next",mediaSession?.can_next]]){
-        if(!mediaSession||(expectedApp&&allowed===true))button(label,()=>invoke("media_key",{action,expectedApp}));
+        if(!mediaUnknown&&(!mediaSession||(expectedApp&&allowed===true)))button(label,()=>invoke("media_key",{action,expectedApp}));
       }
       renderVolume();
     }},
@@ -198,11 +201,12 @@ async function poll(){
     preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
     capture=data.clipboard_enabled;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
     selection=data.selection_enabled;$("selection").textContent=selection?"Pause selection":"Resume selection";
-    const media=data.media?.media||null, nextSpeaker=validSpeaker(data.media?.speaker);
-    const nextMediaKey=JSON.stringify([media,nextSpeaker]);
+    const rawMedia=data.media?.media,media=validMedia(rawMedia), nextSpeaker=validSpeaker(data.media?.speaker);
+    const unknown=rawMedia!==null&&media===null;
+    const nextMediaKey=JSON.stringify([media,nextSpeaker,unknown]);
     if(mediaKey!==nextMediaKey){
       mediaKey=nextMediaKey;mediaTitle=media?[media.title,media.artist].filter(Boolean).join(" — "):"";
-      mediaPlaying=media?media.playing:null;mediaSession=media;speaker=nextSpeaker;redraw=true;
+      mediaPlaying=media?media.playing:null;mediaSession=media;mediaUnknown=unknown;speaker=nextSpeaker;redraw=true;
     }
     if(!micBusy)showMic(data.media?.microphone??null);
     if(!timerBusy)showTimer(data.call_timer??null);

@@ -1290,6 +1290,11 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"unidentified session not explained");
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
+ const reviewedMedia=context.media.media;
+ context.media.media={...reviewedMedia,playing:"false"};await api.poll();
+ ensure(!nodes.get("widgets").children.some(b=>["Pause","Play","Play / pause","Next","Previous"].includes(b.textContent))&&nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"malformed media state offered an unreviewed playback action");
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"malformed media blocked independent speaker controls");
+ context.media.media=reviewedMedia;await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"valid media response did not restore playback");
  // Calls must retain speaker controls even when music playback is hidden.
  context.profile.show_call=true;context.profile.show_media=false;await api.poll();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"call-only profile lost speaker controls");
