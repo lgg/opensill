@@ -6,7 +6,8 @@ use serde::Serialize;
 pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<crate::audio::Microphone>,pub speaker:Option<crate::audio::Speaker>}
 impl Status{
     pub fn for_widgets(mut self,media:bool,call:bool)->Self{
-        if !media{self.media=None;self.speaker=None;}
+        if !media{self.media=None;}
+        if !media&&!call{self.speaker=None;}
         if !call{self.microphone=None;}
         self
     }
@@ -80,7 +81,7 @@ mod tests{
             speaker:Some(crate::audio::Speaker{volume:10,muted:false,device_token:"speaker".into()}),
         };
         let call=status.clone().for_widgets(false,true);
-        assert!(call.media.is_none()&&call.speaker.is_none()&&call.microphone.is_some());
+        assert!(call.media.is_none()&&call.speaker.is_some()&&call.microphone.is_some());
         let music=status.clone().for_widgets(true,false);
         assert!(music.media.is_some()&&music.speaker.is_some()&&music.microphone.is_none());
         let hidden=status.clone().for_widgets(false,false);

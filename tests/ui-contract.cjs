@@ -883,6 +883,17 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"unidentified session not explained");
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
+ // Calls must retain speaker controls even when music playback is hidden.
+ context.profile.show_call=true;context.profile.show_media=false;await api.poll();
+ ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"call-only profile lost speaker controls");
+ ensure(!nodes.get("widgets").children.some(b=>["Pause","Next","Previous","Play / pause"].includes(b.textContent)),"call-only profile exposed music controls");
+ await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.delta===5&&c.args.expectedDevice==="speaker-a"),"call speaker operation lost endpoint identity");
+ context.profile.show_media=true;await api.poll();
+ ensure(nodes.get("widgets").children.filter(b=>b.textContent==="Volume +").length===1,"call and music widgets duplicated volume controls");
+ context.profile.show_call=false;context.profile.show_media=false;await api.poll();
+ ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Volume +"||b.textContent==="Speaker mute"),"disabled call and music widgets retained audio actions");
+ context.profile.show_call=true;context.profile.show_media=true;
  context.profile.show_preview=true;context.context_stamp="selection";
  context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",files:[]};
  context.context.builtins=[{id:"copy",label:"Copy",value:""}];

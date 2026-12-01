@@ -59,6 +59,36 @@ function button(name, fn, identity=name) {
     await fn(baseline);
   })); $(group).append(b);
 }
+function renderVolume(){
+    const reviewedSpeaker=speaker,generation=renderGeneration;
+    async function changeVolume(volume,muted,delta=null){
+      try{speaker=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});}
+      catch(e){speaker=null;throw e;}finally{mediaKey="";render();}
+    }
+    if(reviewedSpeaker?.device_token){
+      button("Volume −",()=>changeVolume(null,null,-5));
+      button("Volume +",()=>changeVolume(null,null,5));
+    }else{
+      button("System volume −",()=>invoke("media_key",{action:"volume_down"}));
+      button("System volume +",()=>invoke("media_key",{action:"volume_up"}));
+    }
+    if(reviewedSpeaker?.device_token){
+      const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
+      label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
+      range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
+      let cancelled=false;
+      range.addEventListener("pointerdown",()=>{speakerDragging=true;cancelled=false;});
+      range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key))cancelled=false;});
+      range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
+      range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
+        if(cancelled||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
+        await changeVolume(Number(range.value),null);
+      });});
+      range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
+      label.append(value,range);$("widgets").append(label);
+    }
+    button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});
+}
 function render() {
   renderGeneration++;
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
@@ -71,7 +101,7 @@ function render() {
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
-    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},
+    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
@@ -82,34 +112,7 @@ function render() {
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaSession?(mediaPlaying?"Pause":"Play"):"Play / pause",playbackAction,playbackAllowed],["Next","next",mediaSession?.can_next]]){
         if(!mediaSession||(expectedApp&&allowed===true))button(label,()=>invoke("media_key",{action,expectedApp}));
       }
-      const reviewedSpeaker=speaker,generation=renderGeneration;
-      async function changeVolume(volume,muted,delta=null){
-        try{speaker=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});}
-        catch(e){speaker=null;throw e;}finally{mediaKey="";render();}
-      }
-      if(reviewedSpeaker?.device_token){
-        button("Volume −",()=>changeVolume(null,null,-5));
-        button("Volume +",()=>changeVolume(null,null,5));
-      }else{
-        button("System volume −",()=>invoke("media_key",{action:"volume_down"}));
-        button("System volume +",()=>invoke("media_key",{action:"volume_up"}));
-      }
-      if(reviewedSpeaker?.device_token){
-        const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
-        label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
-        range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
-        let cancelled=false;
-        range.addEventListener("pointerdown",()=>{speakerDragging=true;cancelled=false;});
-        range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key))cancelled=false;});
-        range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
-        range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
-          if(cancelled||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
-          await changeVolume(Number(range.value),null);
-        });});
-        range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
-        label.append(value,range);$("widgets").append(label);
-      }
-      button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});
+      renderVolume();
     }},
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
     countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
