@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "rpc-example",
+  "name": "RPC example",
+  "version": "1.0.0",
+  "enabled": false,
+  "actions": [
+    {
+      "id": "uppercase",
+      "name": "Uppercase selection (RPC)",
+      "enabled": true,
+      "trigger": {
+        "type": "text_regex",
+        "pattern": ".+"
+      },
+      "action": {
+        "type": "rpc",
+        "executable": "C:/Tools/opensill-rpc.exe",
+        "args": [],
+        "method": "transform"
+      }
+    },
+    {
+      "id": "paths",
+      "name": "Join paths (RPC)",
+      "enabled": true,
+      "trigger": {
+        "type": "has_paths"
+      },
+      "action": {
+        "type": "rpc",
+        "executable": "C:/Tools/opensill-rpc.exe",
+        "args": [],
+        "method": "join_paths"
+      }
+    }
+  ]
+}

@@ -51,3 +51,12 @@ HTTP confirmation shows the method and complete configured canonical endpoint (i
 Installed plugin actions can be copied into the Custom actions editor as independent disabled rules with new identities, preserving their action/trigger definitions. This does not edit the installed manifest, activate copied actions or save preferences. The editor checks the existing catalog limits before duplication, authoring and import; native validation remains authoritative.
 
 The sample-preview button can test a disabled rule by passing an enabled temporary copy to the pure preview planner. The editor labels this as a test of a disabled draft; the catalog entry, activation state and settings remain unchanged. No execution or external request occurs.
+
+
+## Runnable reference plugin
+
+The reference Python process in [rpc-example.py](../examples/plugins/rpc-example.py) supports two methods: `transform` uppercases the text and `join_paths` joins reviewed path strings without accessing the filesystem. It reads a single UTF-8 JSON request from stdin until EOF, then emits one UTF-8 JSON response to stdout (including a newline). Keep diagnostics off stdout. Both directions have a 256 KiB serialized payload budget; the input may contain at most 64 KiB of text and 64 KiB of path strings before JSON encoding, and the final encoded request is checked before the action is offered. A larger escaped JSON body can exceed the transport limit even when raw inputs fit.
+
+[RPC manifest example](../examples/plugins/rpc-example.json) is disabled and points to an illustrative local executable, not an installed binary. To use it, build/package the Python example as a Windows executable using your own trusted development tools, replace both executable paths with the actual absolute local .exe path, import the manifest, inspect its rules and explicitly enable/save it. No Python runtime or packaging tool is installed or bundled by OpenSill. This example is not a security sandbox.
+
+The protocol example can be exercised independently with Python 3 (no dependencies). Host matching, sample preview and dispatch use the same Rust RPC request encoder and size checks. HTTP matching and dispatch likewise use the same exact native consent text and destination planner.
