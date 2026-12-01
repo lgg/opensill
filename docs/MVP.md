@@ -5,7 +5,7 @@ Issue [#1](https://github.com/lgg/opensill/issues/1) is the authoritative checkl
 | Context | Required actions |
 |---|---|
 | Text | selection and clipboard, browser translation (Google Translate URL, configurable languages), copy, spelling/rewrite, optional AI |
-| URL | open/default or configured browser, QR, optional shortening, GitHub shortcuts |
+| URL | open/default or configured browser, QR, optional configurable shortening (is.gd/v.gd or disabled), GitHub shortcuts |
 | Images/files | Explorer selection, open path/folder, copy path, compress/resize/convert, OCR, PDF |
 | Code | JSON format/validate, Base64, optional AI explain/review, terminal preview and explicit execute confirmation |
 | Call | microphone mute, volume, timer, supported call controls |
