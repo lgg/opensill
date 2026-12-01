@@ -832,13 +832,14 @@ async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
- let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation,failCallTimer=false;
+ let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
  if(cmd==="validate_panel_context"&&holdValidation)return new Promise(r=>resolveValidation=r);
  if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return {muted:true,device_token:"mic-a"};}
  if(cmd==="timer_set"){if(failCallTimer)throw Error("Call timer changed");if(holdTimer)return new Promise(r=>resolveTimer=r);return {elapsed:args.running?0:null,token:"1"};}
- if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true,device_token:"speaker-a"};}
+ if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");if(holdSpeaker)return new Promise(r=>resolveSpeaker=r);return {volume:40,muted:true,device_token:"speaker-a"};}
+ if(cmd==="run_builtin"&&holdBuiltin)return new Promise(r=>resolveBuiltin=r);
  }}},addEventListener:(name,fn)=>windowEvents[name]=fn};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
@@ -951,6 +952,24 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"hidden panel restored an obsolete poll");
  document.hidden=false;document.events.visibilitychange();await settle();
  ensure(nodes.get("preview").textContent==="visible private text"&&nodes.get("actions").children.length===1,"revealed panel did not recover fresh context");
+ const hide=()=>{document.hidden=true;document.events.visibilitychange();};
+ const reveal=async()=>{document.hidden=false;document.events.visibilitychange();await settle();};
+ holdMic=true;const hiddenMic=nodes.get("microphone").click();await settle();hide();
+ resolveMic({muted:true,device_token:"obsolete"});await hiddenMic;holdMic=false;
+ ensure(nodes.get("microphone").disabled&&nodes.get("microphone").textContent==="Mic unavailable","hidden panel applied delayed microphone state");
+ await reveal();ensure(!nodes.get("microphone").disabled&&nodes.get("microphone").textContent==="Mic on","microphone failed to reload after reveal");
+ holdTimer=true;const hiddenTimer=nodes.get("timer").click();await settle();hide();
+ resolveTimer({elapsed:100,token:"obsolete"});await hiddenTimer;holdTimer=false;
+ ensure(nodes.get("timer").disabled&&nodes.get("timer").textContent==="Timer unavailable","hidden panel applied delayed timer state");
+ await reveal();ensure(!nodes.get("timer").disabled&&nodes.get("timer").textContent==="Start call timer","timer failed to reload after reveal");
+ holdSpeaker=true;const hiddenSpeaker=nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();hide();
+ resolveSpeaker({volume:99,muted:true,device_token:"obsolete"});await hiddenSpeaker;holdSpeaker=false;
+ ensure(nodes.get("widgets").children.length===0&&nodes.get("status").textContent==="Panel hidden","hidden panel restored speaker or status");
+ await reveal();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"speaker failed to reload after reveal");
+ holdBuiltin=true;const hiddenAction=nodes.get("actions").children[0].click();await settle();hide();
+ resolveBuiltin("obsolete operation result");await hiddenAction;holdBuiltin=false;
+ ensure(nodes.get("status").textContent==="Panel hidden"&&nodes.get("actions").children.length===0,"hidden panel exposed delayed action status");
+ await reveal();ensure(nodes.get("actions").children.length===1,"action strip failed to reload after reveal");
  return tally.count();
 }
 async function aiSmoke(page){

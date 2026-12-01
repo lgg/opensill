@@ -33,10 +33,11 @@ let pointerPressed=false,pointerPressedAt=0;
 function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000){pointerPressed=false;speakerDragging=false;}return pointerPressed||speakerDragging;}
 let micBusy = false;
 let timerBusy=false,callTimer=null;
+function liveInteraction(epoch){return epoch===interactionEpoch&&!document.hidden&&!suspended;}
 async function run(work) {
-  if (busy) return;
-  busy = true;interactionEpoch++;
-  try { await work(); } catch (e) { $("status").textContent = String(e); } finally { busy = false; }
+  if (busy||document.hidden) return;
+  busy = true;const epoch=++interactionEpoch;
+  try { await work(); } catch (e) { if(liveInteraction(epoch))$("status").textContent = String(e); } finally { busy = false; }
 }
 let group="widgets",renderGeneration=0;
 function clearContext(){snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
@@ -62,8 +63,10 @@ function button(name, fn, identity=name) {
 function renderVolume(){
     const reviewedSpeaker=speaker,generation=renderGeneration;
     async function changeVolume(volume,muted,delta=null){
-      try{speaker=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});}
-      catch(e){speaker=null;throw e;}finally{mediaKey="";render();}
+      const epoch=interactionEpoch;
+      try{const value=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});if(liveInteraction(epoch))speaker=value;}
+      catch(e){if(liveInteraction(epoch))speaker=null;throw e;}
+      finally{mediaKey="";if(liveInteraction(epoch))render();}
     }
     if(reviewedSpeaker?.device_token){
       button("Volume −",()=>changeVolume(null,null,-5));
@@ -101,7 +104,7 @@ function render() {
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
-    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
+    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{const epoch=interactionEpoch;const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(liveInteraction(epoch))$("status").textContent=sent?"Shortcut sent to "+executable:"Cancelled";});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
@@ -125,8 +128,9 @@ function render() {
   for(const a of customActions){button(a.name,baseline=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)}),a.key);}
   for(const a of builtinActions){
     button(a.label,async baseline=>{
+      const epoch=interactionEpoch;
       const status=await invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)});
-      if(status)$("status").textContent=status;
+      if(status&&liveInteraction(epoch))$("status").textContent=status;
     },a.id+":"+a.value);
   }
   restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
@@ -194,15 +198,15 @@ async function poll(){
 }
 $("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!capture;await invoke("set_clipboard_enabled",{enabled:next});capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
+  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
   clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!selection;await invoke("set_selection_enabled",{enabled:next});selection=next;$("selection").textContent=selection?"Pause selection":"Resume selection";
+  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;$("selection").textContent=selection?"Pause selection":"Resume selection";
   clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
-  if(!ready)return;await invoke("set_panel_source",{preferSelection:!preferSelection});signature="";
+  if(!ready)return;const epoch=interactionEpoch;await invoke("set_panel_source",{preferSelection:!preferSelection});if(!liveInteraction(epoch))return;signature="";
   preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
   clearContext();render();
 }));
@@ -231,19 +235,25 @@ function showMic(value){
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
-$("microphone").addEventListener("click",async()=>{if(!ready||micBusy||!microphoneDevice||microphoneMuted===null)return;const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;interactionEpoch++;$("microphone").disabled=true;try{showMic(await invoke("microphone",{muted,expectedDevice}));}catch(e){showMic(null);$("status").textContent=String(e);}finally{interactionEpoch++;micBusy=false;$("microphone").disabled=!ready||$("microphone").textContent==="Mic unavailable";}});
+$("microphone").addEventListener("click",async()=>{
+ if(!ready||micBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
+ const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;const epoch=++interactionEpoch;$("microphone").disabled=true;
+ try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch))showMic(value);}
+ catch(e){if(liveInteraction(epoch)){showMic(null);$("status").textContent=String(e);}}
+ finally{const live=liveInteraction(epoch);interactionEpoch++;micBusy=false;$("microphone").disabled=!live||!ready||$("microphone").textContent==="Mic unavailable";}
+});
 function showTimer(s){
  callTimer=s&&typeof s.token==="string"&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
  $("timer").disabled=!callTimer;
  $("timer").textContent=!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop";
 }
 $("timer").addEventListener("click",async()=>{
- if(!ready||timerBusy||!callTimer)return;
+ if(!ready||timerBusy||document.hidden||!callTimer)return;
  const expectedToken=callTimer.token,running=callTimer.elapsed===null;
- timerBusy=true;interactionEpoch++;$("timer").disabled=true;
- try{showTimer(await invoke("timer_set",{running,expectedToken}));}
- catch(e){showTimer(null);$("status").textContent=String(e);}
- finally{interactionEpoch++;timerBusy=false;$("timer").disabled=!ready||!callTimer;}
+ timerBusy=true;const epoch=++interactionEpoch;$("timer").disabled=true;
+ try{const value=await invoke("timer_set",{running,expectedToken});if(liveInteraction(epoch))showTimer(value);}
+ catch(e){if(liveInteraction(epoch)){showTimer(null);$("status").textContent=String(e);}}
+ finally{const live=liveInteraction(epoch);interactionEpoch++;timerBusy=false;$("timer").disabled=!live||!ready||!callTimer;}
 });
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
 window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
