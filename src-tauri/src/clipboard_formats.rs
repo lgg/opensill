@@ -66,23 +66,45 @@ pub fn format_id(format:&Format)->u32{
     let wide:Vec<_>=name.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(wide.as_ptr())}
 }
 #[cfg(windows)]
+struct Allocation(windows_sys::Win32::Foundation::HGLOBAL);
+#[cfg(windows)]
+impl Drop for Allocation{
+    fn drop(&mut self){if !self.0.is_null(){unsafe{windows_sys::Win32::Foundation::GlobalFree(self.0);}}}
+}
+#[cfg(windows)]
+impl Allocation{
+    fn from_bytes(bytes:&[u8])->Result<Self,String>{
+        use windows_sys::Win32::System::Memory::*;
+        if bytes.is_empty(){return Err("Empty clipboard allocation".into());}
+        // GlobalSize can exceed the requested length. Do not expose
+        // uninitialized allocator padding through SetClipboardData.
+        let h=unsafe{GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,bytes.len())};
+        if h.is_null(){return Err("Clipboard allocation failed".into());}
+        let a=Self(h);
+        let size=unsafe{GlobalSize(h)};
+        if size<bytes.len(){return Err("Clipboard allocation size invalid".into());}
+        let ptr=unsafe{GlobalLock(h)};if ptr.is_null(){return Err("Clipboard allocation lock failed".into());}
+        unsafe{
+            let ptr=ptr.cast::<u8>();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(),ptr,bytes.len());
+            std::ptr::write_bytes(ptr.add(bytes.len()),0,size-bytes.len());
+            GlobalUnlock(h);
+        }
+        Ok(a)
+    }
+}
+#[cfg(windows)]
 pub fn restore(bundle:Bundle,owner:isize)->Result<(),String>{
-    use windows_sys::Win32::{Foundation::{GlobalFree,HGLOBAL,HWND},System::{Memory::*,DataExchange::*}};
+    use windows_sys::Win32::{Foundation::HWND,System::DataExchange::*};
     bundle.validate()?;
     if owner==0{return Err("Clipboard owner window unavailable".into());}
-    struct Allocation(HGLOBAL);
-    impl Drop for Allocation{fn drop(&mut self){if !self.0.is_null(){unsafe{GlobalFree(self.0);}}}}
     struct Lock;
     impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     let mut data=Vec::new();
     // Allocate/copy first, before locking the shared clipboard.
     for p in bundle.parts{
         let id=format_id(&p.format);if id==0{return Err("Clipboard format unavailable".into());}
-        let h=unsafe{GlobalAlloc(GMEM_MOVEABLE,p.bytes.len())};if h.is_null(){return Err("Clipboard allocation failed".into());}
-        let a=Allocation(h);
-        let ptr=unsafe{GlobalLock(h)};if ptr.is_null(){return Err("Clipboard allocation lock failed".into());}
-        unsafe{std::ptr::copy_nonoverlapping(p.bytes.as_ptr(),ptr.cast::<u8>(),p.bytes.len());GlobalUnlock(h);}
-        data.push((id,a));
+        data.push((id,Allocation::from_bytes(&p.bytes)?));
     }
     for _ in 0..3{
         if unsafe{OpenClipboard(owner as HWND)}==0{std::thread::sleep(std::time::Duration::from_millis(40));continue;}
@@ -98,6 +120,24 @@ pub fn restore(bundle:Bundle,owner:isize)->Result<(),String>{
 }
 #[cfg(not(windows))]
 pub fn restore(_:Bundle,_:isize)->Result<(),String>{Err("Windows adapter only".into())}
+#[cfg(all(test,windows))]
+mod allocation_tests{
+    use super::*;
+    #[test]fn clipboard_allocation_contains_payload_and_only_zero_padding(){
+        use windows_sys::Win32::System::Memory::{GlobalLock,GlobalSize,GlobalUnlock};
+        for payload in [&[7u8][..],&[1,2,3,4,5][..],&[255;19][..]]{
+            let block=Allocation::from_bytes(payload).unwrap();
+            let size=unsafe{GlobalSize(block.0)};
+            let ptr=unsafe{GlobalLock(block.0)};
+            assert!(!ptr.is_null());
+            let bytes=unsafe{std::slice::from_raw_parts(ptr.cast::<u8>(),size)};
+            let matches=bytes.starts_with(payload)&&bytes[payload.len()..].iter().all(|&b|b==0);
+            unsafe{GlobalUnlock(block.0);}
+            assert!(matches);
+        }
+        assert!(Allocation::from_bytes(&[]).is_err());
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;

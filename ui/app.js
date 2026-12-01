@@ -42,8 +42,13 @@ function button(name, fn, identity=name) {
   const expected=group==="actions"?signature:null;
   b.addEventListener("click", () => run(async()=>{
     if(expected!==null){
-      try{await invoke("validate_panel_context",{expected});}
-      catch(e){clearContext();render();throw e;}
+      try{
+        if(expected!==signature||document.hidden)throw Error("Context changed; refresh and retry");
+        await invoke("validate_panel_context",{expected});
+        // The native reply may have been queued before a blur invalidated
+        // the UI. Never dispatch a captured closure after that invalidation.
+        if(expected!==signature||document.hidden)throw Error("Context changed; refresh and retry");
+      }catch(e){clearContext();render();throw e;}
     }
     await fn();
   })); $(group).append(b);

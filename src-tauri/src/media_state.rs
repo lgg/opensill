@@ -37,11 +37,12 @@ impl MediaState{
                 return Err(error);
             }
         };
-        if result==Some(true){
-            // Never hold the shared snapshot lock across a native IPC request.
-            let media=worker.media().ok();
-            self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
-        }
+        // A refusal can mean capabilities changed. A missing session
+        // must invalidate the old title immediately, not leave stale controls
+        // on every monitor until the next background poll.
+        // Never hold the snapshot lock across native IPC.
+        let media=if result.is_some(){worker.media().ok()}else{None};
+        self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
         Ok(result)
     }
     pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{

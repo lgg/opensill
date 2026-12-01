@@ -533,9 +533,10 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
- let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false;
+ let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
+ if(cmd==="validate_panel_context"&&holdValidation)return new Promise(r=>resolveValidation=r);
  if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return true;}
  if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
  if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true};}
@@ -597,7 +598,17 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"late pre-blur poll restored private selection");
  hold=false;context.context_stamp="new";context.context.snapshot={text:"new context",kind:"text",status:"ready",files:[]};
  await api.poll();ensure(nodes.get("preview").textContent==="new context","post-blur polling did not recover");
- return 26;
+ holdValidation=true;
+ const copyCount=calls.filter(c=>c.cmd==="copy_text").length;
+ const button=nodes.get("actions").children[0];
+ const clicking=button.click();await settle();
+ ensure(typeof resolveValidation==="function","action did not await native validation");
+ windowEvents.blur();resolveValidation();await clicking;await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount,"validation reply dispatched obsolete action after blur");
+ holdValidation=false;await api.poll();
+ await nodes.get("actions").children[0].click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount+1,"fresh action did not recover after blur");
+ return 29;
 }
 async function aiSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true;
