@@ -4,14 +4,14 @@ use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
 const LIMIT:u64=256*1024;
 /// Cancel a reviewed plugin when the source policy or topology changes.
 /// Killing a process cannot undo external side effects it already performed.
-pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,args:&[String],method:&str,text:&str,app:&str,files:&[String],current:impl Fn()->Result<(),String>)->Result<String,String>{
+pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableApproval,args:&[String],method:&str,text:&str,app:&str,files:&[String],current:impl Fn()->Result<(),String>)->Result<String,String>{
     current()?;
     let path=std::path::Path::new(executable);
-    reviewed.check(path)?;
+    reviewed.identity.check(path)?;
     if app.len()>260||!opensill_core::actions::payload_fits(text,files,64*1024){return Err("Plugin input too large or contains NUL".into());}
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
     if payload.len()>LIMIT as usize{return Err("Encoded plugin input exceeds limit".into());}
-    let mut command=Command::new(path);command.current_dir(&reviewed.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut command=Command::new(path);command.current_dir(&reviewed.identity.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
     reviewed.check(path)?;
@@ -111,13 +111,14 @@ mod input_and_result_tests{
 mod cancellation_tests{
     use super::*;
     #[test]fn revoked_review_never_attempts_to_open_executable(){
-        let identity=crate::local_path::ExecutableIdentity{target:"missing.exe".into(),directory:"missing".into(),resolved_directory:"missing".into()};
-        assert_eq!(execute_checked("missing.exe",&identity,&[],"test","input","editor.exe",&[],||Err("review revoked".into())).unwrap_err(),"review revoked");
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("missing.exe");
+        std::fs::write(&path,b"fixture").unwrap();let identity=crate::local_path::approve_executable(&path).unwrap();std::fs::remove_file(&path).unwrap();
+        assert_eq!(execute_checked(path.to_str().unwrap(),&identity,&[],"test","input","editor.exe",&[],||Err("review revoked".into())).unwrap_err(),"review revoked");
     }
     #[cfg(windows)]
     #[test]fn revoked_review_terminates_running_plugin_before_timeout(){
         let program=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-        let identity=crate::local_path::review_executable(&program).unwrap();
+        let identity=crate::local_path::approve_executable(&program).unwrap();
         let args=["-NoLogo","-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"].map(str::to_owned);
         let start=Instant::now();let checks=std::cell::Cell::new(0);
         let error=execute_checked(program.to_str().unwrap(),&identity,&args,"test","input","editor.exe",&[],||{

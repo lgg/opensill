@@ -91,6 +91,45 @@ pub fn review_executable(path:&Path)->Result<ExecutableIdentity,String>{
     Ok(ExecutableIdentity{target,directory:parent.to_owned(),resolved_directory})
 }
 pub fn executable_directory(path:&Path)->Result<PathBuf,String>{Ok(review_executable(path)?.directory)}
+
+/// Explicit modal approval also identifies the executable bytes, not just
+/// its name. This catches ordinary updates/replacements while the dialog
+/// is open; it is not signing, malware detection or a race-proof sandbox.
+/// Keep the ordinary quick-launch path inexpensive.
+#[derive(Debug,PartialEq,Eq)]
+pub struct ExecutableApproval{pub identity:ExecutableIdentity,digest:[u8;32]}
+const MAX_REVIEWED_EXE:u64=512*1024*1024;
+fn hash_executable(path:&Path)->Result<[u8;32],String>{
+    use std::io::Read;
+    use sha2::{Digest,Sha256};
+    let mut file=std::fs::File::open(path).map_err(|e|format!("Read reviewed executable: {e}"))?;
+    let before=file.metadata().map_err(|e|e.to_string())?;
+    if !before.is_file()||before.len()>MAX_REVIEWED_EXE{return Err("Reviewed executable exceeds 512 MiB or is not a regular file".into());}
+    let mut hash=Sha256::new();let mut buffer=[0u8;64*1024];let mut bytes=0u64;
+    loop{
+        let n=file.read(&mut buffer).map_err(|e|e.to_string())?;
+        if n==0{break;}
+        bytes+=n as u64;
+        if bytes>MAX_REVIEWED_EXE{return Err("Reviewed executable exceeds 512 MiB".into());}
+        hash.update(&buffer[..n]);
+    }
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if bytes!=before.len()||after.len()!=before.len()||after.modified().ok()!=before.modified().ok(){return Err("Executable changed during review; retry".into());}
+    Ok(hash.finalize().into())
+}
+impl ExecutableApproval{
+    pub fn check(&self,path:&Path)->Result<(),String>{
+        self.identity.check(path)?;
+        if hash_executable(&self.identity.target)?!=self.digest{return Err("Executable contents changed; review again".into());}
+        self.identity.check(path)
+    }
+}
+pub fn approve_executable(path:&Path)->Result<ExecutableApproval,String>{
+    let identity=review_executable(path)?;
+    let digest=hash_executable(&identity.target)?;
+    identity.check(path)?;
+    Ok(ExecutableApproval{identity,digest})
+}
 /// Validate a destination before creating a new file. The caller must use
 /// non-clobbering creation; this check does not eliminate filesystem races.
 pub fn new_file(path:&Path)->bool{
@@ -182,5 +221,24 @@ mod resolved_directory_tests{
         assert!(new_file(&resolved.join("output.png")));
         #[cfg(windows)]
         assert!(drive(&resolved,false).is_some());
+    }
+}
+
+#[cfg(test)]
+mod executable_approval_tests{
+    use super::*;
+    #[test]fn approval_rejects_replaced_bytes_at_same_path_and_same_length(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("tool.exe");
+        std::fs::write(&path,b"first").unwrap();let approved=approve_executable(&path).unwrap();
+        assert!(approved.check(&path).is_ok());
+        std::fs::write(&path,b"other").unwrap();
+        assert!(approved.identity.check(&path).is_ok());
+        assert!(approved.check(&path).unwrap_err().contains("contents changed"));
+        assert!(approve_executable(&path).unwrap().check(&path).is_ok());
+    }
+    #[test]fn approval_has_a_bounded_read_budget(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("large.exe");
+        let file=std::fs::File::create(&path).unwrap();file.set_len(MAX_REVIEWED_EXE+1).unwrap();drop(file);
+        assert!(approve_executable(&path).unwrap_err().contains("512 MiB"));
     }
 }

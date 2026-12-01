@@ -222,8 +222,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Rpc{executable:program,args,method}=>{
                     if !opensill_core::reviewable_confirmation(&program)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Plugin executable or arguments contain hidden or ambiguous characters".into());}
-                    let reviewed=crate::local_path::review_executable(std::path::Path::new(&program))?;
-                    let preview=format!("Run external plugin?\n{program}\nResolved executable: {}\nWorking directory: {}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.",reviewed.target.display(),reviewed.resolved_directory.display());
+                    let reviewed=crate::local_path::approve_executable(std::path::Path::new(&program))?;
+                    let preview=format!("Run external plugin?\n{program}\nResolved executable: {}\nWorking directory: {}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.",reviewed.identity.target.display(),reviewed.identity.resolved_directory.display());
                     if preview.chars().count()>1800{return Err("Plugin command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
                     review.check(&app,&window)?;
@@ -233,17 +233,17 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
-                    let reviewed=crate::local_path::review_executable(path)?;
+                    let reviewed=crate::local_path::approve_executable(path)?;
                     let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
                     if !opensill_core::reviewable_confirmation(&executable)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Executable or arguments contain hidden or ambiguous characters".into());}
-                    let preview=format!("Executable:\n{executable}\nResolved executable: {}\nWorking directory: {}\n\nArguments:\n{:?}",reviewed.target.display(),reviewed.resolved_directory.display(),args);
+                    let preview=format!("Executable:\n{executable}\nResolved executable: {}\nWorking directory: {}\n\nArguments:\n{:?}",reviewed.identity.target.display(),reviewed.identity.resolved_directory.display(),args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
                     let args:Vec<_>=args.iter().map(String::as_str).collect();
                     let position=crate::launch::position(&app,monitor);
                     reviewed.check(path)?;
                     review.check(&app,&window)?;
-                    crate::launch::spawn(path,Some(&reviewed.directory),&args,false,position)
+                    crate::launch::spawn(path,Some(&reviewed.identity.directory),&args,false,position)
                 }
                 _=>Err("Invalid action".into())
             }
