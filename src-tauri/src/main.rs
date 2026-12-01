@@ -183,8 +183,15 @@ struct DialogGuard<'a>(&'a AtomicBool);
 impl Drop for DialogGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
 /// One explicit native approval at a time across every monitor and utility.
-fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,String>{
+fn validate_native_preview(text:&str)->Result<(),String>{
     if !opensill_core::reviewable_confirmation(text){return Err("Confirmation contains hidden or ambiguous characters; review the original value first".into());}
+    // Never truncate an approval. A native message box is not a scrollable
+    // document viewer; reject unusually long/multiline values instead.
+    if text.encode_utf16().count()>3000||text.lines().count()>32{return Err("Confirmation is too long to review safely; shorten the input or use a shorter local path".into());}
+    Ok(())
+}
+fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,String>{
+    validate_native_preview(text)?;
     let state=app.state::<DialogBusy>();
     if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open; retry after closing it".into());}
     let _guard=DialogGuard(&state.0);
@@ -214,7 +221,7 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
         }else{std::path::PathBuf::from(configured)};
         let reviewed=local_path::checked_directory(&cwd)?;
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\nResolved directory: {}\n\n{}", cwd.display(),reviewed.display(), text);
-        if !opensill_core::reviewable_confirmation(&message){return Err("Working directory or command contains hidden or ambiguous characters".into());}
+        validate_native_preview(&message)?;
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
             if local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; review again".into());}
@@ -710,5 +717,18 @@ mod local_directory_tests{
         assert_eq!(local_directory_for(&file).unwrap(),dir.path());
         assert_eq!(local_directory_for(dir.path()).unwrap(),dir.path());
         assert!(local_directory_for(&dir.path().join("missing.txt")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod native_preview_tests{
+    use super::*;
+    #[test]fn approval_preview_is_bounded_without_truncating_or_mutating_payload(){
+        assert!(validate_native_preview("Review:\r\nGet-Date").is_ok());
+        assert!(validate_native_preview(&"a".repeat(3000)).is_ok());
+        assert!(validate_native_preview(&"a".repeat(3001)).is_err());
+        assert!(validate_native_preview(&"😀".repeat(1501)).is_err());
+        assert!(validate_native_preview(&("line\n".repeat(33))).is_err());
+        assert!(validate_native_preview("hidden\u{202e}").is_err());
     }
 }

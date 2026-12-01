@@ -36,7 +36,11 @@ pub fn endpoint(config:&AiConfig)->Result<Url,String>{
     let suffix=if config.provider==Provider::Anthropic{"messages"}else{"chat/completions"};
     let base=url.path().trim_end_matches('/');
     let path=if base.ends_with(&format!("/{suffix}")){base.to_owned()}else{format!("{base}/{suffix}")};
-    url.set_path(&path);Ok(url)
+    url.set_path(&path);
+    // Percent encoding and the provider suffix can expand the reviewed
+    // endpoint significantly. Bound the exact URL used for consent and keys.
+    if url.as_str().len()>2048{return Err("Normalized AI endpoint exceeds size limit".into());}
+    Ok(url)
 }
 /// Empty model is allowed in stored settings, but not in an AI request.
 pub fn validate_model_name(model:&str)->Result<(),String>{
@@ -116,5 +120,18 @@ mod endpoint_regression_tests{
     }
     #[test]fn anthropic_only_returns_text_blocks(){
         assert_eq!(response(Provider::Anthropic,&json!({"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"answer"}]})).unwrap(),"answer");
+    }
+}
+
+#[cfg(test)]
+mod canonical_endpoint_budget_tests{
+    use super::*;
+    #[test]fn endpoint_limit_applies_after_encoding_and_suffix(){
+        let mut c=AiConfig{endpoint:format!("https://example.org/{}","я".repeat(500)),..Default::default()};
+        assert!(c.endpoint.len()<2048);
+        assert!(endpoint(&c).is_err());
+        c.endpoint=format!("https://example.org/{}","a".repeat(2020));
+        assert!(c.endpoint.len()<2048);assert!(endpoint(&c).is_err());
+        c.endpoint="https://example.org/v1".into();assert!(endpoint(&c).is_ok());
     }
 }

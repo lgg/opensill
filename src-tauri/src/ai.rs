@@ -55,16 +55,22 @@ fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
     keyring::Entry::new("OpenSill AI",&format!("{:?}:{}",config.provider,url)).map_err(|e|e.to_string())
 }
 #[tauri::command]
-pub async fn ai_store_key(config:AiConfig,key:String)->Result<(),String>{
+pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,key:String)->Result<(),String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
+    let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         if key.trim().is_empty()||key.len()>4096||key.chars().any(char::is_control){return Err("Invalid key".into());}
         #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
         #[cfg(not(windows))]{let _=(config,key);Err("Secure storage not available on this platform yet".into())}
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn ai_delete_key(config:AiConfig)->Result<(),String>{
+pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<(),String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
+    let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         #[cfg(windows)]{match entry(&config)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
@@ -92,9 +98,14 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
 #[tauri::command]
 pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->AiConfig{let s=state.get();provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai)}
 #[tauri::command]
-pub async fn save_ai_config(app:AppHandle,config:AiConfig)->Result<(),String>{
+pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<(),String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can save provider settings".into());}
     ai::endpoint(&config)?;
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().update(|s|s.save_ai(config))).await.map_err(|e|e.to_string())?
+    let lease=app.state::<AiState>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        app.state::<crate::settings::Preferences>().update(|s|s.save_ai(config))
+    }).await.map_err(|e|e.to_string())?
 }
 
 fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>)->Result<String,String>{
