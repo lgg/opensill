@@ -25,10 +25,19 @@ fn widget_demand<'a>(prefs:&opensill_core::settings::Settings,ids:impl IntoItera
     }
     result
 }
+fn inventory_demand(prefs:&opensill_core::settings::Settings,displays:&[DisplayInfo],desktop:bool)->WidgetDemand{
+    // Hidden-by-focus, failed and not-yet-created panels have no consumer.
+    // Keep collapsed edge strips warm for immediate expansion.
+    widget_demand(prefs,displays.iter().filter(|d|reachable_status(&d.panel_status)).map(|d|d.id.as_str()),desktop)
+}
 pub(crate) fn demand(app:&AppHandle)->WidgetDemand{
     let prefs=app.state::<Preferences>().shared().0;
-    let displays=app.state::<DisplayState>().list();
-    widget_demand(&prefs,displays.iter().filter(|d|d.panel_status!="monitor inventory unavailable").map(|d|d.id.as_str()),app.get_webview_window("utility-desktop").is_some())
+    // Query the utility before taking the display lock. Native visibility
+    // queries may synchronize with the UI thread.
+    let desktop=app.get_webview_window("utility-desktop").is_some_and(|w|w.is_visible().unwrap_or(false)&&!w.is_minimized().unwrap_or(true));
+    let state=app.state::<DisplayState>();
+    let displays=state.displays.lock().unwrap_or_else(|e|e.into_inner());
+    inventory_demand(&prefs,&displays,desktop)
 }
 #[derive(Default)]
 pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(u64,String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
@@ -550,6 +559,18 @@ mod keyboard_reveal_tests{
 mod demand_tests{
     use super::*;
     use opensill_core::settings::{Settings,Profile};
+    #[test]fn only_reachable_panels_keep_workers_active(){
+        let prefs=Settings::default();
+        let make=|status:&str|DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:status.into()};
+        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: unavailable","monitor inventory unavailable"]{
+            assert_eq!(inventory_demand(&prefs,&[make(status)],false),WidgetDemand::default(),"{status}");
+        }
+        for status in ["visible","collapsed","visible (reservation unavailable; overlay)"]{
+            let value=inventory_demand(&prefs,&[make(status)],false);
+            assert!(value.audio&&value.media&&value.selection);
+        }
+        assert_eq!(inventory_demand(&prefs,&[make("disabled")],true),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
+    }
     #[test]fn no_connected_consumers_means_no_polling(){
         let prefs=Settings::default();assert_eq!(widget_demand(&prefs,[],false),WidgetDemand::default());
         assert_eq!(widget_demand(&prefs,[],true),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
