@@ -9,11 +9,20 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
+pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
     pub fn usable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&visible_status(&d.panel_status))}
+    fn reachable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&reachable_status(&d.panel_status))}
+    fn request_keyboard_reveal(&self,id:&str){
+        self.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).insert(id.to_owned(),Instant::now());
+    }
+    fn keyboard_revealing(&self,id:&str)->bool{
+        let mut requests=self.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner());
+        requests.retain(|_,at|at.elapsed()<Duration::from_secs(2));
+        requests.contains_key(id)
+    }
     fn invalidate_identities(&self){self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();}
     // Keep known monitor IDs for the settings editor, but never authorize
     // context or target actions from an inventory we cannot currently verify.
@@ -24,6 +33,7 @@ impl DisplayState {
     fn unavailable(&self,app:&AppHandle){
         self.invalidate_inventory();
         self.expanded.lock().unwrap_or_else(|e|e.into_inner()).clear();
+        self.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).clear();
         // Keep the windows alive for recovery, but do not leave private
         // content or a shell reservation on an unverified virtual desktop.
         for (label,panel) in app.webview_windows(){
@@ -151,12 +161,13 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let active=panel.is_focused().unwrap_or(false);
         let mut r=full;
         let mut overlay_fallback=false;
+        let mut collapsed=false;
         {
             let mut expanded=state.expanded.lock().unwrap_or_else(|e|e.into_inner());
             if profile.autohide&&visible{
                 let strip=edge_rect(work,monitor.scale_factor(),6,profile.edge).unwrap_or(full);
-                let (rect,open)=opensill_core::settings::autohide_geometry(full,strip,expanded.contains(&label),active,cursor);
-                r=rect;if open{expanded.insert(label.clone());}else{expanded.remove(&label);}
+                let (rect,open)=opensill_core::settings::autohide_geometry(full,strip,expanded.contains(&label),active||state.keyboard_revealing(&label),cursor);
+                r=rect;collapsed=!open;if open{expanded.insert(label.clone());}else{expanded.remove(&label);}
             }else{expanded.remove(&label);}
         }
         #[cfg(windows)]
@@ -179,6 +190,10 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             if panel.outer_position().ok()!=Some(position){panel.set_position(position)?;}
             if panel.inner_size().ok()!=Some(size){panel.set_size(size)?;}
             if visible&&!panel.is_visible().unwrap_or(false){panel.show()?;}
+            if collapsed{
+                app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                panel.set_focusable(false)?;
+            }
             if !visible{
                 app.state::<crate::panel_context::KeyboardContext>().clear(&label);
                 if panel.is_focused().unwrap_or(false){panel.set_focusable(false)?;}
@@ -195,7 +210,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
             let _=panel.hide();
         }
-        info.panel_status=match applied{Ok(())=>if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
+        info.panel_status=match applied{Ok(())=>if visible&&collapsed{"collapsed"}else if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
     }
     // If tray installation failed, keep settings reachable even when every
     // profile is disabled or all panel creations failed. Do not revive a
@@ -219,6 +234,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         }
     }
     state.expanded.lock().unwrap_or_else(|e|e.into_inner()).retain(|id|desired.contains(id));
+    state.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,at|desired.contains(id)&&at.elapsed()<Duration::from_secs(2));
     state.failed.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,_|desired.contains(id));
     *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
     for (label, panel) in app.webview_windows() {
@@ -236,17 +252,19 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn visible_status(status:&str)->bool{matches!(status,"visible"|"visible (reservation unavailable; overlay)")}
+fn reachable_status(status:&str)->bool{visible_status(status)||status=="collapsed"}
 fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->bool{
-    !tray_ready&&!statuses.into_iter().any(|s|visible_status(s)||matches!(s,"pending"|"creating"))
+    !tray_ready&&!statuses.into_iter().any(|s|reachable_status(s)||matches!(s,"pending"|"creating"))
 }
 #[cfg(test)]
 mod recovery_tests{
     use super::*;
     #[test]fn only_successfully_visible_panels_can_expose_context(){
         let state=DisplayState::default();
-        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","visible","visible (reservation unavailable; overlay)"]{
+        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","collapsed","visible","visible (reservation unavailable; overlay)"]{
             *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:status.into()}];
             assert_eq!(state.usable("panel-a"),visible_status(status));
+            assert_eq!(state.reachable("panel-a"),reachable_status(status));
             assert!(!state.usable("panel-b"));
         }
     }
@@ -264,6 +282,8 @@ mod recovery_tests{
     #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
         assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
         assert!(!needs_recovery(false,["disabled","creating"].into_iter()));
+        assert!(!needs_recovery(false,["collapsed"].into_iter()));
+        assert!(!visible_status("collapsed"));assert!(reachable_status("collapsed"));
         assert!(!needs_recovery(false,["visible (reservation unavailable; overlay)"].into_iter()));
         assert!(needs_recovery(false,["hidden by focus","disabled"].into_iter()));
         assert!(needs_recovery(false,["invalid work area","error: creation failed"].into_iter()));
@@ -347,12 +367,17 @@ pub fn keyboard_focus(app:&AppHandle){
     let point=cursor_point();
     if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
     let state=app.state::<DisplayState>();
-    let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&state.usable(label)&&w.is_visible().unwrap_or(false)).collect();
+    let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&state.reachable(label)&&w.is_visible().unwrap_or(false)).collect();
     panels.sort_by_key(|(label,w)|{
         let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
         (!contains,label.clone())
     });
     if let Some((label,panel))=panels.into_iter().next(){
+        // A collapsed strip is reachable by hotkey, but it is not an
+        // interactive context surface. Expand it before granting focus.
+        state.request_keyboard_reveal(&label);
+        let _=reconcile(app);
+        if !state.usable(&label){return;}
         app.state::<crate::panel_context::KeyboardContext>().capture(app,&label);
         if panel.set_focusable(true).is_err()||panel.set_focus().is_err(){
             app.state::<crate::panel_context::KeyboardContext>().clear(&label);
@@ -361,5 +386,17 @@ pub fn keyboard_focus(app:&AppHandle){
         let _=reconcile(app);
     }else{
         let handle=app.clone();tauri::async_runtime::spawn(async move{let _=crate::show_settings_at(handle,None).await;});
+    }
+}
+
+#[cfg(test)]
+mod keyboard_reveal_tests{
+    use super::*;
+    #[test]fn reveal_request_is_specific_and_expires(){
+        let state=DisplayState::default();state.request_keyboard_reveal("panel-a");
+        assert!(state.keyboard_revealing("panel-a"));assert!(!state.keyboard_revealing("panel-b"));
+        state.keyboard_reveal.lock().unwrap().insert("panel-a".into(),Instant::now()-Duration::from_secs(3));
+        assert!(!state.keyboard_revealing("panel-a"));
+        assert!(state.keyboard_reveal.lock().unwrap().is_empty());
     }
 }

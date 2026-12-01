@@ -152,6 +152,12 @@ async function poll(){
   try{
     const data=await invoke("panel_context",{knownContext:signature||null});
     if(epoch!==interactionEpoch||busy||micBusy||timerBusy||pointerHeld()||Date.now()<pointerUntil||document.hidden)return;
+    if(data.interactive===false){
+      // A native auto-hide strip or failed topology is not an actionable
+      // webview. Revoke stale previews and widget handlers even if a CSS
+      // breakpoint has not yet been applied by WebView2.
+      unavailable();$("status").textContent="Panel collapsed or unavailable";return;
+    }
     let redraw=!ready;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source"])$(id).disabled=false;
     if(!timerBusy)$("timer").disabled=false;

@@ -79,6 +79,7 @@ pub struct ContextData{
 #[derive(Serialize)]
 pub struct PanelContext{
     pub context_stamp:String,
+    pub interactive:bool,
     pub context:Option<ContextData>,
     pub profile:opensill_core::settings::Profile,
     pub clipboard_enabled:bool,
@@ -91,10 +92,10 @@ pub struct PanelContext{
     pub metrics:Option<crate::desktop::Metrics>,
     pub countdown:Option<crate::timer::CountdownStatus>,
 }
-fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool)->String{
+fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool,interactive:bool)->String{
     use std::hash::{Hash,Hasher};
     let mut h=std::collections::hash_map::DefaultHasher::new();
-    snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);
+    snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);interactive.hash(&mut h);
     // Local redraw optimization only; this fingerprint is not an authorization token.
     format!("{:016x}",h.finish())
 }
@@ -128,24 +129,24 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
         else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
     let snapshot=if app.state::<Preferences>().shared().0.capture_policy()!=policy{Snapshot::empty("capture policy changed")}else{snapshot};
-    let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context);
+    let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
         let call_control=if profile.enabled&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
-        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:crate::desktop::labels(&prefs)})
+        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable{crate::desktop::labels(&prefs)}else{Vec::new()}})
     };
-    let metrics=profile.show_metrics.then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
-    let countdown=profile.show_countdown.then(||app.state::<crate::timer::Countdown>().status());
-    PanelContext{context_stamp,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
-        history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),
-        call_elapsed:app.state::<crate::timer::CallTimer>().elapsed(),metrics,countdown}
+    let metrics=(still_usable&&profile.show_metrics).then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
+    let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
+    PanelContext{context_stamp,interactive:still_usable,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
+        history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:if still_usable{app.state::<crate::media_state::MediaState>().get()}else{Default::default()},
+        call_elapsed:if still_usable{app.state::<crate::timer::CallTimer>().elapsed()}else{None},metrics,countdown}
 }
 // Custom action inputs are obtained from the native snapshot, never from
 // editable IPC arguments. The stamp is a freshness check, not a secret.
 fn take_action_context(current:PanelContext,expected:&str,key:&str)->Result<ContextData,String>{
-    if !current.profile.show_context||current.context_stamp!=expected{return Err("Context changed; refresh the panel and choose the action again.".into());}
+    if !current.interactive||!current.profile.show_context||current.context_stamp!=expected{return Err("Context changed; refresh the panel and choose the action again.".into());}
     let data=current.context.ok_or("Context unavailable")?;
     if !data.actions.iter().any(|a|a.key==key){return Err("Action is no longer available for this context".into());}
     Ok(data)
@@ -162,7 +163,7 @@ pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String
     if !window.label().starts_with("panel-")||expected.len()!=16{return Err("Invalid panel context".into());}
     let before=crate::clipboard::version();
     let current=panel_context(app,window,Some(expected.clone()));
-    if current.profile.show_context&&current.context_stamp==expected&&current.context.is_none(){
+    if current.interactive&&current.profile.show_context&&current.context_stamp==expected&&current.context.is_none(){
         // This is a conservative output baseline, not a permission token.
         // If the clipboard changes during validation, do not auto-copy a later result.
         Ok(before.filter(|v|crate::clipboard::version().as_ref()==Some(v)))
@@ -174,7 +175,7 @@ mod tests{
     use super::*;
     #[test]fn custom_action_requires_current_visible_context_and_matching_key(){
         fn context(show:bool)->PanelContext{
-            PanelContext{context_stamp:"1234567890abcdef".into(),context:Some(ContextData{
+            PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
                 snapshot:Snapshot::empty("waiting"),executable:String::new(),target_token:None,
                 actions:vec![Available{key:"custom:one".into(),name:"One".into()}],
                 builtins:vec![],call_control:None,quick_apps:vec![],
@@ -185,6 +186,8 @@ mod tests{
         let stamp="1234567890abcdef";
         assert!(take_action_context(context(true),stamp,"custom:one").is_ok());
         assert!(take_action_context(context(false),stamp,"custom:one").is_err());
+        let mut collapsed=context(true);collapsed.interactive=false;
+        assert!(take_action_context(collapsed,stamp,"custom:one").is_err());
         assert!(take_action_context(context(true),"0000000000000000","custom:one").is_err());
         assert!(take_action_context(context(true),stamp,"custom:other").is_err());
     }
@@ -204,10 +207,11 @@ mod tests{
     }
     #[test]fn stamp_changes_with_target_and_settings(){
         let s=Snapshot::empty("waiting");
-        let a=stamp(&s,"notepad.exe",Some("1:2"),1,true);
-        assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),2,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,false));
+        let a=stamp(&s,"notepad.exe",Some("1:2"),1,true,true);
+        assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),2,true,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,false,true));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,false));
     }
 }
