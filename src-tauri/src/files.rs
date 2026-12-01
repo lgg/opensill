@@ -1070,6 +1070,14 @@ mod revision_tests{
         assert!(Arc::ptr_eq(batch._temp.as_ref().unwrap(),&dir));
         assert!(state.append(&initial.token,vec!["late.png".into()]).is_err());
     }
+    #[test]fn picker_outcomes_are_distinct_and_never_serialize_paths_on_rejection(){
+        let cancelled=serde_json::to_value(PickOutcome::Cancelled).unwrap();
+        assert_eq!(cancelled,serde_json::json!({"status":"cancelled"}));
+        let rejected=serde_json::to_value(PickOutcome::Rejected{message:"Too many".into()}).unwrap();
+        assert_eq!(rejected,serde_json::json!({"status":"rejected","message":"Too many"}));
+        let selected=serde_json::to_value(PickOutcome::Selected{selection:ImageSelection{files:vec![FileInfo{name:"input.png".into(),path:"C:/input.png".into()}],token:"17".into()}}).unwrap();
+        assert_eq!(selected,serde_json::json!({"status":"selected","selection":{"files":[{"name":"input.png","path":"C:/input.png"}],"token":"17"}}));
+    }
     #[test]fn append_over_limit_is_atomic_and_closed_batch_rejects_late_picker(){
         let state=Files::default();let initial=state.replace(FileBatch::local((0..20).map(|i|PathBuf::from(format!("{i}.png"))).collect())).unwrap();
         let (_,ocr)=state.begin_ocr(&initial.token).unwrap();state.publish_ocr(&ocr,"previous OCR").unwrap();
