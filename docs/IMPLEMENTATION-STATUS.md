@@ -160,3 +160,8 @@ Baseline `f9ec57c`, source head `3215eb7`. Revalidate UIA selection text and anc
 ## Native action dispatch and file utility revision checkpoint — 2026-12-01
 
 Baseline `42c63fa`, source head `049dfab`. Custom actions derive native inputs from the reviewed current context rather than trusting webview payloads. Image and selected-path utilities reject stale publication after closure/replacement; selected-path UI validates its token. Executable launchers validate local working directory and canonical extension. All 199 reported mock UI checks plus five checker self-tests passed; 97 registered Rust commands and 109 literal argument lists verified. Four new Rust tests written but not executed, including one Unix-only test. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Clipboard sequence, AppBar and settings recovery checkpoint — 2026-12-01
+
+Baseline `8b8bcb7`, source head `8e092f7`. Fail closed when clipboard sequence is unknown; recheck observed owner/sequence before a worker read, verify privacy markers after delayed rendering and revoke a matching private preview. Preserve reentrant AppBar geometry invalidation. Do not invalidate capture/history epochs for unrelated settings edits; invalidate stale editor state after failed reload. All 202 reported mock UI checks and five checker self-tests passed; 97 registered Rust commands and 109 literal argument lists matched. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
