@@ -34,15 +34,25 @@ impl DisplayState {
         }
         self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();
     }
-    fn publish_inventory(&self,epoch:u64,inventory:Vec<DisplayInfo>)->bool{
+    fn publish_inventory(&self,epoch:u64,inventory:Vec<DisplayInfo>)->Option<u64>{
         let mut current=self.displays.lock().unwrap_or_else(|e|e.into_inner());
-        if self.topology_epoch.load(Ordering::Acquire)!=epoch{return false;}
-        *current=inventory;true
+        if self.topology_epoch.load(Ordering::Acquire)!=epoch{return None;}
+        // Periodic reconciliation is also a fallback when a device event
+        // was missed. Physical geometry, DPI or identity changes revoke
+        // pending context reviews even without a native topology broadcast.
+        let published=if physical_topology_changed(&current,&inventory){
+            self.topology_epoch.fetch_add(1,Ordering::AcqRel).wrapping_add(1)
+        }else{epoch};
+        *current=inventory;
+        Some(published)
     }
     // Keep known monitor IDs for the settings editor, but never authorize
     // context or target actions from an inventory we cannot currently verify.
     fn invalidate_inventory(&self){
         let mut displays=self.displays.lock().unwrap_or_else(|e|e.into_inner());
+        if displays.iter().any(|d|d.panel_status!="monitor inventory unavailable"){
+            self.topology_epoch.fetch_add(1,Ordering::AcqRel);
+        }
         invalidate(&mut displays);
     }
     fn unavailable(&self,app:&AppHandle){
@@ -276,9 +286,9 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     state.expanded.lock().unwrap_or_else(|e|e.into_inner()).retain(|id|desired.contains(id));
     state.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,at|desired.contains(id)&&at.elapsed()<Duration::from_secs(2));
     state.failed.lock().unwrap_or_else(|e|e.into_inner()).retain(|id,_|desired.contains(id));
-    if !state.publish_inventory(epoch,inventory){return Ok(());}
+    let Some(published_epoch)=state.publish_inventory(epoch,inventory)else{return Ok(());};
     for (label, panel) in app.webview_windows() {
-        if state.topology_epoch.load(Ordering::Acquire)!=epoch{break;}
+        if state.topology_epoch.load(Ordering::Acquire)!=published_epoch{break;}
         if label.starts_with("panel-") && !desired.contains(&label) {
             // Destroy is fallible. Revoke the retained target and hide the
             // obsolete window first, even if the native destroy fails.
@@ -292,6 +302,13 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Work areas and panel visibility can change because of our own AppBar
+/// or focus/autohide; they do not represent a new physical topology.
+fn physical_topology_changed(old:&[DisplayInfo],new:&[DisplayInfo])->bool{
+    if old.is_empty(){return false;}
+    if old.len()!=new.len(){return true;}
+    old.iter().any(|a|!new.iter().any(|b|a.id==b.id&&a.name==b.name&&a.x==b.x&&a.y==b.y&&a.width==b.width&&a.height==b.height&&a.scale.to_bits()==b.scale.to_bits()))
+}
 fn invalidate(displays:&mut [DisplayInfo]){
     for d in displays{d.focused=false;d.panel_status="monitor inventory unavailable".into();}
 }
@@ -343,12 +360,35 @@ mod recovery_tests{
         let state=DisplayState::default();
         let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
         let epoch=state.topology_epoch.load(Ordering::Acquire);
-        assert!(state.publish_inventory(epoch,vec![display.clone()]));
+        assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
         state.topology_changed();
         assert!(!state.usable("panel-a"));
-        assert!(!state.publish_inventory(epoch,vec![display.clone()]));
-        assert!(state.publish_inventory(state.topology_epoch.load(Ordering::Acquire),vec![display]));
+        assert!(state.publish_inventory(epoch,vec![display.clone()]).is_none());
+        assert!(state.publish_inventory(state.topology_generation(),vec![display]).is_some());
         assert!(state.usable("panel-a"));
+    }
+    #[test]fn polling_revokes_reviews_on_missed_topology_or_dpi_events(){
+        let state=DisplayState::default();
+        let mut display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let epoch=state.topology_generation();
+        assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
+        display.focused=false;display.work_height=1000;display.panel_status="collapsed".into();
+        assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
+        display.scale=1.5;
+        let next=state.publish_inventory(epoch,vec![display.clone()]).unwrap();assert_ne!(next,epoch);
+        assert!(state.publish_inventory(epoch,vec![display.clone()]).is_none());
+        display.x=-1920;let moved=state.publish_inventory(next,vec![display.clone()]).unwrap();assert_ne!(moved,next);
+        state.invalidate_inventory();let unavailable=state.topology_generation();assert_ne!(unavailable,moved);
+        state.invalidate_inventory();assert_eq!(state.topology_generation(),unavailable);
+        assert!(state.publish_inventory(moved,vec![display.clone()]).is_none());
+        assert_eq!(state.publish_inventory(unavailable,vec![display]),Some(unavailable));
+    }
+    #[test]fn physical_topology_comparison_ignores_enumeration_order_but_not_removed_or_replaced_displays(){
+        let a=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let mut b=a.clone();b.id="panel-b".into();b.x=-1920;
+        assert!(!physical_topology_changed(&[a.clone(),b.clone()],&[b.clone(),a.clone()]));
+        assert!(physical_topology_changed(&[a.clone(),b.clone()],&[a.clone()]));
+        b.id="panel-c".into();assert!(physical_topology_changed(&[a.clone()],&[b]));
     }
     #[test]fn refreshed_work_area_must_belong_to_same_physical_display(){
         let full=Rect{x:-1920,y:-100,width:1920,height:1080};
