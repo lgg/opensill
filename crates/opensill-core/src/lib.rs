@@ -35,16 +35,22 @@ pub fn translation_url(text: &str, target: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+const MAX_HTTP_URL:usize=32*1024;
 pub fn safe_http_url(s: &str) -> Result<String, String> {
     let s=s.trim();
-    if s.len()>32*1024||s.chars().any(char::is_control){return Err("Invalid URL length or hidden control character".into());}
+    if s.len()>MAX_HTTP_URL||s.chars().any(char::is_control){return Err("Invalid URL length or hidden control character".into());}
     let (_,rest)=s.split_once("://").ok_or("URL needs an explicit HTTP(S) authority")?;
     if rest.split(['/', '?', '#']).next().is_none_or(|a|a.is_empty())||s.contains('\\'){return Err("Invalid URL authority".into());}
     let url = Url::parse(s).map_err(|e| e.to_string())?;
     if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
         return Err("Only HTTP(S) URLs without credentials are supported".into());
     }
-    Ok(url.to_string())
+    // Normalization can expand non-ASCII path/query bytes threefold.
+    // Keep successful canonical URLs within the same input budget so a
+    // second validation cannot reject the first validation's output.
+    let canonical=url.to_string();
+    if canonical.len()>MAX_HTTP_URL{return Err("Normalized URL exceeds size limit".into());}
+    Ok(canonical)
 }
 
 pub const MAX_COPY_TEXT:usize=512*1024;
@@ -259,6 +265,14 @@ mod lossless_transform_tests{
         assert!(transform(&"!".repeat(256*1024),"url_encode").is_err());
         let nested=format!("{}[{}]{}","[".repeat(60),vec!["0";5000].join(","),"]".repeat(60));
         assert!(transform(&nested,"json").is_err());
+    }
+    #[test]fn canonical_url_must_fit_the_same_validation_budget(){
+        let url=format!("https://example.org/{}","я".repeat(6000));
+        assert!(url.len()<MAX_HTTP_URL);
+        assert!(safe_http_url(&url).unwrap_err().contains("Normalized"));
+        let url=format!("https://example.org/{}","я".repeat(5000));
+        let canonical=safe_http_url(&url).unwrap();
+        assert_eq!(safe_http_url(&canonical).unwrap(),canonical);
     }
     #[test]fn rejects_ambiguous_http_urls(){
         for value in ["https:example.org","https:///example.org","https://example.org\\path"]{

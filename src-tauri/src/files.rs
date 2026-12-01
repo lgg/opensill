@@ -317,7 +317,7 @@ pub async fn explorer_images(app:AppHandle,window:tauri::WebviewWindow,target_to
 }
 
 fn is_image(p:&Path)->bool{
-    local(p)&&p.is_file()&&p.extension().is_some_and(|e|["png","jpg","jpeg","webp","bmp","gif","tif","tiff"].iter().any(|x|e.eq_ignore_ascii_case(x)))
+    local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
 }
 #[tauri::command]
 pub async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>)->Result<(),String>{
@@ -400,8 +400,7 @@ pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image
 #[derive(Serialize)]
 pub struct PathContext{items:Vec<PathItem>,folder:Option<String>,omitted:usize,token:String}
 pub(crate) fn document_supported(path:&Path)->bool{
-    let allowed=["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
-    path.extension().is_some_and(|v|allowed.iter().any(|e|v.eq_ignore_ascii_case(e)))
+    path.extension().is_some_and(|v|opensill_core::builtins::DOCUMENT_EXTENSIONS.iter().any(|e|v.eq_ignore_ascii_case(e)))
 }
 /// A document-looking alias must not bypass the shell launch allowlist.
 /// Return the canonical target so the caller can detect a changed alias

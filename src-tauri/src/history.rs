@@ -84,6 +84,11 @@ fn prune_transaction(db:&mut Connection,policy:HistoryPolicy)->Result<usize,Stri
 fn insert(db:&Connection,bundle:&Bundle,at:i64)->Result<(),String>{
     bundle.validate()?;
     let bytes=codec().serialize(bundle).map_err(|e|e.to_string())?;
+    // Legacy migration can encounter a matching record already stored in
+    // v2. Never replace a newer copy (or its stable ID) with older data.
+    let digest=Sha256::digest(&bytes).to_vec();
+    let newer:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM history_v2 WHERE digest=?1 AND copied_at>=?2)",params![digest,at],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if newer{return Ok(());}
     insert_encoded(db,bundle,&bytes,at)
 }
 fn insert_encoded(db:&Connection,bundle:&Bundle,bytes:&[u8],at:i64)->Result<(),String>{
@@ -321,6 +326,21 @@ mod tests{
 #[cfg(test)]
 mod retention_tests{
     use super::*;
+    #[test]fn migration_preserves_newer_existing_duplicate(){
+        let d=tempfile::tempdir().unwrap();
+        let db=connect_storage(&d.path().join("clipboard.sqlite3")).unwrap();
+        let at=now();
+        insert(&db,&Bundle::text("duplicate"),at).unwrap();
+        let id:i64=db.query_row("SELECT id FROM history_v2",[],|r|r.get(0)).unwrap();
+        db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,text TEXT NOT NULL UNIQUE,copied_at INTEGER NOT NULL);").unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["duplicate",at-60]).unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params!["distinct",at-120]).unwrap();
+        drop(db);
+        let h=History::default();h.init(d.path().into()).unwrap();
+        let rows=h.entries().unwrap();
+        assert_eq!(rows.len(),2);assert_eq!(rows[0].id,id);assert_eq!(rows[0].copied_at,at);
+        assert_eq!(rows[0].preview,"duplicate");assert_eq!(rows[1].preview,"distinct");
+    }
     #[test]fn migrate_legacy_and_expire(){
         let d=tempfile::tempdir().unwrap();
         let db=Connection::open(d.path().join("clipboard.sqlite3")).unwrap();

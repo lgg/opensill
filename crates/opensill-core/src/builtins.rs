@@ -15,7 +15,8 @@ pub const IMAGE_EXTENSIONS:&[&str]=&["png","jpg","jpeg","webp","bmp","gif","tif"
 pub const DOCUMENT_EXTENSIONS:&[&str]=&["txt","md","log","json","csv","pdf","png","jpg","jpeg","webp","bmp","gif","tif","tiff","mp3","wav","flac","mp4","mkv","docx","xlsx","pptx"];
 pub fn has_extension(path:&str,extensions:&[&str])->bool{
     let name=unquote_path(path).rsplit(['\\','/']).next().unwrap_or("");
-    name.rsplit_once('.').is_some_and(|(_,ext)|extensions.iter().any(|e|ext.eq_ignore_ascii_case(e)))
+    // Match Path::extension semantics for dotfiles as well as ordinary names.
+    name.rsplit_once('.').is_some_and(|(stem,ext)|!stem.is_empty()&&extensions.iter().any(|e|ext.eq_ignore_ascii_case(e)))
 }
 pub fn plan(c:Input<'_>)->Vec<Item>{
     let mut out=Vec::new();
@@ -113,6 +114,15 @@ mod tests{
         let items=plan(input(&url,ContextKind::Url));
         assert!(items.iter().any(|a|a.id==Id::OpenLink));
         assert!(!items.iter().any(|a|a.id==Id::Shorten));
+    }
+    #[test]fn dotfile_without_extension_is_not_an_image_or_document(){
+        for path in [r"C:\.png","C:/.txt","/.pdf"]{
+            assert!(!has_extension(path,IMAGE_EXTENSIONS));
+            assert!(!has_extension(path,DOCUMENT_EXTENSIONS));
+            assert!(!plan(input(path,ContextKind::Path)).iter().any(|a|matches!(a.id,Id::Images|Id::OpenDocument)));
+        }
+        assert!(has_extension("C:/.hidden.PNG",IMAGE_EXTENSIONS));
+        assert!(has_extension("C:/ordinary.txt",DOCUMENT_EXTENSIONS));
     }
     #[test]fn network_path_slash_variants_do_not_offer_local_file_actions(){
         for path in [r"\\server\share\image.png","//server/share/image.png"]{
