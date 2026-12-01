@@ -122,6 +122,19 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:app.state::<crate::media_state::MediaState>().get(),
         call_elapsed:app.state::<crate::timer::CallTimer>().elapsed(),metrics,countdown}
 }
+// Custom action inputs are obtained from the native snapshot, never from
+// editable IPC arguments. The stamp is a freshness check, not a secret.
+fn take_action_context(current:PanelContext,expected:&str,key:&str)->Result<ContextData,String>{
+    if !current.profile.show_context||current.context_stamp!=expected{return Err("Context changed; refresh the panel and choose the action again.".into());}
+    let data=current.context.ok_or("Context unavailable")?;
+    if !data.actions.iter().any(|a|a.key==key){return Err("Action is no longer available for this context".into());}
+    Ok(data)
+}
+pub(crate) fn checked_action_context(app:&AppHandle,window:&WebviewWindow,expected:&str,key:&str)->Result<ContextData,String>{
+    if !window.label().starts_with("panel-")||expected.len()!=16{return Err("Invalid panel context".into());}
+    take_action_context(panel_context(app.clone(),window.clone(),None),expected,key)
+}
+
 /// Reject a displayed action if its content, target, source or policy changed
 /// while the user was moving the pointer or while the webview was suspended.
 #[tauri::command]
@@ -134,6 +147,22 @@ pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn custom_action_requires_current_visible_context_and_matching_key(){
+        fn context(show:bool)->PanelContext{
+            PanelContext{context_stamp:"1234567890abcdef".into(),context:Some(ContextData{
+                snapshot:Snapshot::empty("waiting"),executable:String::new(),target_token:None,
+                actions:vec![Available{key:"custom:one".into(),name:"One".into()}],
+                builtins:vec![],call_control:None,quick_apps:vec![],
+            }),profile:opensill_core::settings::Profile{show_context:show,..Default::default()},
+            clipboard_enabled:true,selection_enabled:true,selection_status:"waiting",history_enabled:false,
+            prefer_selection:true,media:Default::default(),call_elapsed:None,metrics:None,countdown:None}
+        }
+        let stamp="1234567890abcdef";
+        assert!(take_action_context(context(true),stamp,"custom:one").is_ok());
+        assert!(take_action_context(context(false),stamp,"custom:one").is_err());
+        assert!(take_action_context(context(true),"0000000000000000","custom:one").is_err());
+        assert!(take_action_context(context(true),stamp,"custom:other").is_err());
+    }
     #[test]fn identity_token_includes_the_validated_process(){
         assert_eq!(identity_token(16,32),"10:20");
         assert_ne!(identity_token(16,32),identity_token(16,33));

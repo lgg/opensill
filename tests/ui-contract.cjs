@@ -143,7 +143,8 @@ async function panelSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copied,"JSON validation overwrote clipboard");
  ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="json_validate"),"validation not dispatched");
  await click("Terminal");ensure(calls.some(c=>c.cmd==="confirm_terminal"&&c.args.targetToken==="1:2"),"terminal lost target identity");
- await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.targetToken==="1:2"),"custom rule lost target identity");
+ await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
+ ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,key"),"custom action trusted webview-supplied selection or target");
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"),"pinned app did not dispatch by id");
  ensure(nodes.get("preview").hidden,"private preview visible by default");
@@ -176,7 +177,7 @@ async function panelSmoke(page){
  ensure(calls.some(c=>c.cmd==="validate_panel_context"&&c.args.expected==="old"),"context guard not dispatched");
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount,"stale context action executed");
  ensure(nodes.get("actions").children.length===0,"stale action buttons remain visible");
- return 33;
+ return 34;
 }
 async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];

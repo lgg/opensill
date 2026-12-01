@@ -60,9 +60,13 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
     cache.matches.push_back((key,result.clone()));result
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,text:String,executable:String,target_token:Option<String>,files:Option<Vec<String>>)->Result<(),String>{
+pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
-    let files=files.unwrap_or_default();
+    let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
+    let text=context.snapshot.text;
+    let files=context.snapshot.files;
+    let executable=context.executable;
+    let target_token=context.target_token;
     if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
     r.validate()?;
@@ -80,6 +84,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,tex
         Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
+            crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
             if let Some((target,pid))=exact_target{
                 if crate::foreground::window_pid(target)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(target)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
                     return Err("Target application changed".into());
