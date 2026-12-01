@@ -101,7 +101,7 @@ $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
 let polling=false;async function metrics(){if(polling||document.hidden)return;polling=true;try{const m=await invoke("system_metrics");$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){$("metrics").textContent="System metrics unavailable";}finally{polling=false;}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
 
-let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false,speakerDevice=null,dragDevice=null,speakerMuted=null;
+let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false,speakerDevice=null,dragDevice=null,dragCancelled=false,speakerMuted=null;
 function showSpeaker(s){speakerDevice=s?.device_token||null;if(!speakerDevice||typeof s.muted!=="boolean")throw Error("Speaker identity unavailable");speakerMuted=s.muted;$("volume").disabled=false;$("speaker-mute").disabled=false;$("volume").value=String(s.volume);$("volume-value").textContent=s.volume+"%";$("speaker-mute").textContent=s.muted?"Unmute":"Mute";}
 async function refreshSpeaker(){
  if(volumeBusy||volumeDragging||volumePolling||document.hidden)return;
@@ -111,21 +111,30 @@ async function refreshSpeaker(){
  finally{volumePolling=false;if(epoch!==volumeEpoch)refreshSpeaker();}
 }
 async function changeSpeaker(volume,muted,expectedDevice=speakerDevice){
- if(volumeBusy||!expectedDevice)return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
+ if(volumeBusy||!expectedDevice||document.hidden)return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
  try{showSpeaker(await invoke("speaker_volume",{volume,muted,delta:null,expectedDevice}));}
  catch(e){speakerDevice=null;$("status").textContent=String(e);$("volume-value").textContent="Refreshing…";}
  finally{volumeBusy=false;refreshSpeaker();}
 }
-$("volume").addEventListener("pointerdown",()=>{volumeDragging=true;dragDevice=speakerDevice;});
+$("volume").addEventListener("pointerdown",()=>{volumeDragging=true;dragDevice=speakerDevice;dragCancelled=false;volumeEpoch++;});
 function endDrag(){volumeDragging=false;}
-$("volume").addEventListener("pointercancel",()=>{dragDevice=null;endDrag();});
+function cancelDrag(){
+ if(dragDevice!==null||volumeDragging){dragCancelled=true;dragDevice=null;volumeEpoch++;}
+ endDrag();
+}
+$("volume").addEventListener("pointercancel",cancelDrag);
+$("volume").addEventListener("keydown",event=>{
+ if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key)){
+  dragCancelled=false;dragDevice=null;volumeDragging=false;volumeEpoch++;
+ }
+});
 $("volume").addEventListener("pointerup",endDrag);
 $("volume").addEventListener("lostpointercapture",endDrag);
-$("volume").addEventListener("blur",endDrag);
+$("volume").addEventListener("blur",cancelDrag);
 window.addEventListener("pointerup",endDrag);
-window.addEventListener("blur",()=>{dragDevice=null;endDrag();});
+window.addEventListener("blur",cancelDrag);
 $("volume").addEventListener("input",()=>{$("volume-value").textContent=$("volume").value+"%";});
-$("volume").addEventListener("change",()=>{volumeDragging=false;const expected=dragDevice||speakerDevice;dragDevice=null;return changeSpeaker(Number($("volume").value),null,expected);});
+$("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled){refreshSpeaker();return;}const expected=dragDevice||speakerDevice;dragDevice=null;return changeSpeaker(Number($("volume").value),null,expected);});
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 

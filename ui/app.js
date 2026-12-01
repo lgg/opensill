@@ -98,13 +98,15 @@ function render() {
         const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
         label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
         range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
-        range.addEventListener("pointerdown",()=>{speakerDragging=true;});
+        let cancelled=false;
+        range.addEventListener("pointerdown",()=>{speakerDragging=true;cancelled=false;});
+        range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key))cancelled=false;});
         range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
         range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
-          if(generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
+          if(cancelled||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
           await changeVolume(Number(range.value),null);
         });});
-        range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;});
+        range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
         label.append(value,range);$("widgets").append(label);
       }
       button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});

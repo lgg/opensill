@@ -542,14 +542,14 @@ async function settingsSmoke(page){
 async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,resolveCommand,timerToken="0";const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
-     if(args.volume!==null||args.muted!==null)return new Promise(r=>resolveChange=r);
+     if(args.volume!==null||args.muted!==null){if(autoSpeakerMutation)return {volume:args.volume??70,muted:args.muted??false,device_token:speakerId};return new Promise(r=>resolveChange=r);}
      read++;if(read===1)return {volume:20,muted:false,device_token:"speaker-a"};
      if(read===2)return new Promise(r=>resolveOld=r);
-     return {volume:70,muted:false,device_token:"speaker-a"};
+     return {volume:70,muted:false,device_token:speakerId};
    }
    if(cmd==="countdown_status"){
      if(failTimer)throw Error("timer error");
@@ -614,6 +614,12 @@ async function desktopSmoke(page){
  nodes.get("volume").events.pointerdown();const prior=read;await intervals[2]();ensure(read===prior,"speaker polled during drag");
  windowEvents.pointerup();await intervals[2]();ensure(read>prior,"release outside slider blocked polling");
  nodes.get("volume").events.pointerdown();const priorBlur=read;windowEvents.blur();await intervals[2]();ensure(read>priorBlur,"window blur left dragging state active");
+ autoSpeakerMutation=true;speakerId="speaker-b";await intervals[2]();await settle();
+ const mutations=()=>calls.filter(c=>c.cmd==="speaker_volume"&&c.args.volume!==null).length;
+ const priorCancelled=mutations();nodes.get("volume").value="5";await nodes.get("volume").events.change();await settle();
+ ensure(mutations()===priorCancelled,"cancelled slider gesture changed a replacement endpoint");
+ nodes.get("volume").events.keydown({key:"ArrowRight"});nodes.get("volume").value="71";await nodes.get("volume").events.change();await settle();
+ ensure(mutations()===priorCancelled+1&&calls.filter(c=>c.cmd==="speaker_volume"&&c.args.volume!==null).at(-1).args.expectedDevice==="speaker-b","keyboard volume did not recover after cancellation");
  ensure(nodes.get("pinned").children.length===1,"initial pinned app missing");
  const oldPin=nodes.get("pinned").children[0].children.find(b=>b.textContent==="Launch");
  failPins=true;await nodes.get("reload-pins").click();
@@ -815,6 +821,10 @@ async function panelRaceSmoke(page){
  await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.delta===5&&c.args.volume===null&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
+  const slider=nodes.get("widgets").children.find(b=>b.className==="volume-control").children.find(b=>b.type==="range");
+  const beforeCancelled=calls.filter(c=>c.cmd==="speaker_volume").length;
+  slider.events.pointerdown();slider.value="5";slider.events.input();slider.events.pointercancel();await slider.events.change();await settle();
+  ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled,"cancelled panel slider dispatched a volume mutation");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
  await nodes.get("selection").click();await nodes.get("selection").click();
