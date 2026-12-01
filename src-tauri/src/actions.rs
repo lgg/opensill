@@ -134,7 +134,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     // Reserve the shared result channel before external side effects start.
     let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
     match r.action{
-        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction).await,
+        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction,Some((window,review))).await,
         Action::PowerShell{template}=>crate::confirm_terminal_reviewed(app,window,template,target_token,Some(review)).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;

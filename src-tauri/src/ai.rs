@@ -8,7 +8,7 @@ pub struct AiState(Mutex<Editor>,crate::utility::Busy);
 #[derive(Default)]
 struct Editor{
     text:String,instruction:String,revision:u64,
-    request:Option<(String,bool)>,result:Option<(String,String)>,
+    request:Option<(String,bool)>,result:Option<(String,String)>,last_request:u64,
 }
 impl Editor{
     fn replace(&mut self,text:String,instruction:String){
@@ -20,15 +20,17 @@ impl Editor{
         // A WebView reload is also a new editor lifetime. Never let a
         // restarted client-side counter reuse an earlier native result ID.
         self.revision=self.revision.wrapping_add(1);
-        self.request=None;self.result=None;
+        self.request=None;self.result=None;self.last_request=0;
         Seed{text:self.text.clone(),instruction:self.instruction.clone(),editor_token:self.token()}
     }
     fn begin(&mut self,editor:&str,request:&str)->Result<String,String>{
         if self.token()!=editor{return Err("AI editor changed; reopen before submitting".into());}
         let suffix=request.strip_prefix(editor).and_then(|s|s.strip_prefix(':')).ok_or("Invalid AI request identity")?;
         if request.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid AI request identity".into());}
+        let counter=suffix.parse::<u64>().map_err(|_|"Invalid AI request counter")?;
+        if counter<=self.last_request||suffix!=counter.to_string(){return Err("AI request identity was already used; submit again".into());}
         // The Busy lease serializes requests, provider changes and exact result copies.
-        self.result=None;self.request=Some((request.to_owned(),false));Ok(request.to_owned())
+        self.last_request=counter;self.result=None;self.request=Some((request.to_owned(),false));Ok(request.to_owned())
     }
     fn check(&self,id:&str)->Result<(),String>{
         if self.request.as_ref().is_some_and(|(current,cancelled)|current==id&&!*cancelled){Ok(())}
@@ -58,16 +60,21 @@ pub struct AiResult{pub token:String,pub text:String}
 #[tauri::command]
 pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String,instruction:Option<String>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
-    show_ai_with_instruction(app,monitor,text,instruction.unwrap_or_default()).await
+    crate::panel_context::require_widget(&app,&window,|p|p.show_context)?;
+    show_ai_with_instruction(app,monitor,text,instruction.unwrap_or_default(),None).await
 }
-pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String)->Result<(),String>{
+pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window::Monitor>,text:String,instruction:String,review:Option<(tauri::WebviewWindow,crate::actions::ReviewGuard)>)->Result<(),String>{
     if text.trim().is_empty()||text.len()>64*1024||instruction.len()>4096{return Err("Choose text up to 64 KB and instruction up to 4 KB".into());}
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::ensure_running(&app)?;
+        if let Some((window,review))=&review{review.check(&app,window)?;}
         if app.get_webview_window("utility-ai").is_some(){
             if !crate::confirm_native(&app,"OpenSill — replace AI input","Replace the current AI editor draft with this selection? Unsaved text, provider edits and results will be discarded.")?{return Ok(());}
         }
+        crate::ensure_running(&app)?;
+        if let Some((window,review))=&review{review.check(&app,window)?;}
         app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.replace(text,instruction);
         if let Err(e)=crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true){
             app.state::<AiState>().clear();return Err(e);
@@ -147,7 +154,7 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let state=app.state::<AiState>();
-        let current=||state.check(&request);
+        let current=||{crate::ensure_running(&app)?;state.check(&request)};
         let result=(||{
             current()?;
             let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\nModel: {}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url,config.model);
@@ -156,6 +163,7 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
             let token=key(&config)?;
             call_provider_checked(config.provider,url,body,token,&current)
         })();
+        let result=result.and_then(|text|{current()?;Ok(text)});
         let published=state.0.lock().map_err(|_|"AI unavailable")?.finish(&request,result);
         published
     }).await.map_err(|e|e.to_string())?
@@ -256,6 +264,19 @@ mod http_tests{
 #[cfg(test)]
 mod editor_tests{
     use super::*;
+    #[test]fn request_identity_is_single_use_even_after_completion_or_cancellation(){
+        let mut editor=Editor::default();
+        for id in ["0:0","0:01","0:18446744073709551616"]{assert!(editor.begin("0",id).is_err());}
+        let id=editor.begin("0","0:1").unwrap();
+        editor.finish(&id,Ok("first".into())).unwrap();
+        assert!(editor.begin("0","0:1").is_err());
+        let next=editor.begin("0","0:2").unwrap();
+        assert!(editor.cancel(&next));assert!(editor.finish(&next,Ok("cancelled".into())).is_err());
+        assert!(editor.begin("0","0:2").is_err());
+        assert!(editor.begin("0","0:1").is_err());
+        let seed=editor.new_page();
+        assert!(editor.begin(&seed.editor_token,&format!("{}:1",seed.editor_token)).is_ok());
+    }
     #[test]fn cancelled_or_closed_editor_never_publishes_an_obsolete_result(){
         let mut editor=Editor::default();
         assert!(editor.begin("1","1:1").is_err());
