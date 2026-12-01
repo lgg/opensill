@@ -28,7 +28,7 @@ function updateAction(){
  }
 }
 $("action").addEventListener("change",()=>{updateAction();if(!busy)draftDirty=true;});
-async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded;$("reload-extensions").disabled=false;}}
+async function run(fn){if(busy||document.hidden)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded||document.hidden;$("reload-extensions").disabled=document.hidden;}}
 function button(text,fn){const b=document.createElement("button"),epoch=rowEpoch;b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy&&loaded&&epoch===rowEpoch&&!document.hidden)return fn();});return b;}
 function row(label,enabled,toggle,remove,extra){
  const li=document.createElement("li"),span=document.createElement("span");
@@ -36,6 +36,7 @@ function row(label,enabled,toggle,remove,extra){
 }
 function render(){
  rowEpoch++;
+ if(document.hidden)return;
  $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
  $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
@@ -49,7 +50,7 @@ function edit(r){
  $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";updateAction();
  $("submit").textContent="Apply edit";$("cancel-edit").textContent="Cancel edit";
 }
-$("cancel-edit").addEventListener("click",()=>{if(!busy)reset();});
+$("cancel-edit").addEventListener("click",()=>{if(!busy&&!document.hidden)reset();});
 $("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!loaded)return;
  const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;else if(type==="source")trigger.source=$("source-condition").value;
@@ -67,7 +68,7 @@ $("import").addEventListener("click",()=>run(async()=>{
  pendingImport=p;$("preview").textContent=JSON.stringify(p,null,2);$("accept-import").hidden=false;$("cancel-import").hidden=false;$("status").textContent="Review manifest below before importing";
 }));
 function clearImport(){pendingImport=null;$("accept-import").hidden=true;$("cancel-import").hidden=true;$("preview").textContent="";}
-$("cancel-import").addEventListener("click",()=>{if(!busy)clearImport();});
+$("cancel-import").addEventListener("click",()=>{if(!busy&&!document.hidden)clearImport();});
 $("accept-import").addEventListener("click",()=>run(async()=>{
  if(!pendingImport)return;
  const p=pendingImport;const old=plugins.find(x=>x.id===p.id);
@@ -83,5 +84,10 @@ async function load(){
  loaded=false;token="";rules=[];plugins=[];clearImport();reset();render();
  const s=await invoke("get_extensions_editor");rules=s.actions;plugins=s.plugins;token=s.token;loaded=true;render();
 }
-$("reload-extensions").addEventListener("click",()=>{if(!busy&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
-run(load);
+$("reload-extensions").addEventListener("click",()=>{if(!busy&&!document.hidden&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden){rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
+ $("editor").hidden=false;$("editor").disabled=busy||!loaded;$("reload-extensions").disabled=busy;
+ if(!loaded&&!busy)void run(load);else render();
+});
+if(document.hidden){$("editor").hidden=true;$("reload-extensions").disabled=true;}else run(load);

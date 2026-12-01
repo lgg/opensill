@@ -296,6 +296,12 @@ async function actionSmoke(page){
  ensure(!nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled&&nodes.get("action-help").textContent.includes("POST"),"HTTP builder exposed wrong controls");
  nodes.get("action").value="copy";await nodes.get("action").events.change();
  ensure(nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled,"copy builder exposed unrelated controls");
+ const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
+ const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
+ document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
+ ensure(nodes.get("editor").hidden&&calls.length===hiddenCalls,"hidden extensions editor remained actionable");
+ document.hidden=false;document.events.visibilitychange();await staleRule.click();
+ ensure(!nodes.get("editor").hidden&&nodes.get("rules").children.length===count,"obsolete extension row survived visibility transition");
  return tally.count();
 }
 async function historySmoke(page){
@@ -510,13 +516,13 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null;
+ let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:{...clone(value),ai:{endpoint:"private"},actions:[{secret:"private"}],quick_apps:[]},token,persistence_available:persistence};
    if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
    if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
-   if(cmd==="diagnostics"){if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
+   if(cmd==="diagnostics"){if(holdDiagnostics)return new Promise(r=>resolveDiagnostics=r);if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
@@ -534,7 +540,9 @@ async function settingsSmoke(page){
  pickerResult=null;await nodes.get("choose-browser").click();ensure(nodes.get("browser").value==="C:/Tools/browser.exe","cancel cleared browser draft");
  pickerResult="C:/Projects";await nodes.get("choose-terminal-directory").click();ensure(nodes.get("terminal_directory").value==="C:/Projects","directory picker did not update draft");
  pickerFailure=true;await nodes.get("choose-terminal-directory").click();ensure(nodes.get("status").textContent.includes("Path picker unavailable")&&nodes.get("terminal_directory").value==="C:/Projects","picker failure damaged draft");pickerFailure=false;
- nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
+ const staleOrder=nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down");
+ nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();await staleOrder.click();
+ ensure(nodes.get("widget-order").children[0].children[0].textContent==="desktop","detached widget row modified another monitor profile");
  nodes.get("profile").value="";await nodes.get("profile").events.change();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
@@ -562,6 +570,10 @@ async function settingsSmoke(page){
  ensure(nodes.get("diagnostics").value===""&&!calls.some(c=>c.cmd==="copy_text"),"failed diagnostics retained or copied old report");
  failDiagnostics=false;await nodes.get("diagnostics-copy").click();
  ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text.includes("ok")),"diagnostics did not recover");
+ holdDiagnostics=true;const beforeCopy=calls.filter(c=>c.cmd==="copy_text").length;const diagnostic=nodes.get("diagnostics-copy").click();await settle();
+ document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveDiagnostics({status:"obsolete"});await diagnostic;await settle();
+ ensure(nodes.get("diagnostics").value===""&&calls.filter(c=>c.cmd==="copy_text").length===beforeCopy,"obsolete diagnostic copied after hide/reveal");
+ holdDiagnostics=false;await nodes.get("diagnostics-refresh").click();ensure(nodes.get("diagnostics").value.includes("ok"),"diagnostics did not recover after hide");
  failLoad=true;await nodes.get("reload-settings").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"failed reload left obsolete settings editable");
  const oldCount=calls.filter(c=>c.cmd==="save_settings").length;
@@ -674,8 +686,14 @@ async function desktopSmoke(page){
   ensure(calls.some(c=>c.cmd==="remove_quick_app"&&c.args.expectedList==="list-1"),"pin deletion lost reviewed list identity");
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
- document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
+ const beforeHidden=nodes.get("volume").value;autoSpeakerMutation=false;nodes.get("volume").value="45";const pendingSpeaker=nodes.get("volume").events.change();await settle();
+ document.hidden=true;document.events.visibilitychange();const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
+ ensure(nodes.get("volume").disabled&&nodes.get("start").disabled&&nodes.get("pinned").children.length===0,"hidden desktop retained active controls");
+ resolveChange({volume:45,muted:false,device_token:"obsolete"});await pendingSpeaker;await settle();
+ ensure(nodes.get("volume").disabled&&nodes.get("volume-value").textContent==="","late speaker mutation restored hidden controls");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(!nodes.get("volume").disabled&&nodes.get("volume").value==="70"&&nodes.get("timer").textContent==="Stopped","desktop did not recover current native snapshots on reveal");
  return tally.count();
 }
 async function pathsSmoke(page){

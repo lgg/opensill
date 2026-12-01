@@ -36,7 +36,7 @@ for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","
  try{await invoke("history_copy",{id:reviewed,mode});$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
  catch(e){closeDetail();revision=null;throw e;}
 }));
-async function run(work){if(busy||document.hidden)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
+async function run(work){if(busy||document.hidden)return;busy=true;dataEpoch++;const epoch=dataEpoch;try{await work();}catch(e){if(epoch===dataEpoch&&!document.hidden)$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
   $("entries").replaceChildren();
@@ -61,9 +61,9 @@ function render(){
 }
 async function updateCapture(epoch=dataEpoch){
  try{
-  const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch)return;
+  const enabled=await invoke("clipboard_enabled");if(epoch!==dataEpoch||document.hidden)return;
   $("capture-state").textContent=enabled===true?"Clipboard capture active":enabled===false?"Clipboard capture paused — no new records will be collected":"Clipboard capture status unavailable";
- }catch(_){if(epoch===dataEpoch)$("capture-state").textContent="Clipboard capture status unavailable";}
+ }catch(_){if(epoch===dataEpoch&&!document.hidden)$("capture-state").textContent="Clipboard capture status unavailable";}
 }
 function invalidateRows(){
  revision=null;entries=[];closeDetail();render();
@@ -112,10 +112,10 @@ async function refreshIfChanged(){
     const next=await invoke("history_revision");
     if(epoch!==dataEpoch||busy||document.hidden)return;
     if(next!==revision)await load(epoch);else await updateCapture(epoch);
-  }catch(e){if(epoch===dataEpoch&&!busy){historyReadFailed();$("status").textContent=String(e);}}
+  }catch(e){if(epoch===dataEpoch&&!busy&&!document.hidden){historyReadFailed();$("status").textContent=String(e);}}
   finally{
     try{if(epoch===dataEpoch&&!busy&&storageAvailable&&!policyKnown)await loadPolicy(epoch);}
-    catch(e){if(epoch===dataEpoch&&!busy)$("status").textContent=String(e);}
+    catch(e){if(epoch===dataEpoch&&!busy&&!document.hidden)$("status").textContent=String(e);}
     finally{polling=false;}
   }
 }
@@ -155,12 +155,12 @@ async function revokeNative(token){
 }
 async function hideNative(){
     nativeEpoch++;const token=nativeToken;nativeToken=null;$("native-items").replaceChildren();
-    try{await revokeNative(token);}catch(e){$("status").textContent=String(e);}
+    try{await revokeNative(token);}catch(e){if(!document.hidden)$("status").textContent=String(e);}
 }
 $("native-hide").addEventListener("click",hideNative);
 $("native-load").addEventListener("click",()=>run(async()=>{
     const hiding=hideNative(),epoch=nativeEpoch;await hiding;
-    if(epoch!==nativeEpoch)return;
+    if(epoch!==nativeEpoch||document.hidden)return;
     const view=await invoke("native_history_entries");
     if(typeof view?.token!=="string"||!Array.isArray(view.items))throw Error("Invalid Windows history preview");
     if(epoch!==nativeEpoch||document.hidden){await revokeNative(view.token);return;}
