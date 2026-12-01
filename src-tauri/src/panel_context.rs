@@ -172,6 +172,9 @@ impl PanelContext{
         self.call_timer=None;self.metrics=None;self.countdown=None;
     }
 }
+fn context_on_display(mode:opensill_core::settings::Mode,focused:bool,frozen:bool)->bool{
+    !matches!(mode,opensill_core::settings::Mode::Hybrid)||focused||frozen
+}
 fn publication_current(expected:(u64,u64,u64,u64),actual:(u64,u64,u64,u64),usable:bool,target_current:bool)->bool{
     usable&&target_current&&expected==actual
 }
@@ -192,7 +195,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let (prefs,revision)=app.state::<Preferences>().shared();let policy=prefs.capture_policy();
     let mut profile=prefs.profile(window.label()).clone();
     if !profile.enabled||!usable{profile.show_context=false;}
-    if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
+    if !context_on_display(prefs.mode,displays.focused(window.label()),frozen.is_some()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
     let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
         match &frozen{Some(s)if s.selection_epoch==selected.generation()&&s.policy==policy=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target,policy)}
@@ -236,7 +239,8 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let usable_now=still_usable&&usable_panel(&app,&window);
     let current=(clipboard.generation(),selected.generation(),displays.topology_generation(),app.state::<Preferences>().shared().1);
     let expected=(clipboard_epoch,selection_epoch,display_epoch,revision);
-    if !publication_current(expected,current,usable_now,target_current){result.revoke();}
+    let context_still_visible=!result.profile.show_context||context_on_display(prefs.mode,displays.focused(window.label()),frozen.as_ref().is_some_and(|s|app.state::<KeyboardContext>().still_current(&window,s)));
+    if !publication_current(expected,current,usable_now,target_current)||!context_still_visible{result.revoke();}
     result
 }
 // Custom action inputs are obtained from the native snapshot, never from
@@ -358,6 +362,11 @@ mod tests{
         assert_eq!(identity_token(16,32),"10:20");
         assert_ne!(identity_token(16,32),identity_token(16,33));
         assert_ne!(identity_token(16,32),identity_token(17,32));
+    }
+    #[test]fn hybrid_context_requires_focused_display_or_its_own_frozen_target(){
+        use opensill_core::settings::Mode;
+        assert!(!context_on_display(Mode::Hybrid,false,false));assert!(context_on_display(Mode::Hybrid,true,false));assert!(context_on_display(Mode::Hybrid,false,true));
+        for mode in [Mode::Mirrored,Mode::Independent,Mode::FollowFocus]{assert!(context_on_display(mode,false,false));}
     }
     #[test]fn publication_requires_consistent_settings_capture_topology_and_target(){
         let expected=(1,2,3,4);assert!(publication_current(expected,expected,true,true));

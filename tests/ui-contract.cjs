@@ -523,10 +523,10 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics;
+ let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics,monitorInventory=null,holdDisplays=false,resolveDisplays;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:{...clone(value),ai:{endpoint:"private"},actions:[{secret:"private"}],quick_apps:[]},token,persistence_available:persistence};
-   if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");return [{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
+   if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");if(holdDisplays)return new Promise(r=>resolveDisplays=r);return monitorInventory??[{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
    if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
    if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
    if(cmd==="diagnostics"){if(holdDiagnostics)return new Promise(r=>resolveDiagnostics=r);if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
@@ -561,7 +561,17 @@ async function settingsSmoke(page){
  ensure(save.args.value.browser==="C:/Tools/browser.exe"&&save.args.value.terminal_directory==="C:/Projects","picked paths not saved");
  ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
- nodes.get("thickness").value="120";await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ nodes.get("thickness").value="120";
+ nodes.get("mode").value="mirrored";await nodes.get("mode").events.change();ensure(nodes.get("profile-mode-help").textContent.includes("default profile"),"mirrored mode did not explain dormant monitor overrides");
+ nodes.get("mode").value="hybrid";await nodes.get("mode").events.change();ensure(nodes.get("mode-help").textContent.includes("focused display")&&!nodes.get("profile-mode-help").textContent,"hybrid mode help incorrect");
+ monitorInventory=[{id:"panel-new",name:"Dock",width:1200,height:1920,x:0,y:0,work_width:1200,work_height:1880,scale:1,focused:true,panel_status:"visible"}];
+ const reloadReads=calls.filter(c=>c.cmd==="get_settings_editor").length;await nodes.get("refresh-displays").click();await settle();
+ ensure(nodes.get("profile").value==="panel-test"&&nodes.get("profile").children.some(o=>o.value==="panel-test"&&o.textContent.includes("disconnected"))&&nodes.get("profile").children.some(o=>o.value==="panel-new"),"hotplug refresh lost selected disconnected monitor or new display");
+ ensure(nodes.get("thickness").value==="120"&&nodes.get("mode").value==="hybrid"&&calls.filter(c=>c.cmd==="get_settings_editor").length===reloadReads,"monitor refresh discarded unsaved profile or settings");
+ holdDisplays=true;const refreshing=nodes.get("refresh-displays").click();await settle();ensure(nodes.get("editor-fields").disabled&&nodes.get("reload-settings").disabled,"topology refresh did not serialize editor");
+ document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveDisplays([]);await refreshing;await settle();holdDisplays=false;
+ ensure(nodes.get("profile").children.some(o=>o.value==="panel-new")&&nodes.get("thickness").value==="120","obsolete monitor refresh changed draft after hide/reveal");
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
  save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="next","new editor token missing");
  ensure(save.args.value.profiles["panel-test"].thickness===120,"display edit not persisted");
