@@ -260,6 +260,24 @@ mod malformed_tests{
 pub struct Detail{
     pub text:String,pub files:Vec<String>,pub formats:Vec<String>,
     pub thumbnail:Option<String>,pub image_error:Option<String>,pub can_copy_text:bool,pub can_copy_paths:bool,
+    pub preview_truncated:bool,
+}
+const DETAIL_TEXT_LIMIT:usize=64*1024;
+fn bounded_detail(mut text:String,mut files:Vec<String>)->(String,Vec<String>,bool){
+    let mut truncated=false;
+    if text.len()>DETAIL_TEXT_LIMIT{
+        let mut end=DETAIL_TEXT_LIMIT;
+        while !text.is_char_boundary(end){end-=1;}
+        text.truncate(end);truncated=true;
+    }
+    let mut remaining=DETAIL_TEXT_LIMIT;
+    let count=files.iter().take_while(|path|{
+        let size=path.len().saturating_add(2);
+        if size>remaining{return false;}
+        remaining-=size;true
+    }).count();
+    if count<files.len(){files.truncate(count);truncated=true;}
+    (text,files,truncated)
 }
 impl Bundle{
     /// On-demand detail: never render raw HTML/RTF or decode while holding the native clipboard.
@@ -279,14 +297,17 @@ impl Bundle{
         let text=self.plain_text().unwrap_or_default();
         let can_copy_text=!text.is_empty()&&text.len()<=opensill_core::MAX_COPY_TEXT;
         let can_copy_paths=!files.is_empty()&&files.iter().map(String::len).sum::<usize>().saturating_add(files.len().saturating_sub(1)*2)<=opensill_core::MAX_COPY_TEXT;
-        Detail{text,files,formats,thumbnail,image_error,can_copy_text,can_copy_paths}
+        let (text,files,preview_truncated)=bounded_detail(text,files);
+        Detail{text,files,formats,thumbnail,image_error,can_copy_text,can_copy_paths,preview_truncated}
     }
 }
 fn decode_thumbnail(part:&Part)->Result<Vec<u8>,String>{
     if part.bytes.len()>MAX_PAYLOAD{return Err("Image preview exceeds input limit".into());}
     let img=decode_bounded(part,MAX_PAYLOAD,128*1024*1024)?;
     let thumb=img.thumbnail(360,220);
-    opensill_core::images::encode(&thumb,"png",100)
+    let bytes=opensill_core::images::encode(&image::DynamicImage::ImageRgba8(thumb.to_rgba8()),"png",100)?;
+    if bytes.len()>512*1024{return Err("Image preview exceeds output limit".into());}
+    Ok(bytes)
 }
 
 /// Explicit image actions use native bytes, never an unbounded decoded clipboard image.
@@ -313,6 +334,16 @@ fn decode_bounded(part:&Part,input_limit:usize,decoded_limit:u64)->Result<image:
 #[cfg(test)]
 mod detail_tests{
     use super::*;
+    #[test]fn detail_preview_is_bounded_without_truncating_native_copy(){
+        let text=format!("{}世界","x".repeat(DETAIL_TEXT_LIMIT-1));
+        let bundle=Bundle::text(&text);
+        let detail=bundle.detail();
+        assert!(detail.preview_truncated&&detail.can_copy_text);
+        assert_eq!(detail.text.len(),DETAIL_TEXT_LIMIT-1);
+        assert_eq!(bundle.clone().copy_variant(CopyMode::PlainText).unwrap().plain_text().as_deref(),Some(text.as_str()));
+        let (_,paths,truncated)=bounded_detail(String::new(),vec!["a".repeat(DETAIL_TEXT_LIMIT-2),"b".into()]);
+        assert!(truncated);assert_eq!(paths.len(),1);
+    }
     #[test]fn png_detail(){
         let bytes=opensill_core::images::encode(&image::DynamicImage::new_rgba8(32,16),"png",100).unwrap();
         let bundle=Bundle{parts:vec![Part{format:Format::Png,bytes}]};

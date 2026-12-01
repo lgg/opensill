@@ -23,19 +23,19 @@ function setStorageControls(available){
  for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
-function closeDetail(){detailEpoch++;inspected=null;$("formats").textContent="";$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
+function closeDetail(){detailEpoch++;inspected=null;$("formats").textContent="";$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";$("detail-limit").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){
  if(document.hidden||!entries.some(row=>row.id===id&&unexpired(row)))throw Error("History item no longer available");
  closeDetail();const epoch=++detailEpoch;const dataAtStart=dataEpoch;
  const d=await invoke("history_detail",{id});if(epoch!==detailEpoch||dataAtStart!==dataEpoch||document.hidden)return;
  if(!visibleRows().some(row=>row.id===id)){expireDisplayed();return;}
- if(typeof d?.text!=="string"||!Array.isArray(d.files)||d.files.some(x=>typeof x!=="string")||
-    !Array.isArray(d.formats)||d.formats.some(x=>typeof x!=="string")||
-    !(d.thumbnail===null||typeof d.thumbnail==="string"&&d.thumbnail.startsWith("data:image/png;base64,"))||
+ if(typeof d?.text!=="string"||d.text.length>65536||!Array.isArray(d.files)||d.files.length>100||d.files.some(x=>typeof x!=="string")||d.files.reduce((sum,x)=>sum+x.length+2,0)>65536||
+    !Array.isArray(d.formats)||d.formats.length>7||d.formats.some(x=>typeof x!=="string")||
+    !(d.thumbnail===null||typeof d.thumbnail==="string"&&d.thumbnail.length<=700000&&/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(d.thumbnail))||typeof d.preview_truncated!=="boolean"||
     !(d.image_error===null||typeof d.image_error==="string")||typeof d.can_copy_text!=="boolean"||
     typeof d.can_copy_paths!=="boolean")throw Error("Invalid history detail");
- inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
+ inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-limit").textContent=d.preview_truncated?"Preview shortened for responsiveness. Copy restores the original stored content or full available text/paths.":"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
 for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
  if(document.hidden||$(id).disabled||inspected===null||!visibleRows().some(row=>row.id===inspected))throw Error("History item no longer available");
  const reviewed=inspected,epoch=detailEpoch;
