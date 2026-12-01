@@ -1,6 +1,7 @@
 //! Explicit process launches with a monitor-specific initial-position hint.
 //! Windows may ignore the hint for existing instances or apps that choose
-//! their own placement. Never move an unrelated window to emulate success.
+//! their own placement. A bounded fallback only considers an unambiguous
+//! ordinary window of the newly created process; never move unrelated windows.
 //! STARTUPINFO: https://learn.microsoft.com/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfow
 use std::path::Path;
 use opensill_core::Rect;
@@ -92,7 +93,15 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     let ok=unsafe{CreateProcessW(application.as_ptr(),line.as_mut_ptr(),null(),null(),0,
         flags,null(),directory.as_ref().map_or(null(),|p|p.as_ptr()),&startup,&mut process)};
     if ok==0{return Err(std::io::Error::last_os_error().to_string());}
-    unsafe{CloseHandle(process.hThread);CloseHandle(process.hProcess);}
+    unsafe{CloseHandle(process.hThread);}
+    // Keep an owned process handle during bounded GUI placement. A process
+    // that delegates to an existing instance is never followed.
+    use std::os::windows::io::FromRawHandle;
+    let handle=unsafe{std::os::windows::io::OwnedHandle::from_raw_handle(process.hProcess)};
+    if !console{
+        if let Some(point)=position{placement::schedule(handle,process.dwProcessId,point);return Ok(());}
+    }
+    drop(handle);
     Ok(())
 }
 #[cfg(not(windows))]
@@ -117,5 +126,111 @@ mod tests{
             r#""C:\Program Files\tool.exe" "" Привет "a\"b" "C:\my folder\\" -EncodedCommand YWJj"#);
         assert!(command_line(&exe,&["a\0b"]).is_err());
         assert!(command_line(&exe,&[&"a".repeat(32767)]).is_err());
+    }
+}
+
+
+// Some GUI applications ignore STARTF_USEPOSITION. A bounded, process-owned
+// fallback moves only an unambiguous ordinary window, without activation or
+// resizing. Existing instances, elevated/blocked windows, splash/tool windows,
+// minimized/maximized windows, and missing monitors are left alone.
+#[cfg(windows)]
+mod placement{
+    use std::{os::windows::io::{AsRawHandle,OwnedHandle},sync::atomic::{AtomicUsize,Ordering},time::{Duration,Instant}};
+    use windows_sys::Win32::{Foundation::{HWND,LPARAM,POINT,RECT,WAIT_TIMEOUT},
+        Graphics::Gdi::{MonitorFromPoint,MonitorFromWindow,GetMonitorInfoW,MONITORINFO,MONITOR_DEFAULTTONULL},
+        System::Threading::WaitForSingleObject,UI::WindowsAndMessaging::*};
+    static ACTIVE:AtomicUsize=AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot{fn drop(&mut self){ACTIVE.fetch_sub(1,Ordering::AcqRel);}}
+    pub(super) fn schedule(process:OwnedHandle,pid:u32,point:(i32,i32)){
+        if ACTIVE.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<4).then_some(n+1)).is_err(){return;}
+        let slot=Slot;
+        // The owned handle and slot are also dropped if thread creation fails.
+        let _=std::thread::Builder::new().name("launch-placement".into()).spawn(move||{
+            let _slot=slot;
+            place(process,pid,point);
+        });
+    }
+    struct Search{pid:u32,first:HWND,count:u32}
+    unsafe extern "system" fn collect(hwnd:HWND,param:LPARAM)->i32{
+        let search=unsafe{&mut *(param as *mut Search)};
+        let mut pid=0;
+        unsafe{
+            if GetWindowThreadProcessId(hwnd,&mut pid)==0||pid!=search.pid||IsWindowVisible(hwnd)==0
+                ||IsIconic(hwnd)!=0||IsZoomed(hwnd)!=0||!GetWindow(hwnd,GW_OWNER).is_null()
+                ||GetWindowTextLengthW(hwnd)<=0{return 1;}
+            let style=GetWindowLongW(hwnd,GWL_STYLE) as u32;
+            let exstyle=GetWindowLongW(hwnd,GWL_EXSTYLE) as u32;
+            if exstyle&WS_EX_TOOLWINDOW!=0||(style&WS_CAPTION==0&&style&WS_THICKFRAME==0&&exstyle&WS_EX_APPWINDOW==0){return 1;}
+            let mut r:RECT=std::mem::zeroed();
+            if GetWindowRect(hwnd,&mut r)==0||i64::from(r.right)-i64::from(r.left)<160||i64::from(r.bottom)-i64::from(r.top)<100{return 1;}
+            search.count=search.count.saturating_add(1);search.first=hwnd;
+        }
+        1
+    }
+    fn candidate(pid:u32)->Option<(HWND,RECT)>{
+        let mut search=Search{pid,first:std::ptr::null_mut(),count:0};
+        unsafe{
+            if EnumWindows(Some(collect),(&mut search as *mut Search) as LPARAM)==0||search.count!=1{return None;}
+            let mut rect:RECT=std::mem::zeroed();
+            if GetWindowRect(search.first,&mut rect)==0{return None;}
+            Some((search.first,rect))
+        }
+    }
+    fn place(process:OwnedHandle,pid:u32,point:(i32,i32)){
+        if pid==0{return;}
+        let deadline=Instant::now()+Duration::from_secs(2);
+        let mut previous=None;
+        while Instant::now()<deadline{
+            if unsafe{WaitForSingleObject(process.as_raw_handle(),0)}!=WAIT_TIMEOUT{return;}
+            let target=unsafe{MonitorFromPoint(POINT{x:point.0,y:point.1},MONITOR_DEFAULTTONULL)};
+            if target.is_null(){return;}
+            if let Some((hwnd,rect))=candidate(pid){
+                let key=(hwnd,rect.left,rect.top,rect.right,rect.bottom);
+                if previous==Some(key){
+                    unsafe{
+                        // Confirm the same HWND/PID and monitor immediately
+                        // before issuing a non-activating move request.
+                        if WaitForSingleObject(process.as_raw_handle(),0)!=WAIT_TIMEOUT
+                            ||crate::foreground::window_pid(hwnd as isize)!=Some(pid){return;}
+                        if MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL)==target{return;}
+                        let mut info:MONITORINFO=std::mem::zeroed();
+                        info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+                        if GetMonitorInfoW(target,&mut info)==0{return;}
+                        let r=info.rcWork;
+                        let width=i64::from(r.right)-i64::from(r.left);
+                        let height=i64::from(r.bottom)-i64::from(r.top);
+                        let w=i64::from(rect.right)-i64::from(rect.left);
+                        let h=i64::from(rect.bottom)-i64::from(rect.top);
+                        if let Some((x,y))=super::move_origin(r.left,r.top,width,height,w,h){
+                            let _=SetWindowPos(hwnd,std::ptr::null_mut(),x,y,0,0,
+                                SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_ASYNCWINDOWPOS);
+                        }
+                    }
+                    return;
+                }
+                previous=Some(key);
+            }else{previous=None;}
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+#[cfg(any(windows,test))]
+fn move_origin(left:i32,top:i32,width:i64,height:i64,window_width:i64,window_height:i64)->Option<(i32,i32)>{
+    if width<=0||height<=0||window_width<=0||window_height<=0{return None;}
+    let x=i64::from(left)+(width-window_width).clamp(0,48);
+    let y=i64::from(top)+(height-window_height).clamp(0,48);
+    Some((i32::try_from(x).ok()?,i32::try_from(y).ok()?))
+}
+#[cfg(test)]
+mod placement_tests{
+    use super::*;
+    #[test]fn moving_a_new_window_does_not_resize_or_overflow_the_origin(){
+        assert_eq!(move_origin(-1920,-100,1920,1040,800,600),Some((-1872,-52)));
+        assert_eq!(move_origin(100,50,400,300,390,299),Some((110,51)));
+        assert_eq!(move_origin(100,50,400,300,800,600),Some((100,50)));
+        assert_eq!(move_origin(0,0,0,300,1,1),None);
+        assert_eq!(move_origin(i32::MAX,0,200,200,10,10),None);
     }
 }
