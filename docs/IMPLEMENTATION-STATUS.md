@@ -175,3 +175,8 @@ Baseline `9d9055a`, source head `fb29227`. Reject individually oversized history
 ## Initial retention recovery and media/polling checkpoint — 2026-12-01
 
 Baseline `a1ef687`, source head `25c76a2`. Explicit history deletion no longer requires successful initial automatic retention; ordinary reads still enforce it. Reject changed media session targets, isolate background widget errors from action status, and count history write failures. Independent SQLite check passed; 204 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. Two new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Legacy history erasure and document/extension validation checkpoint — 2026-12-01
+
+Baseline `b03c25b`, source head `4761fd9`. Explicit full history clear bypasses legacy decoding and atomically erases both schemas; independent SQLite reproduction passed. Document launch checks the canonical extension and reviewed target. JSON classification no longer unquotes non-path inputs. Failed extension reload invalidates the stale editor. 207 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. Five Rust tests written but not executed, including one Unix-only case. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
