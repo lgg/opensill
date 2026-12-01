@@ -19,13 +19,11 @@ impl MediaState{
     pub fn start(&self,app:tauri::AppHandle){
         let audio=self.clone();let audio_app=app.clone();
         std::thread::spawn(move||{
-            let mut active=false;
             while crate::ensure_running(&audio_app).is_ok(){
                 if !crate::displays::demand(&audio_app).audio{
-                    if active{
-                        let mut worker=audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner());worker.reset();
+                    if let Ok(mut worker)=audio.audio_worker.try_lock(){
+                        worker.reset();
                         let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=None;s.speaker=None;
-                        active=false;
                     }
                     std::thread::sleep(Duration::from_secs(1));continue;
                 }
@@ -34,19 +32,17 @@ impl MediaState{
                     let (muted,speaker)=worker.audio_status().unwrap_or((None,None));
                     let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=muted;s.speaker=speaker;
                 }
-                active=true;std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(2));
             }
             audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
         });
         let media=self.clone();
         std::thread::spawn(move||{
-            let mut active=false;
             while crate::ensure_running(&app).is_ok(){
                 if !crate::displays::demand(&app).media{
-                    if active{
-                        media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
+                    if let Ok(mut worker)=media.media_worker.try_lock(){
+                        worker.reset();
                         media.value.lock().unwrap_or_else(|e|e.into_inner()).media=None;
-                        active=false;
                     }
                     std::thread::sleep(Duration::from_secs(1));continue;
                 }
@@ -55,7 +51,7 @@ impl MediaState{
                     let value=worker.media().ok();
                     media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
                 }
-                active=true;std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(3));
             }
             media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
         });

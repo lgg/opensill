@@ -19,11 +19,11 @@ impl Writer{
         #[cfg(windows)]{
             use crate::worker_ipc::{Client,TransportError};
             let client=self.client.get_or_insert_with(Client::default);
-            client.request_cancellable("--opensill-clipboard-writer",WriteRequest{bundle:value,expected_version},MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3),cancel)
+            client.request_preflight("--opensill-clipboard-writer",WriteRequest{bundle:value,expected_version},MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3),cancel)
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Clipboard write timed out; contents may have changed. Check before retrying.",
                     TransportError::Unavailable=>"Clipboard writer unavailable; retry.",
-                    TransportError::Cancelled=>"Clipboard write cancelled; contents may have changed. Check before retrying.",
+                    TransportError::Cancelled=>"Clipboard write cancelled before dispatch.",
                 }.to_string())?
         }
         #[cfg(not(windows))]{let _=value;Err("Windows adapter only".into())}
@@ -39,7 +39,8 @@ pub fn bundle_checked(value:Bundle,cancel:impl Fn()->bool)->Result<(),String>{
     if writer.write(value,None,cancel)?{Ok(())}else{Err("Clipboard write refused".into())}
 }
 /// Refuse automatic replacement when the native clipboard version changed.
-/// Cancellation is best effort once the native mutation has started.
+/// Revocation is checked before dispatch. After dispatch, do not terminate a
+/// multi-format write solely because the initiating window became hidden.
 pub fn text_if_unchanged_checked(text:&str,expected:Option<crate::clipboard::Version>,cancel:impl Fn()->bool)->Result<bool,String>{
     if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
     if cancel(){return Err("Clipboard write cancelled before dispatch".into());}

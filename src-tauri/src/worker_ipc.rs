@@ -58,18 +58,28 @@ mod native{
             let exe=std::env::current_exe().map_err(|_|TransportError::Unavailable)?;
             self.request_with_cancellable(&exe,&[flag],request,request_limit,response_limit,timeout,cancel)
         }
+        /// Mutating multi-step native operations are checked again after
+        /// worker creation, immediately before dispatch. Once queued they
+        /// finish (or time out); killing during a commit can lose data.
+        pub fn request_preflight(&mut self,flag:&str,request:Req,request_limit:usize,response_limit:usize,timeout:Duration,preflight:impl Fn()->bool)->Result<Res,TransportError>{
+            let exe=std::env::current_exe().map_err(|_|TransportError::Unavailable)?;
+            self.request_with_checks(&exe,&[flag],request,request_limit,response_limit,timeout,preflight,||false)
+        }
         #[cfg(test)]
         fn request_with(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration)->Result<Res,TransportError>{
             self.request_with_cancellable(exe,args,request,request_limit,response_limit,timeout,||false)
         }
         fn request_with_cancellable(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
-            if cancel(){return Err(TransportError::Cancelled);}
+            self.request_with_checks(exe,args,request,request_limit,response_limit,timeout,&cancel,&cancel)
+        }
+        fn request_with_checks(&mut self,exe:&std::path::Path,args:&[&str],request:Req,request_limit:usize,response_limit:usize,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            if preflight(){return Err(TransportError::Cancelled);}
             if timeout.is_zero(){return Err(TransportError::Timeout);}
             let start=std::time::Instant::now();
             if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
             let remaining=timeout.saturating_sub(start.elapsed());
             if remaining.is_zero(){self.session.take();return Err(TransportError::Timeout);}
-            let result=self.session.as_mut().unwrap().request(request,remaining,cancel);
+            let result=self.session.as_mut().unwrap().request(request,remaining,preflight,cancel);
             if result.is_err(){self.session.take();}
             result
         }
@@ -100,8 +110,8 @@ mod native{
             if let Err(e)=started{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
             Ok(Self{child,tx,_job:job})
         }
-        fn request(&mut self,request:Req,timeout:Duration,cancel:impl Fn()->bool)->Result<Res,TransportError>{
-            if cancel(){return Err(TransportError::Cancelled);}
+        fn request(&mut self,request:Req,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
+            if preflight(){return Err(TransportError::Cancelled);}
             let(tx,rx)=mpsc::sync_channel(1);
             self.tx.try_send((request,tx)).map_err(|_|TransportError::Unavailable)?;
             let start=std::time::Instant::now();
@@ -123,6 +133,31 @@ mod native{
     #[cfg(test)]
     mod process_tests{
         use super::*;
+        #[test]
+        fn preflight_only_gate_never_kills_a_dispatched_mutation(){
+            let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let mut client=Client::<u32,u32>::default();
+            let script="$i=[Console]::OpenStandardInput(); $o=[Console]::OpenStandardOutput(); $b=New-Object byte[] 8; $n=0; while($n -lt 8){$k=$i.Read($b,$n,8-$n); if($k -le 0){exit 2}; $n+=$k}; Start-Sleep -Milliseconds 250; $o.Write($b,0,8); $o.Flush()";
+            let args=["-NoLogo","-NoProfile","-NonInteractive","-Command",script];
+            let checks=std::cell::Cell::new(0);
+            let result=client.request_with_checks(&exe,&args,42,128,128,Duration::from_secs(5),||{
+                checks.set(checks.get()+1);checks.get()>2
+            },||false);
+            assert_eq!(result,Ok(42));assert_eq!(checks.get(),2);
+            client.reset();
+        }
+        #[test]
+        fn preflight_rechecks_after_start_before_queue(){
+            let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let mut client=Client::<u32,u32>::default();let checks=std::cell::Cell::new(0);
+            let args=["-NoLogo","-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"];
+            assert_eq!(client.request_with_checks(&exe,&args,42,128,128,Duration::from_secs(5),||{
+                checks.set(checks.get()+1);checks.get()==2
+            },||false),Err(TransportError::Cancelled));
+            assert_eq!(checks.get(),2);assert!(client.session.is_none());
+        }
         #[test]
         fn cancelled_worker_is_discarded_promptly(){
             let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
