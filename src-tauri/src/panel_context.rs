@@ -143,10 +143,10 @@ pub struct PanelContext{
     pub metrics:Option<crate::desktop::Metrics>,
     pub countdown:Option<crate::timer::CountdownStatus>,
 }
-fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool,interactive:bool)->String{
+fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,show_context:bool,interactive:bool,panel:&str,epochs:(u64,u64,u64))->String{
     use std::hash::{Hash,Hasher};
     let mut h=std::collections::hash_map::DefaultHasher::new();
-    snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);interactive.hash(&mut h);
+    snapshot.hash(&mut h);executable.hash(&mut h);target.hash(&mut h);revision.hash(&mut h);show_context.hash(&mut h);interactive.hash(&mut h);panel.hash(&mut h);epochs.hash(&mut h);
     // Local redraw optimization only; this fingerprint is not an authorization token.
     format!("{:016x}",h.finish())
 }
@@ -154,6 +154,10 @@ fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,sho
 pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<String>)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
     let selected=app.state::<SelectionState>();
+    let displays=app.state::<crate::displays::DisplayState>();
+    let display_epoch=displays.topology_generation();
+    let clipboard_epoch=clipboard.generation();
+    let selection_epoch=selected.generation();
     let usable=usable_panel(&app,&window);
     let live=if usable{crate::foreground::target()}else{None};
     let frozen=if usable&&live.is_none(){app.state::<KeyboardContext>().for_panel(&window)}else{None};
@@ -165,7 +169,6 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     if !profile.enabled||!usable{profile.show_context=false;}
     if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
-    let selection_epoch=selected.generation();
     let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
         match &frozen{Some(s)if s.selection_epoch==selected.generation()&&s.policy==policy=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target,policy)}
     }else{None};
@@ -179,8 +182,13 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let target_token=if same{identity}else{executable.clear();None};
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
         else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
-    let snapshot=if app.state::<Preferences>().shared().0.capture_policy()!=policy{Snapshot::empty("capture policy changed")}else{snapshot};
-    let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable);
+    let current_epochs=(clipboard.generation(),selected.generation(),displays.topology_generation());
+    let epochs=(clipboard_epoch,selection_epoch,display_epoch);
+    // Never publish an actionable snapshot assembled across a capture reset or monitor change.
+    let still_usable=still_usable&&current_epochs.2==display_epoch;
+    if current_epochs!=epochs||app.state::<Preferences>().shared().0.capture_policy()!=policy{profile.show_context=false;}
+    let snapshot=if !profile.show_context{Snapshot::empty("context hidden or changed")}else{snapshot};
+    let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable,window.label(),epochs);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
         let call_control=if profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
@@ -316,11 +324,13 @@ mod tests{
     }
     #[test]fn stamp_changes_with_target_and_settings(){
         let s=Snapshot::empty("waiting");
-        let a=stamp(&s,"notepad.exe",Some("1:2"),1,true,true);
-        assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),2,true,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,false,true));
-        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,false));
+        let a=stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",(1,2,3));
+        assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",(1,2,3)));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true,true,"panel-a",(1,2,3)));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),2,true,true,"panel-a",(1,2,3)));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,false,true,"panel-a",(1,2,3)));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,false,"panel-a",(1,2,3)));
+        assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-b",(1,2,3)));
+        for epochs in [(2,2,3),(1,3,3),(1,2,4)]{assert_ne!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",epochs));}
     }
 }

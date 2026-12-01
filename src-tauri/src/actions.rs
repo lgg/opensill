@@ -69,7 +69,7 @@ fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Setting
 /// but never let an approval override these explicit revocations.
 enum ReviewTarget{Custom(String),Builtin(u64)}
 pub(crate) struct ReviewGuard{
-    target:ReviewTarget,policy:u64,selection_epoch:u64,clipboard_epoch:u64,
+    target:ReviewTarget,policy:u64,selection_epoch:u64,clipboard_epoch:u64,display_epoch:u64,
     source:Option<actions::InputSource>,has_payload:bool,
 }
 fn review_policy(settings:&opensill_core::settings::Settings,panel:&str,key:&str,policy:u64)->Result<(),String>{
@@ -92,6 +92,7 @@ impl ReviewGuard{
         Self{target,policy:app.state::<Preferences>().shared().0.capture_policy(),
             selection_epoch:app.state::<crate::selection::SelectionState>().generation(),
             clipboard_epoch:app.state::<crate::clipboard::ClipboardState>().generation(),
+            display_epoch:app.state::<crate::displays::DisplayState>().topology_generation(),
             source:None,has_payload:false}
     }
     pub(crate) fn bind_snapshot(&mut self,snapshot:&crate::clipboard::Snapshot){
@@ -101,6 +102,7 @@ impl ReviewGuard{
     pub(crate) fn check(&self,app:&AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
         crate::ensure_running(app)?;
         if app.get_webview_window(window.label()).is_none(){return Err("Source panel closed; choose the action again".into());}
+        if app.state::<crate::displays::DisplayState>().topology_generation()!=self.display_epoch{return Err("Monitor configuration changed; choose the action again".into());}
         let (settings,revision)=app.state::<Preferences>().shared();
         match &self.target{
             ReviewTarget::Custom(key)=>review_policy(&settings,window.label(),key,self.policy)?,
