@@ -9,6 +9,12 @@ const privateDraft=Object.fromEntries(privateFields.map(id=>[id,""]));
 let concealed=!!document.hidden,statusMessage="",keyMessage=$("key-status").textContent,seedDraftEdited=false;
 function field(id){return concealed?privateDraft[id]:$(id).value;}
 function setField(id,value){privateDraft[id]=value;if(!concealed)$(id).value=value;}
+function utf8Size(value){let bytes=0;for(const char of value){const code=char.codePointAt(0);bytes+=code<=0x7f?1:code<=0x7ff?2:code<=0xffff?3:4;}return bytes;}
+function inputBudget(){
+ const instruction=utf8Size(field("instruction")),text=utf8Size(field("text"));
+ $("input-budget").textContent=concealed?"":instruction+" / 4096 instruction bytes · "+text+" / 65536 text bytes";
+ return instruction<=4096&&text<=65536;
+}
 function status(message){statusMessage=message;if(!concealed)$("status").textContent=message;}
 function keyStatus(message){keyMessage=message;if(!concealed)$("key-status").textContent=message;}
 function editorIdentity(){if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");return editorToken;}
@@ -46,6 +52,8 @@ function updateControls(){
  for(const id of controls)$(id).disabled=busy||concealed;
  for(const id of ["store","delete","check-key","run","save"])$(id).disabled=busy||concealed||loadedProvider!==$("provider").value||editorToken===null;
  $("copy").disabled=busy||concealed||resultToken===null;
+ $("clear-key").disabled=busy||concealed||!$("key").value;
+ inputBudget();
  $("cancel-ai").disabled=concealed||activeRequest===null||cancelPending;
  $("retry-editor").hidden=editorToken!==null;
  $("retry-editor").disabled=busy||concealed||editorToken!==null;
@@ -74,13 +82,15 @@ $("provider").addEventListener("change",()=>run(async()=>{
  if((dirtyConfig()||$("key").value)&&!window.confirm("Switch provider and discard unsaved endpoint/model changes and typed key?")){$("provider").value=loadedProvider;return;}
  await loadProvider(next);
 }));
-for(const id of ["model","instruction","text"])$(id).addEventListener("input",()=>{if(!concealed){if(editorToken===null&&id!=="model")seedDraftEdited=true;invalidateResult();}});
-$("endpoint").addEventListener("input",()=>{if(!concealed){$("key").value="";credentialUnknown();invalidateResult();}});
+for(const id of ["model","instruction","text"])$(id).addEventListener("input",()=>{if(!concealed){if(editorToken===null&&id!=="model")seedDraftEdited=true;invalidateResult();inputBudget();}});
+$("key").addEventListener("input",updateControls);
+$("clear-key").addEventListener("click",()=>{if(busy||concealed)return;$("key").value="";updateControls();status("Typed key cleared; stored credentials unchanged");});
+$("endpoint").addEventListener("input",()=>{if(!concealed){$("key").value="";credentialUnknown();invalidateResult();updateControls();}});
 $("reload-provider").addEventListener("click",()=>run(async()=>{
  if(loadedProvider!==null&&!window.confirm("Reload provider settings and discard unsaved endpoint/model changes and typed key?"))return;
  await loadProvider(loadedProvider===null?null:$("provider").value,true);
 }));
-$("preset").addEventListener("change",()=>{if(!concealed){if(editorToken===null)seedDraftEdited=true;setField("instruction",$("preset").value);invalidateResult();}});
+$("preset").addEventListener("change",()=>{if(!concealed){if(editorToken===null)seedDraftEdited=true;setField("instruction",$("preset").value);invalidateResult();inputBudget();}});
 $("store").addEventListener("click",()=>run(async()=>{
  const key=$("key").value;
  // Keep the password field available for retry on a failed credential
@@ -96,14 +106,16 @@ $("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delet
 $("run").addEventListener("click",()=>run(async()=>{
  if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");
  const reviewed=config(),instruction=field("instruction"),text=field("text");
+ if($("key").value)throw Error("Store or clear the typed API key before sending; requests use only stored credentials");
  if(!reviewed.model.trim())throw Error("Configure a model first");
+ if(!inputBudget())throw Error("Instruction or text exceeds the UTF-8 byte limit");
  if(!instruction.trim()||!text.trim()||instruction.includes("\0")||text.includes("\0"))throw Error("Enter nonblank instruction and text without NUL");
  status("Waiting for confirmation / response…");invalidateResult();const epoch=resultEpoch;
  const requestId=editorToken+":"+(++requestCounter);activeRequest=requestId;cancelPending=false;updateControls();
  try{
   const result=await invoke("ai_run",{config:reviewed,instruction,text,editorToken,requestId});
   if(epoch!==resultEpoch){status("Input changed or cancelled; previous response discarded");return;}
-  if(result?.token!==requestId||typeof result.text!=="string"||!result.text.trim())throw Error("No usable response");
+  if(result?.token!==requestId||typeof result.text!=="string"||!result.text.trim()||result.text.includes("\0")||utf8Size(result.text)>256*1024)throw Error("No usable response");
   resultToken=result.token;setField("result",result.text);status("Response received");
  }finally{activeRequest=null;cancelPending=false;updateControls();}
 }));

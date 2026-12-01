@@ -1393,6 +1393,12 @@ async function aiSmoke(page){
  nodes.get("result").value="answer\nnext";await nodes.get("copy").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_copy_result"&&c.args.expectedToken===lastRequest)&&!calls.some(c=>c.cmd==="copy_text"),"AI result copy was not bound to native result identity");
  unknownCopy=true;await nodes.get("copy").click();await settle();ensure(nodes.get("copy").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown copy acknowledgement appeared successful");unknownCopy=false;
+ nodes.get("key").value="unsaved replacement";await nodes.get("key").events.input();
+ const beforeKey=calls.filter(c=>c.cmd==="ai_run").length;await nodes.get("run").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="ai_run").length===beforeKey&&nodes.get("status").textContent.includes("Store or clear"),"request ignored a typed replacement key");
+ await nodes.get("clear-key").click();ensure(nodes.get("key").value===""&&!calls.some(c=>c.cmd==="ai_delete_key"),"clearing typed key deleted stored credentials");
+ nodes.get("instruction").value="я".repeat(2049);await nodes.get("instruction").events.input();await nodes.get("run").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="ai_run").length===beforeKey&&nodes.get("input-budget").textContent.includes("4098 / 4096")&&nodes.get("status").textContent.includes("byte limit"),"multibyte instruction bypassed native-size preflight");nodes.get("instruction").value="Translate";
  const beforeBlank=calls.filter(c=>c.cmd==="ai_run").length;nodes.get("instruction").value=" ";await nodes.get("run").click();await settle();ensure(calls.filter(c=>c.cmd==="ai_run").length===beforeBlank&&nodes.get("status").textContent.includes("nonblank"),"blank instruction reached provider");nodes.get("instruction").value="Translate";
  holdRun=true;const pending=nodes.get("run").click();await settle();
  nodes.get("text").value="changed input";await nodes.get("text").events.input();
@@ -1437,7 +1443,9 @@ async function aiSmoke(page){
  ensure(calls.filter(c=>c.cmd==="ai_key_status").every(c=>c.args.editorToken==="7"),"credential status not bound to editor");
  await nodes.get("delete").click();await settle();
  ensure(calls.some(c=>c.cmd==="ai_delete_key"&&c.args.editorToken==="7"),"credential deletion lost editor identity");
- nodes.get("text").value="unsaved private draft";nodes.get("instruction").value="unsaved instruction";nodes.get("key").value="unsaved secret";
+ nodes.get("text").value="unsaved private draft";nodes.get("instruction").value="unsaved instruction";
+ nodes.get("key").value="unsaved secret";await nodes.get("key").events.input();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();
+ ensure(nodes.get("key").value===""&&nodes.get("status").textContent.includes("cleared"),"hide/reveal retained typed key");
  holdRun=true;const minimized=nodes.get("run").click();await settle();
  const minimizedId=lastRequest;
  document.hidden=true;document.events.visibilitychange();
