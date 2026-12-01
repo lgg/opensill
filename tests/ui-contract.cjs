@@ -634,11 +634,11 @@ async function settingsSmoke(page){
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
- let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics,monitorInventory=null,holdDisplays=false,resolveDisplays;
+ let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics,monitorInventory=null,holdDisplays=false,resolveDisplays,malformed=false,holdSave=false,resolveSave;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-   if(cmd==="get_settings_editor")return {value:{...clone(value),ai:{endpoint:"private"},actions:[{secret:"private"}],quick_apps:[]},token,persistence_available:persistence};
+   if(cmd==="get_settings_editor")return {value:{...clone(value),...(malformed?{default_profile:{}}:{}),ai:{endpoint:"private"},actions:[{secret:"private"}],quick_apps:[]},token,persistence_available:persistence};
    if(cmd==="display_info"){if(failLoad)throw Error("display inventory unavailable");if(holdDisplays)return new Promise(r=>resolveDisplays=r);return monitorInventory??[{id:"panel-test",name:"Display",x:-1920,y:-100,width:1920,height:1080,work_x:-1920,work_y:-100,work_width:1920,work_height:1040,scale:1.5,focused:true,panel_status:"visible"}];}
-   if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");return "next";}
+   if(cmd==="save_settings"){if(fail)throw Error("Panel settings changed elsewhere");if(holdSave)return new Promise(r=>resolveSave=r);return "next";}
    if(cmd==="choose_setting_path"){if(pickerFailure)throw Error("Path picker unavailable");if(pickerResult==="pending")return new Promise(r=>pickerResolve=r);return pickerResult;}
    if(cmd==="diagnostics"){if(holdDiagnostics)return new Promise(r=>resolveDiagnostics=r);if(failDiagnostics)throw Error("Diagnostics unavailable");return {status:"ok"};}
  }}},confirm:()=>true};
@@ -690,6 +690,15 @@ async function settingsSmoke(page){
  await nodes.get("reset-profile").click();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(Object.keys(calls.filter(c=>c.cmd==="save_settings").at(-1).args.value.profiles).length===0,"reset created another override");
+ nodes.get("thickness").value="150";nodes.get("copy-target").value="panel-new";await nodes.get("copy-profile").click();
+ nodes.get("profile").value="panel-new";await nodes.get("profile").events.change();ensure(nodes.get("thickness").value===150,"copied profile not applied to destination draft");
+ await nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down").click();
+ ensure(nodes.get("widget-order").children[0].children[0].textContent==="custom","widget reorder failed");
+ await nodes.get("reset-widget-order").click();ensure(nodes.get("widget-order").children[0].children[0].textContent==="desktop","default order not restored");
+ nodes.get("thickness").value="0";nodes.get("profile").value="";await nodes.get("profile").events.change();ensure(nodes.get("profile").value==="panel-new"&&nodes.get("status").textContent.includes("Invalid profile"),"invalid draft lost during profile switch");
+ nodes.get("thickness").value="160";nodes.get("autohide").checked=true;nodes.get("reserve_space").checked=true;const invalidSave=calls.filter(c=>c.cmd==="save_settings").length;await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===invalidSave,"mutually exclusive settings dispatched");
+ nodes.get("reserve_space").checked=false;
+ holdSave=true;const pendingSave=nodes.get("form").events.submit({preventDefault(){}});await settle();ensure(nodes.get("reload-settings").disabled,"pending save allowed reload");document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveSave("recovered");await pendingSave;holdSave=false;ensure(!nodes.get("editor-fields").disabled&&nodes.get("status").textContent!=="Saved","obsolete save status published");
  fail=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(nodes.get("status").textContent.includes("changed elsewhere"),"stale settings conflict not surfaced");
  ensure(!nodes.get("editor-fields").disabled,"editor stayed disabled after conflict");
@@ -710,6 +719,7 @@ async function settingsSmoke(page){
  ensure(calls.filter(c=>c.cmd==="save_settings").length===oldCount,"failed reload dispatched obsolete settings");
  failLoad=false;await nodes.get("reload-settings").click();await settle();
  ensure(!nodes.get("editor-fields").disabled&&!nodes.get("save-settings").disabled,"settings reload did not recover");
+ malformed=true;await nodes.get("reload-settings").click();await settle();ensure(nodes.get("editor-fields").disabled&&nodes.get("widget-order").children.length===0,"malformed settings snapshot left actionable profile");malformed=false;
  persistence=false;await nodes.get("reload-settings").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"invalid settings left editable");
  ensure(nodes.get("status").textContent.includes("repair the file"),"invalid settings repair instructions missing");
