@@ -79,8 +79,8 @@ fn valid_ocr_size(size:u64)->bool{size>0&&size<=100*1024*1024}
 pub fn ocr(path:&std::path::Path,language:Option<&str>)->Result<String,String>{
     use windows::{core::HSTRING,Storage::{StorageFile,FileAccessMode},Graphics::Imaging::{BitmapDecoder,BitmapPixelFormat,BitmapAlphaMode},Media::Ocr::OcrEngine};
     // Revalidate inside the isolated worker, not only in the requesting UI process.
-    if !crate::local_path::existing(path)||!path.is_file(){return Err("Image is not an existing local file".into());}
-    if !valid_ocr_size(std::fs::metadata(path).map_err(|e|e.to_string())?.len()){return Err("Image is empty or exceeds 100 MB".into());}
+    let path=crate::local_path::resolved_file(path)?;
+    if !valid_ocr_size(std::fs::metadata(&path).map_err(|e|e.to_string())?.len()){return Err("Image is empty or exceeds 100 MB".into());}
     let _com=Com::init()?;
     let engine=if let Some(tag)=language{
         if !valid_ocr_language(tag){return Err("Invalid OCR language tag".into());}
@@ -88,7 +88,8 @@ pub fn ocr(path:&std::path::Path,language:Option<&str>)->Result<String,String>{
         if !OcrEngine::IsLanguageSupported(&language).map_err(|e|e.to_string())?{return Err("Selected Windows OCR language is not installed; reload languages".into());}
         OcrEngine::TryCreateFromLanguage(&language).map_err(|_|"Cannot create the selected Windows OCR recognizer")?
     }else{OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_|"Install a Windows OCR language pack")?};
-    let file=StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_string_lossy().as_ref())).and_then(|v|v.join()).map_err(|e|e.to_string())?;
+    let path_text=path.to_str().ok_or("Unsupported path encoding")?;
+    let file=StorageFile::GetFileFromPathAsync(&HSTRING::from(path_text)).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let stream=file.OpenAsync(FileAccessMode::Read).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     // Inspect the actual opened WinRT stream, not just the earlier path.
     let size=stream.Size().map_err(|e|e.to_string())?;

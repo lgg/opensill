@@ -48,10 +48,9 @@ pub fn checked_directory(path:&Path)->Result<PathBuf,String>{
     if !actual.is_dir(){return Err("Local directory is unavailable".into());}
     Ok(actual)
 }
-/// Convert a verified canonical local directory into ordinary drive syntax
-/// for operations whose returned paths must also be accepted by our UI.
-pub fn resolved_directory(path:&Path)->Result<PathBuf,String>{
-    let canonical=checked_directory(path)?;
+/// Convert a verified canonical local path into ordinary drive syntax for
+/// WinRT/Shell APIs that may not accept the verbatim prefix.
+fn ordinary_path(canonical:&Path)->Result<PathBuf,String>{
     #[cfg(windows)]
     let resolved={
         use std::path::{Component,Prefix};
@@ -66,8 +65,23 @@ pub fn resolved_directory(path:&Path)->Result<PathBuf,String>{
         result
     };
     #[cfg(not(windows))]
-    let resolved=canonical.clone();
+    let resolved=canonical.to_owned();
+    Ok(resolved)
+}
+pub fn resolved_directory(path:&Path)->Result<PathBuf,String>{
+    let canonical=checked_directory(path)?;
+    let resolved=ordinary_path(&canonical)?;
     if checked_directory(&resolved)?!=canonical{return Err("Resolved directory changed; retry".into());}
+    Ok(resolved)
+}
+/// The ordinary path must resolve to the same existing regular file as the
+/// reviewed alias. This reduces junction retargeting exposure but is not
+/// an atomic filesystem lock against concurrent changes.
+pub fn resolved_file(path:&Path)->Result<PathBuf,String>{
+    let canonical=canonical_local(path)?;
+    if !canonical.is_file(){return Err("Local file is unavailable".into());}
+    let resolved=ordinary_path(&canonical)?;
+    if canonical_local(&resolved)?!=canonical||!resolved.is_file(){return Err("Resolved file changed; retry".into());}
     Ok(resolved)
 }
 #[derive(Debug,PartialEq,Eq)]
@@ -215,6 +229,28 @@ mod review_tests{
 #[cfg(test)]
 mod resolved_directory_tests{
     use super::*;
+    #[test]fn resolved_file_is_ordinary_existing_and_not_directory(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("input.png");std::fs::write(&file,b"fixture").unwrap();
+        let actual=resolved_file(&file).unwrap();
+        assert_eq!(canonical_local(&actual).unwrap(),canonical_local(&file).unwrap());
+        assert!(resolved_file(dir.path()).is_err());
+        assert!(resolved_file(&dir.path().join("missing.png")).is_err());
+        #[cfg(windows)]
+        assert!(drive(&actual,false).is_some());
+    }
+    #[cfg(unix)]
+    #[test]fn resolved_file_uses_target_instead_of_mutable_alias(){
+        let dir=tempfile::tempdir().unwrap();
+        let target=dir.path().join("actual.png");std::fs::write(&target,b"first").unwrap();
+        let alias=dir.path().join("alias.png");std::os::unix::fs::symlink(&target,&alias).unwrap();
+        let actual=resolved_file(&alias).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        let replacement=dir.path().join("other.png");std::fs::write(&replacement,b"other").unwrap();
+        std::os::unix::fs::symlink(&replacement,&alias).unwrap();
+        assert_eq!(std::fs::read(&actual).unwrap(),b"first");
+        assert_ne!(resolved_file(&alias).unwrap(),actual);
+    }
     #[test]fn resolved_directory_is_an_ordinary_local_path_to_the_reviewed_target(){
         let dir=tempfile::tempdir().unwrap();
         let resolved=resolved_directory(dir.path()).unwrap();

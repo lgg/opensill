@@ -470,10 +470,11 @@ pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected
         let mut result=ocr_batch_until(paths,|path|{
             if cancelled(){return Err("Image window closed; OCR cancelled".into());}
             ocr_timeout(start.elapsed())?;
-            if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
-            if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
+            let actual=crate::local_path::resolved_file(path)?;
+            let len=std::fs::metadata(&actual).map_err(|e|e.to_string())?.len();
+            if len==0||len>100*1024*1024{return Err("Image is empty or exceeds 100 MB".into());}
             let timeout=ocr_timeout(start.elapsed())?;
-            let text=worker.ocr(path,language.as_deref(),timeout,&cancelled)?;
+            let text=worker.ocr(&actual,language.as_deref(),timeout,&cancelled)?;
             ocr_timeout(start.elapsed())?;
             Ok(text)
         },&cancelled);
