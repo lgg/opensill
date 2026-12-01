@@ -639,15 +639,17 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
+ let holdProcess=false,resolveProcess,holdOcr=false,resolveOcr;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
- if(cmd==="recognize_images")return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
+ if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};}
+ if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
- if(cmd==="process_images")return {saved:["output.png"],failed:[],cancelled:false};
+ if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],failed:[],cancelled:false};}
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
@@ -710,6 +712,21 @@ async function filesSmoke(page){
  ensure(nodes.get("ocr-language").value===""&&nodes.get("ocr-language-status").textContent.includes("Previous language unavailable"),"removed language not surfaced");
  await nodes.get("ocr").click();await settle();
  ensure(calls.filter(c=>c.cmd==="recognize_images").at(-1).args.language===null,"automatic OCR mode not passed");
+ holdProcess=true;
+ const processing=nodes.get("form").events.submit({preventDefault(){}});await settle();
+ const active=calls.filter(c=>c.cmd==="process_images").at(-1).args;
+ ensure(!nodes.get("cancel-operation").disabled&&nodes.get("controls").disabled,"cancel unavailable during processing");
+ await nodes.get("cancel-operation").click();await settle();
+ ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
+ resolveProcess({saved:["partial.png"],failed:[],cancelled:true});await processing;await settle();holdProcess=false;
+ ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
+ holdOcr=true;const ocrPending=nodes.get("ocr").click();await settle();
+ const currentOcr=calls.filter(c=>c.cmd==="recognize_images").at(-1).args;
+ ensure(currentOcr.operationId!==active.operationId&&!nodes.get("cancel-operation").disabled,"OCR reused earlier operation identity");
+ await nodes.get("cancel-operation").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="cancel_image_operation").at(-1).args.operationId===currentOcr.operationId,"OCR cancel targeted old job");
+ resolveOcr({text:"partial recognition",token:"partial",recognized:1,empty:0,failed:[],cancelled:true});await ocrPending;await settle();
+ ensure(nodes.get("status").textContent.startsWith("Cancelled · 1 recognized")&&!nodes.get("copy-ocr").disabled,"cancelled OCR did not retain completed recognition");
  return tally.count();
 }
 async function panelRaceSmoke(page){

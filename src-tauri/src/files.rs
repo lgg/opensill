@@ -1,10 +1,46 @@
-use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex}};
+use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 use opensill_core::images;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
-pub struct Files(Mutex<FileBatch>,crate::utility::Busy);
+pub struct Files(Mutex<FileBatch>,crate::utility::Busy,Operations);
+/// Cancellation is independent of the utility lease. Exact IDs prevent
+/// delayed cancellation from stopping a later operation.
+#[derive(Clone,Default)]
+struct Operations(Arc<Mutex<Option<(String,Arc<AtomicBool>)>>>);
+struct Operation{owner:Operations,id:String,cancelled:Arc<AtomicBool>}
+impl Operations{
+    fn begin(&self,revision:&str,id:&str)->Result<Operation,String>{
+        let suffix=id.strip_prefix(revision).and_then(|s|s.strip_prefix(':')).ok_or("Invalid image operation identity")?;
+        if id.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid image operation identity".into());}
+        let mut slot=self.0.lock().map_err(|_|"Image operation unavailable")?;
+        if slot.is_some(){return Err("Another image operation is active".into());}
+        let cancelled=Arc::new(AtomicBool::new(false));
+        *slot=Some((id.to_owned(),cancelled.clone()));
+        Ok(Operation{owner:self.clone(),id:id.to_owned(),cancelled})
+    }
+    fn cancel(&self,id:&str)->bool{
+        let slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        if let Some((_,flag))=slot.as_ref().filter(|(active,_)|active==id){
+            flag.store(true,Ordering::Release);true
+        }else{false}
+    }
+}
+impl Operation{
+    fn cancelled(&self)->bool{self.cancelled.load(Ordering::Acquire)}
+}
+impl Drop for Operation{
+    fn drop(&mut self){
+        let mut slot=self.owner.0.lock().unwrap_or_else(|e|e.into_inner());
+        if slot.as_ref().is_some_and(|(active,_)|active==&self.id){*slot=None;}
+    }
+}
+#[tauri::command]
+pub fn cancel_image_operation(window:tauri::WebviewWindow,state:tauri::State<'_,Files>,operation_id:String)->Result<bool,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can cancel its operation".into());}
+    Ok(state.2.cancel(&operation_id))
+}
 impl Files{
     pub fn clear(&self){
         let mut batch=self.0.lock().unwrap_or_else(|e|e.into_inner());
@@ -94,23 +130,31 @@ pub struct FileFailure{file:String,error:String}
 #[derive(Default,Serialize)]
 pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool}
 #[tauri::command]
-pub async fn process_images(app:AppHandle,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String)->Result<ImageOutput,String>{
+pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String,operation_id:String)->Result<ImageOutput,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can process its batch".into());}
     let bounds=if resize_enabled{images::validate_resize(width,height)?;Some((width,height))}else{None};
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
+    let operation=app.state::<Files>().2.begin(&expected_token,&operation_id)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let batch=app.state::<Files>().checked(&expected_token)?;let paths=&batch.paths;
+        if operation.cancelled(){return Ok(ImageOutput{cancelled:true,..Default::default()});}
         if paths.is_empty(){return Err("Choose images first".into());}
         if !matches!(format.as_str(),"jpg"|"png"|"webp"|"bmp"|"pdf"){return Err("Unsupported format".into());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
-        if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
+        let reviewed_folder=crate::local_path::checked_directory(&folder)?;
         // The folder picker can outlive the image utility. Do not start writing
         // a batch that was cleared while the dialog was open.
         app.state::<Files>().checked(&expected_token)?;
         let state=app.state::<Files>();
-        let current=||ensure_batch_revision(state.revision()?,batch.revision);
+        let cancelled=||operation.cancelled()||state.revision().ok()!=Some(batch.revision);
+        let current=||{
+            if cancelled(){return Err("Image processing cancelled".into());}
+            if crate::local_path::checked_directory(&folder)?!=reviewed_folder{return Err("Output directory changed; choose it again".into());}
+            Ok(())
+        };
         let mut output=ImageOutput::default();
         if format=="pdf"{
             let pages=paths.iter().map(|p|{
@@ -118,12 +162,17 @@ pub async fn process_images(app:AppHandle,format:String,resize_enabled:bool,widt
                 if !local(p)||!p.is_file(){return Err(format!("Image no longer available locally: {}",p.display()));}
                 images::load(p).and_then(|img|images::prepare(img,bounds)).map_err(|e|format!("{}: {e}",p.display()))
             });
-            let bytes=images::pdf_iter(paths.len(),pages,quality)?;
-            output.saved.push(write_new_checked(&folder,"OpenSill","pdf",&bytes,&current)?);
+            let result=images::pdf_iter(paths.len(),pages,quality).and_then(|bytes|write_new_checked(&folder,"OpenSill","pdf",&bytes,&current));
+            match result{
+                Ok(path)=>output.saved.push(path),
+                Err(_) if cancelled()=>output.cancelled=true,
+                Err(error)=>return Err(error),
+            }
         }else{
             for p in paths {
-                if current().is_err(){output.cancelled=true;break;}
+                if cancelled(){output.cancelled=true;break;}
                 let result=(||->Result<String,String>{
+                    current()?;
                     if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
                     let img=images::prepare(images::load(p)?,bounds)?;
                     let bytes=images::encode(&img,&format,quality)?;
@@ -132,7 +181,7 @@ pub async fn process_images(app:AppHandle,format:String,resize_enabled:bool,widt
                 })();
                 match result{
                     Ok(path)=>output.saved.push(path),
-                    Err(_) if current().is_err()=>{output.cancelled=true;break;}
+                    Err(_) if cancelled()=>{output.cancelled=true;break;}
                     Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error}),
                 }
             }
@@ -200,7 +249,7 @@ mod tests{
 }
 
 #[derive(Default,Serialize)]
-pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>,token:Option<String>}
+pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>,token:Option<String>,cancelled:bool}
 const OCR_LIMIT:usize=256*1024;
 fn ocr_timeout(elapsed:std::time::Duration)->Result<std::time::Duration,String>{
     use std::time::Duration;
@@ -208,9 +257,14 @@ fn ocr_timeout(elapsed:std::time::Duration)->Result<std::time::Duration,String>{
     if remaining.is_zero(){return Err("OCR batch time budget exceeded; process remaining images separately".into());}
     Ok(remaining.min(Duration::from_secs(30)))
 }
-fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,String>)->OcrOutput{
+#[cfg(test)]
+fn ocr_batch(paths:&[PathBuf],recognize:impl FnMut(&Path)->Result<String,String>)->OcrOutput{
+    ocr_batch_until(paths,recognize,||false)
+}
+fn ocr_batch_until(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,String>,cancelled:impl Fn()->bool)->OcrOutput{
     let mut output=OcrOutput::default();
     for path in paths{
+        if cancelled(){output.cancelled=true;break;}
         let result=recognize(path).and_then(|recognized|{
             if recognized.contains('\0'){return Err("OCR returned text with an embedded NUL".into());}
             if recognized.trim().is_empty(){return Ok(None);}
@@ -218,6 +272,7 @@ fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,Str
             if section.len()>OCR_LIMIT.saturating_sub(output.text.len()){return Err("Combined OCR output exceeds limit".into());}
             Ok(Some(section))
         });
+        if cancelled(){output.cancelled=true;break;}
         match result{
             Ok(Some(section))=>{output.text.push_str(&section);output.recognized+=1;}
             Ok(None)=>output.empty+=1,
@@ -236,17 +291,19 @@ pub async fn ocr_languages(app:AppHandle,window:tauri::WebviewWindow)->Result<Ve
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,language:Option<String>)->Result<OcrOutput,String>{
+pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,language:Option<String>,operation_id:String)->Result<OcrOutput,String>{
     if window.label()!="utility-files"{return Err("Only the image window can request OCR".into());}
     if language.as_deref().is_some_and(|tag|!crate::winrt::valid_ocr_language(tag)){return Err("Invalid OCR language".into());}
     let lease=app.state::<Files>().1.acquire()?;
+    let operation=app.state::<Files>().2.begin(&expected_token,&operation_id)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let (batch,token)=app.state::<Files>().begin_ocr(&expected_token)?;let paths=&batch.paths;
         let mut worker=crate::winrt_worker::Worker::default();
         let start=std::time::Instant::now();
-        let cancelled=||app.state::<Files>().revision().ok()!=Some(batch.revision);
-        let mut result=ocr_batch(paths,|path|{
+        let stale=||app.state::<Files>().revision().ok()!=Some(batch.revision);
+        let cancelled=||operation.cancelled()||stale();
+        let mut result=ocr_batch_until(paths,|path|{
             if cancelled(){return Err("Image window closed; OCR cancelled".into());}
             ocr_timeout(start.elapsed())?;
             if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
@@ -255,8 +312,9 @@ pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected
             let text=worker.ocr(path,language.as_deref(),timeout,&cancelled)?;
             ocr_timeout(start.elapsed())?;
             Ok(text)
-        });
-        if cancelled(){return Err("Image window closed; OCR cancelled".into());}
+        },&cancelled);
+        if stale(){return Err("Image window closed; OCR cancelled".into());}
+        result.cancelled|=operation.cancelled();
         app.state::<Files>().publish_ocr(&token,&result.text)?;
         result.token=Some(token);Ok(result)
     }).await.map_err(|e|e.to_string())?
@@ -637,5 +695,34 @@ mod batch_edit_tests{
         assert!(next.files.is_empty());assert!(path.exists());assert!(state.0.lock().unwrap()._temp.is_none());
         assert!(state.checked(&next.token).is_err());
         drop(dir);assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests{
+    use super::*;
+    #[test]fn delayed_cancel_does_not_affect_a_new_operation(){
+        let state=Operations::default();
+        assert!(state.begin("1","2:1").is_err());
+        assert!(state.begin("1","1:").is_err());
+        let first=state.begin("1","1:1").unwrap();
+        assert!(state.begin("1","1:2").is_err());
+        assert!(!state.cancel("1:2"));assert!(!first.cancelled());
+        assert!(state.cancel("1:1"));assert!(first.cancelled());
+        drop(first);
+        let second=state.begin("1","1:2").unwrap();
+        assert!(!state.cancel("1:1"));assert!(!second.cancelled());
+        drop(second);assert!(!state.cancel("1:2"));
+    }
+    #[test]fn cancelled_ocr_preserves_completed_pages_and_discards_in_flight_result(){
+        let count=std::cell::Cell::new(0);
+        let paths=["a.png","b.png","c.png"].map(PathBuf::from);
+        let result=ocr_batch_until(&paths,|_|{
+            count.set(count.get()+1);
+            Ok(format!("result-{}",count.get()))
+        },||count.get()>=2);
+        assert!(result.cancelled);assert_eq!(result.recognized,1);
+        assert_eq!(count.get(),2);assert!(result.text.contains("result-1"));
+        assert!(!result.text.contains("result-2"));assert!(result.failed.is_empty());
     }
 }
