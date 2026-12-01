@@ -42,3 +42,22 @@ mod tests{
         assert!(response(&vec![b' ';LIMIT+1]).is_err());
     }
 }
+
+#[cfg(test)]
+mod example_tests{
+    use super::*;
+    #[test]fn checked_in_example_manifest_matches_protocol(){
+        use crate::actions::{Action,Manifest,RuleSample,InputSource,preview_rule};
+        let m:Manifest=serde_json::from_str(include_str!("../../../examples/plugins/rpc-example.json")).unwrap();
+        m.validate_authoring().unwrap();assert!(!m.enabled);
+        let sample=RuleSample{text:"Привет".into(),executable:"editor.exe".into(),files:vec![],source:Some(InputSource::Selection),image:false};
+        assert_eq!(preview_rule(&m.actions[0],&sample).unwrap().plan.unwrap()["method"],"transform");
+        assert!(!preview_rule(&m.actions[1],&sample).unwrap().matches);
+        let files=RuleSample{text:String::new(),files:vec!["C:/a.txt".into()],source:Some(InputSource::Clipboard),..sample};
+        assert!(preview_rule(&m.actions[1],&files).unwrap().matches);
+        for rule in &m.actions{
+            let Action::Rpc{method,..}=&rule.action else{panic!("expected RPC")};
+            assert!(request(method,&files.text,&files.executable,&files.files).is_ok());
+        }
+    }
+}

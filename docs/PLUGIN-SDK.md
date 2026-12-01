@@ -60,3 +60,5 @@ The reference Python process in [rpc-example.py](../examples/plugins/rpc-example
 [RPC manifest example](../examples/plugins/rpc-example.json) is disabled and points to an illustrative local executable, not an installed binary. To use it, build/package the Python example as a Windows executable using your own trusted development tools, replace both executable paths with the actual absolute local .exe path, import the manifest, inspect its rules and explicitly enable/save it. No Python runtime or packaging tool is installed or bundled by OpenSill. This example is not a security sandbox.
 
 The protocol example can be exercised independently with Python 3 (no dependencies). Host matching, sample preview and dispatch use the same Rust RPC request encoder and size checks. HTTP matching and dispatch likewise use the same exact native consent text and destination planner.
+
+Run the dependency-free example checks locally with `python examples/plugins/test_rpc_example.py -v`. The Rust core tests also load the checked-in manifest and validate its trigger and protocol plans. These checks do not install the plugin or execute any external service.
