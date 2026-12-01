@@ -66,11 +66,14 @@ pub struct Settings {
     pub ai_profiles:BTreeMap<crate::ai::Provider,crate::ai::AiConfig>,
     pub shortcut:String,
     pub excluded_apps:Vec<String>,
+    /// Capture policy at application startup. Runtime pause/resume is independent.
+    pub clipboard_on_startup:bool,
+    pub selection_on_startup:bool,
     pub disabled_builtin_groups:Vec<crate::builtins::Group>,
     pub extra_translation_languages:Vec<String>,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),shortener:Default::default(),terminal_directory:String::new(),history_policy:HistoryPolicy::default(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
+    fn default() -> Self { Self { mode:Mode::Mirrored,default_profile:Profile::default(),profiles:BTreeMap::new(),translation_language:"ru".into(),browser:String::new(),shortener:Default::default(),terminal_directory:String::new(),history_policy:HistoryPolicy::default(),actions:Vec::new(),quick_apps:Vec::new(),plugins:Vec::new(),ai:Default::default(),ai_profiles:BTreeMap::new(),shortcut:"Ctrl+Alt+Space".into(),clipboard_on_startup:true,selection_on_startup:true,excluded_apps:["keepass.exe","keepassxc.exe","bitwarden.exe","1password.exe","credentialuibroker.exe"].iter().map(|v|v.to_string()).collect(),disabled_builtin_groups:Vec::new(),extra_translation_languages:vec!["en".into()] } }
 }
 impl Settings {
     pub fn profile(&self, id:&str)-> &Profile {
@@ -325,5 +328,23 @@ mod capture_validation_tests{
             s.excluded_apps=vec![name.into()];assert!(s.validate().is_err(),"{name:?}");
         }
         s.excluded_apps=vec!["KeePass.exe".into()];assert!(s.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod startup_privacy_tests{
+    use super::*;
+    #[test]fn legacy_settings_keep_existing_capture_defaults(){
+        let value:Settings=serde_json::from_str("{}").unwrap();
+        assert!(value.clipboard_on_startup&&value.selection_on_startup);
+        assert!(value.validate().is_ok());
+    }
+    #[test]fn independent_startup_capture_preferences_round_trip(){
+        for (clipboard,selection) in [(false,false),(true,false),(false,true),(true,true)]{
+            let value=Settings{clipboard_on_startup:clipboard,selection_on_startup:selection,..Default::default()};
+            let json=serde_json::to_string(&value).unwrap();
+            let decoded:Settings=serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded,value);assert!(decoded.validate().is_ok());
+        }
     }
 }

@@ -21,7 +21,7 @@ pub struct Preferences{
 pub fn editor_token(s:&Settings)->String{
     use sha2::{Sha256,Digest};
     let fields=(&s.mode,&s.default_profile,&s.profiles,&s.translation_language,&s.browser,&s.terminal_directory,&s.shortener,
-        &s.excluded_apps,&s.disabled_builtin_groups,&s.extra_translation_languages,&s.shortcut);
+        &s.excluded_apps,&s.disabled_builtin_groups,&s.extra_translation_languages,&s.shortcut,s.clipboard_on_startup,s.selection_on_startup);
     let bytes=serde_json::to_vec(&fields).expect("serializable panel preferences");
     format!("{:x}",Sha256::digest(bytes))
 }
@@ -240,5 +240,19 @@ mod path_edit_tests{
         assert!(validate_path_edits(&old,&next).is_err());
         next.terminal_directory=String::new();next.browser=dir.path().join("other.exe").to_string_lossy().into_owned();
         assert!(validate_path_edits(&old,&next).is_err());
+    }
+}
+
+#[cfg(test)]
+mod startup_privacy_tests{
+    use super::*;
+    #[test]fn startup_privacy_is_persisted_and_part_of_editor_conflict_detection(){
+        let d=tempfile::tempdir().unwrap();let prefs=Preferences::default();prefs.init(d.path().into()).unwrap();
+        let token=editor_token(&prefs.get());
+        let next=prefs.update_editor(&token,|s|{s.clipboard_on_startup=false;s.selection_on_startup=false;}).unwrap();
+        assert_ne!(token,next);
+        assert!(prefs.update_editor(&token,|s|s.clipboard_on_startup=true).is_err());
+        let recovered=Preferences::default();recovered.init(d.path().into()).unwrap();
+        assert!(!recovered.get().clipboard_on_startup&&!recovered.get().selection_on_startup);
     }
 }

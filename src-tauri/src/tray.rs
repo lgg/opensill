@@ -5,8 +5,9 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
     let settings=MenuItem::with_id(app,"settings","Open settings",true,None::<&str>)?;
     let focus=MenuItem::with_id(app,"focus","Focus panel",true,None::<&str>)?;
     let pause=MenuItem::with_id(app,"pause","Pause / resume clipboard capture",true,None::<&str>)?;
+    let pause_selection=MenuItem::with_id(app,"pause-selection","Pause / resume selected-text capture",true,None::<&str>)?;
     let quit=MenuItem::with_id(app,"quit","Quit OpenSill",true,None::<&str>)?;
-    let menu=Menu::with_items(app,&[&settings,&focus,&pause,&quit])?;
+    let menu=Menu::with_items(app,&[&settings,&focus,&pause,&pause_selection,&quit])?;
     let icon=app.default_window_icon().cloned().unwrap_or_else(||{
         let mut pixels=Vec::with_capacity(16*16*4);
         for y in 0..16{for x in 0..16{
@@ -30,6 +31,10 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
                             eprintln!("Clipboard capture toggle: {e}");
                         }
                     });
+                }
+                "pause-selection"=>{
+                    let state=app.state::<crate::selection::SelectionState>();
+                    state.set_enabled(!state.enabled());
                 }
                 "quit"=>crate::quit(app.clone()),
                 _=>{}

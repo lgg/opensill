@@ -374,7 +374,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
-                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
+                s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.clipboard_on_startup=value.clipboard_on_startup;s.selection_on_startup=value.selection_on_startup;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
             })?;
             if capture_changed{
                 clone.state::<clipboard::ClipboardState>().refresh();
@@ -639,6 +639,12 @@ fn main() {
                 // repairs settings and restarts. History is already opt-in.
                 app.state::<clipboard::ClipboardState>().set_enabled(false);
                 app.state::<selection::SelectionState>().set_enabled(false);
+            }else{
+                // Apply the stored startup choices before either capture
+                // worker starts. History remains independently opt-in.
+                let prefs=app.state::<settings::Preferences>().shared().0;
+                app.state::<clipboard::ClipboardState>().set_enabled(prefs.clipboard_on_startup);
+                app.state::<selection::SelectionState>().set_enabled(prefs.selection_on_startup);
             }
             // Never open/migrate/prune a pre-existing history database under
             // guessed retention defaults when the user's settings were unreadable.

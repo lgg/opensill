@@ -439,7 +439,7 @@ async function settingsSmoke(page){
  const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
- const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
+ const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
  let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="get_settings_editor")return {value:clone(value),token,persistence_available:persistence};
@@ -451,6 +451,8 @@ async function settingsSmoke(page){
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
  ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
+ ensure(!nodes.get("clipboard_on_startup").checked&&nodes.get("selection_on_startup").checked,"startup capture settings not loaded independently");
+ nodes.get("selection_on_startup").checked=false;
  nodes.get("shortener").value="disabled";
  pickerResult="pending";const pendingPicker=nodes.get("choose-browser").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled&&nodes.get("reload-settings").disabled,"picker did not serialize editor changes");
@@ -467,6 +469,8 @@ async function settingsSmoke(page){
  let save=calls.filter(c=>c.cmd==="save_settings").at(-1);
  ensure(save.args.expectedToken==="first","editor token missing");
  ensure(save.args.value.shortener==="disabled","shortening opt-out not persisted");
+ ensure(!save.args.value.clipboard_on_startup&&!save.args.value.selection_on_startup,"persistent no-capture startup choice lost");
+ ensure(!calls.some(c=>c.cmd==="set_clipboard_enabled"||c.cmd==="set_selection_enabled"),"startup choices silently changed current session");
  ensure(save.args.value.browser==="C:/Tools/browser.exe"&&save.args.value.terminal_directory==="C:/Projects","picked paths not saved");
  ensure(Object.keys(save.args.value.profiles).length===0,"visiting display created an override");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();
