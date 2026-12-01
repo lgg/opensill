@@ -190,16 +190,25 @@ fn validate_native_preview(text:&str)->Result<(),String>{
     if text.encode_utf16().count()>3000||text.lines().count()>32{return Err("Confirmation is too long to review safely; shorten the input or use a shorter local path".into());}
     Ok(())
 }
+fn ensure_running(app:&tauri::AppHandle)->Result<(),String>{
+    if app.state::<Lifecycle>().quitting.load(Ordering::Acquire){Err("OpenSill is shutting down; action cancelled".into())}else{Ok(())}
+}
 fn confirm_native(app:&tauri::AppHandle,title:&str,text:&str)->Result<bool,String>{
+    ensure_running(app)?;
     validate_native_preview(text)?;
     let state=app.state::<DialogBusy>();
     if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open; retry after closing it".into());}
     let _guard=DialogGuard(&state.0);
-    Ok(app.dialog().message(text).title(title).buttons(MessageDialogButtons::YesNo).blocking_show())
+    let yes=app.dialog().message(text).title(title).buttons(MessageDialogButtons::YesNo).blocking_show();
+    if yes{ensure_running(app)?;}Ok(yes)
 }
 
 #[tauri::command]
 async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, text: String,target_token:Option<String>) -> Result<bool, String> {
+    confirm_terminal_reviewed(app,window,text,target_token,None).await
+}
+pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,target_token:Option<String>,review:Option<actions::ReviewGuard>)->Result<bool,String>{
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_context)?;
     // A real native confirmation is mandatory; webview cannot pass a boolean to bypass it.
     if !opensill_core::reviewable_command(&text) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
@@ -210,6 +219,8 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
         let state = app.state::<DialogBusy>();
         if state.0.swap(true, Ordering::AcqRel) { return Err("A confirmation is already open".into()); }
         let _guard = DialogGuard(&state.0);
+        ensure_running(&app)?;
+        if let Some(review)=&review{review.check(&app,&window)?;}
         let configured=app.state::<settings::Preferences>().get().terminal_directory;
         let cwd=if configured.is_empty(){
             if let Some((hwnd,pid))=explorer{
@@ -218,12 +229,19 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}
-        }else{std::path::PathBuf::from(configured)};
+        }else{std::path::PathBuf::from(&configured)};
         let reviewed=local_path::checked_directory(&cwd)?;
         let message = format!("PowerShell will execute this exact command. Only continue if you trust it.\n\nWorking directory: {}\nResolved directory: {}\n\n{}", cwd.display(),reviewed.display(), text);
         validate_native_preview(&message)?;
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
+            ensure_running(&app)?;
+            if let Some(review)=&review{review.check(&app,&window)?;}
+            let prefs=app.state::<settings::Preferences>().shared().0;
+            if app.get_webview_window(window.label()).is_none()||prefs.terminal_directory!=configured||
+                (window.label()!="utility-desktop"&&(!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_context)){
+                return Err("Terminal settings or source window changed; review again".into());
+            }
             if local_path::checked_directory(&cwd)?!=reviewed{return Err("Terminal directory changed; review again".into());}
             terminal(text,cwd,launch::position(&app,monitor))?;
         }

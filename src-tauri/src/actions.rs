@@ -73,11 +73,50 @@ fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Setting
     if cache.matches.len()>=8{cache.matches.pop_front();}
     cache.matches.push_back((key,result.clone()));result
 }
+/// A modal confirmation can outlive a rule edit, capture pause, or a
+/// monitor profile change. Preserve the reviewed input across focus changes,
+/// but never let an approval override these explicit revocations.
+pub(crate) struct ReviewGuard{
+    key:String,policy:u64,selection_epoch:u64,clipboard_epoch:u64,
+    source:Option<actions::InputSource>,has_payload:bool,
+}
+fn review_policy(settings:&opensill_core::settings::Settings,panel:&str,key:&str,policy:u64)->Result<(),String>{
+    let profile=settings.profile(panel);
+    if !profile.enabled||!profile.show_context{return Err("Context actions were disabled; choose the action again".into());}
+    if settings.capture_policy()!=policy{return Err("Capture exclusions changed; choose the action again".into());}
+    if !rules_from(settings).iter().any(|(current,_)|current==key){return Err("Action was edited or disabled; choose it again".into());}
+    Ok(())
+}
+impl ReviewGuard{
+    fn new(app:&AppHandle,key:String)->Self{
+        Self{key,policy:app.state::<Preferences>().shared().0.capture_policy(),
+            selection_epoch:app.state::<crate::selection::SelectionState>().generation(),
+            clipboard_epoch:app.state::<crate::clipboard::ClipboardState>().generation(),
+            source:None,has_payload:false}
+    }
+    pub(crate) fn check(&self,app:&AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
+        crate::ensure_running(app)?;
+        if app.get_webview_window(window.label()).is_none(){return Err("Source panel closed; choose the action again".into());}
+        review_policy(&app.state::<Preferences>().shared().0,window.label(),&self.key,self.policy)?;
+        if self.has_payload{
+            let valid=match self.source{
+                Some(actions::InputSource::Selection)=>{let state=app.state::<crate::selection::SelectionState>();state.enabled()&&state.generation()==self.selection_epoch},
+                Some(actions::InputSource::Clipboard)=>{let state=app.state::<crate::clipboard::ClipboardState>();state.enabled()&&state.generation()==self.clipboard_epoch},
+                None=>false,
+            };
+            if !valid{return Err("Capture was paused or refreshed; choose the action again".into());}
+        }
+        Ok(())
+    }
+}
 #[tauri::command]
 pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
+    let mut review=ReviewGuard::new(&app,key.clone());
     let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
     let facts=input_facts(&context.snapshot);
+    review.source=facts.source;review.has_payload=!context.snapshot.text.is_empty()||!context.snapshot.files.is_empty()||context.snapshot.image_available;
+    review.check(&app,&window)?;
     let text=context.snapshot.text;
     let files=actions::effective_paths(&text,context.snapshot.kind,&context.snapshot.files).into_owned();
     let executable=context.executable;
@@ -96,7 +135,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
     match r.action{
         Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction).await,
-        Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
+        Action::PowerShell{template}=>crate::confirm_terminal_reviewed(app,window,template,target_token,Some(review)).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
             let clipboard_version=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
@@ -105,10 +144,12 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     return Err("Target application changed".into());
                 }
             }
+            review.check(&app,&window)?;
             match action{
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
                     if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
+                    review.check(&app,&window)?;
                     crate::open_browser(url,&app.state::<Preferences>().get().browser,crate::launch::position(&app,monitor))
                 }
                 Action::Copy{template}=>{
@@ -136,17 +177,20 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
                     let client=if local{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
                     let request=if method==HttpMethod::Get{client.get(url)}else{client.post(url).json(&serde_json::json!({"selection":text,"files":files}))};
+                    review.check(&app,&window)?;
                     let res=request.send().map_err(|_|"HTTP action failed")?;
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
                     let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
                     if data.len()>256*1024{return Err("Response too large".into());}
+                    review.check(&app,&window)?;
                     show_result(&app,monitor,decode_http_text(data)?)
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
                     let (target,pid)=exact_target.ok_or("No target window")?;
                     if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-                    if !confirm(&app,&format!("Send {chord} to the active application?\nFocus the target before confirming."))?{return Ok(());}
+                    if !confirm(&app,&format!("Send {chord} to {executable}?\nThe original target window must still be available."))?{return Ok(());}
+                    review.check(&app,&window)?;
                     // Confirmation can change foreground: never send to an unrelated app.
                     if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
                     crate::input::send_to_target(&keys,target,pid)
@@ -157,7 +201,9 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let preview=format!("Run external plugin?\n{program}\nResolved executable: {}\nWorking directory: {}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.",reviewed.target.display(),reviewed.resolved_directory.display());
                     if preview.chars().count()>1800{return Err("Plugin command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
+                    review.check(&app,&window)?;
                     let result=crate::plugin_rpc::execute(&program,&reviewed,&args,&method,&text,&executable,&files)?;
+                    review.check(&app,&window)?;
                     show_result(&app,monitor,result)
                 }
                 Action::Program{executable,args}=>{
@@ -171,6 +217,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let args:Vec<_>=args.iter().map(String::as_str).collect();
                     let position=crate::launch::position(&app,monitor);
                     reviewed.check(path)?;
+                    review.check(&app,&window)?;
                     crate::launch::spawn(path,Some(&reviewed.directory),&args,false,position)
                 }
                 _=>Err("Invalid action".into())
@@ -266,6 +313,25 @@ mod cache_tests{
 #[cfg(test)]
 mod versioned_action_tests{
     use super::*;
+    #[test]fn reviewed_rule_revokes_on_edit_disable_or_capture_policy_change(){
+        let mut settings=opensill_core::settings::Settings::default();
+        settings.actions.push(Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"value".into()}});
+        let key=rules_from(&settings)[0].0.clone();let policy=settings.capture_policy();
+        assert!(review_policy(&settings,"panel-a",&key,policy).is_ok());
+        settings.default_profile.show_context=false;assert!(review_policy(&settings,"panel-a",&key,policy).is_err());
+        settings.default_profile.show_context=true;
+        settings.actions[0].enabled=false;assert!(review_policy(&settings,"panel-a",&key,policy).is_err());
+        settings.actions[0].enabled=true;settings.actions[0].name="Edited".into();assert!(review_policy(&settings,"panel-a",&key,policy).is_err());
+        settings.actions[0].name="One".into();settings.excluded_apps.push("example.exe".into());
+        assert!(review_policy(&settings,"panel-a",&key,policy).is_err());
+    }
+    #[test]fn reviewed_plugin_revokes_when_manifest_disabled(){
+        let mut settings=opensill_core::settings::Settings::default();
+        settings.plugins.push(Manifest{schema:1,id:"plugin".into(),name:"Plugin".into(),version:"1".into(),enabled:true,actions:vec![Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"value".into()}}]});
+        let key=rules_from(&settings)[0].0.clone();let policy=settings.capture_policy();
+        assert!(review_policy(&settings,"panel-a",&key,policy).is_ok());
+        settings.plugins[0].enabled=false;assert!(review_policy(&settings,"panel-a",&key,policy).is_err());
+    }
     #[test]fn edited_action_cannot_use_old_key(){
         let mut r=Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"before".into()}};
         let key=versioned_key("custom:one",&r);
