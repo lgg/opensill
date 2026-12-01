@@ -28,8 +28,16 @@ pub fn github_destination(text:&str,destination:&str)->Result<String,String>{
     let mut parts=url.path_segments().ok_or("Missing GitHub repository")?;
     let owner=parts.next().ok_or("Missing GitHub owner")?;
     let repo=parts.next().ok_or("Missing GitHub repository")?;
-    let valid=|s:&str|!s.is_empty()&&!matches!(s,"."|"..")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'));
-    if !valid(owner)||!valid(repo){return Err("Invalid GitHub repository path".into());}
+    // Clone URLs end in .git, but the browser's repository route does not.
+    let repo=repo.strip_suffix(".git").unwrap_or(repo);
+    let valid_owner=!owner.is_empty()&&owner.len()<=39&&!owner.starts_with('-')&&!owner.ends_with('-')
+        &&owner.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-');
+    let valid_repo=!repo.is_empty()&&repo.len()<=100&&!matches!(repo,"."|"..")
+        &&repo.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'));
+    // GitHub-wide pages may have two or more segments but are not repos.
+    let global_route=matches!(owner.to_ascii_lowercase().as_str(),
+        "about"|"account"|"apps"|"codespaces"|"collections"|"contact"|"customer-stories"|"dashboard"|"enterprise"|"events"|"explore"|"features"|"issues"|"join"|"login"|"logout"|"marketplace"|"new"|"notifications"|"organizations"|"orgs"|"pricing"|"pulls"|"search"|"security"|"settings"|"site"|"sponsors"|"topics"|"trending"|"users");
+    if !valid_owner||!valid_repo||global_route{return Err("Invalid GitHub repository path".into());}
     Ok(format!("https://github.com/{owner}/{repo}/{destination}"))
 }
 pub fn plan(c:Input<'_>)->Vec<Item>{plan_with_shortener(c,crate::shortener::Provider::default())}
@@ -44,9 +52,9 @@ pub fn plan_with_shortener(c:Input<'_>,shortener:crate::shortener::Provider)->Ve
         if c.kind==ContextKind::Text&&transformable{
             for (name,id) in [("Trim whitespace","trim"),("Single line","single_line"),("Uppercase","uppercase"),("Lowercase","lowercase"),("Normalize line endings","normalize_lines")]{add(Id::Transform,Group::Text,name,id);}
         }
-        if c.text.len()<=8000 {
+        if crate::translation_input_valid(c.text) {
             for (i,lang) in c.languages.iter().enumerate(){
-                if c.languages[..i].iter().any(|v|v.eq_ignore_ascii_case(lang)){continue;}
+                if c.languages[..i].iter().any(|v|v.eq_ignore_ascii_case(lang))||!crate::translation_language_valid(lang){continue;}
                 add(Id::Translate,Group::Text,&format!("Translate → {} (Google)",lang.to_uppercase()),lang);
             }
         }
@@ -130,7 +138,7 @@ mod tests{
             assert!(github_destination(text,"pulls").is_err(),"{text}");
             assert!(!plan(input(text,ContextKind::Url)).iter().any(|a|a.id==Id::GitHub),"{text}");
         }
-        assert_eq!(github_destination("https://GITHUB.COM/Owner/repo.git/tree/main","releases").unwrap(),"https://github.com/Owner/repo.git/releases");
+        assert_eq!(github_destination("https://GITHUB.COM/Owner/repo.git/tree/main","releases").unwrap(),"https://github.com/Owner/repo/releases");
     }
     #[test]fn images_without_history(){
         let files=vec!["C:\\a.png".into(),"C:\\b.JPG".into()];
@@ -230,6 +238,28 @@ mod shortener_policy_tests{
             let short=items.iter().find(|a|a.id==Id::Shorten).unwrap();
             assert_eq!(Some(short.value.as_str()),provider.host());
             assert!(short.label.contains(provider.host().unwrap()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod destination_regressions{
+    use super::*;
+    #[test]fn global_github_routes_do_not_offer_repository_actions(){
+        for text in ["https://github.com/settings/profile","https://github.com/ORGs/example/people","https://github.com/topics/rust","https://github.com/marketplace/actions","https://github.com/sponsors/example","https://github.com/-owner/repo","https://github.com/owner/.git","https://github.com/owner_name/repo"]{
+            assert!(github_destination(text,"issues").is_err(),"{text}");
+            let items=plan(Input{text,kind:ContextKind::Url,files:&[],image:false,executable:"",languages:&[],disabled:&[]});
+            assert!(!items.iter().any(|a|a.id==Id::GitHub),"{text}");
+            assert!(items.iter().any(|a|a.id==Id::OpenLink),"{text}");
+        }
+        assert_eq!(github_destination("https://github.com/owner/repo.git","pulls").unwrap(),"https://github.com/owner/repo/pulls");
+        assert_eq!(github_destination("https://github.com/owner/.github","releases").unwrap(),"https://github.com/owner/.github/releases");
+    }
+    #[test]fn translation_buttons_use_the_same_validation_as_dispatch(){
+        let languages=vec!["ru".into(),"bad_".into(),"zh-CN".into()];
+        for (text,count) in [("Привет",2),("a\0b",0),("   ",0)]{
+            let items=plan(Input{text,kind:ContextKind::Text,files:&[],image:false,executable:"",languages:&languages,disabled:&[]});
+            assert_eq!(items.iter().filter(|a|a.id==Id::Translate).count(),count);
         }
     }
 }
