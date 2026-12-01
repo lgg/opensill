@@ -453,19 +453,19 @@ async fn save_history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,po
 fn history_revision(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<String,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.revision().to_string())}
 #[tauri::command]
 async fn history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<Vec<history::Entry>,String> {
-    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
-        require_current_window(&app,&window)?;
-        let entries=h.entries()?;require_current_window(&app,&window)?;Ok(entries)
+        require_utility(&app,&window,"utility-history")?;
+        let entries=h.entries()?;require_utility(&app,&window,"utility-history")?;Ok(entries)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_search(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,query:String)->Result<Vec<history::Entry>,String>{
-    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
-        require_current_window(&app,&window)?;
+        require_utility(&app,&window,"utility-history")?;
         let entries=h.search_checked(&query,||require_utility(&app,&window,"utility-history"))?;require_utility(&app,&window,"utility-history")?;Ok(entries)
     }).await.map_err(|e|e.to_string())?
 }
@@ -483,12 +483,12 @@ async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tau
 }
 #[tauri::command]
 async fn history_detail(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{
-    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
+    require_utility(&app,&window,"utility-history")?;
     let h=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
-        require_current_window(&app,&window)?;
+        require_utility(&app,&window,"utility-history")?;
         let detail=h.get(id)?.detail();h.check_restore(id)?;
-        require_current_window(&app,&window)?;Ok(detail)
+        require_utility(&app,&window,"utility-history")?;Ok(detail)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]

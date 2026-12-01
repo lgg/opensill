@@ -1,7 +1,8 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0,rowEpoch=0;
-let retentionDays=null;
+let retentionDays=null,visibleLimit=50;
+const PAGE_SIZE=50;
 function unexpired(row){
  return retentionDays===null||row.copied_at>=Math.floor(Date.now()/1000)-retentionDays*86400;
 }
@@ -48,9 +49,12 @@ function visibleRows(){
 }
 function render(){
   const epoch=++rowEpoch,visible=document.hidden?[]:visibleRows();
-  $("entries").replaceChildren();$("visible-count").textContent=visible.length+" shown";
-  if(inspected!==null&&!visible.some(r=>r.id===inspected))closeDetail();
-  for(const row of visible){
+  const shown=visible.slice(0,visibleLimit);
+  $("entries").replaceChildren();$("visible-count").textContent=shown.length+" shown"+(visible.length>shown.length?" / "+visible.length:"");
+  $("show-more").hidden=document.hidden||shown.length>=visible.length;
+  $("show-more").disabled=document.hidden||shown.length>=visible.length;
+  if(inspected!==null&&!shown.some(r=>r.id===inspected))closeDetail();
+  for(const row of shown){
     const li=document.createElement("li"), span=document.createElement("span");
     span.textContent=row.kind+" · "+new Date(row.copied_at*1000).toLocaleString()+"\n"+row.preview;li.append(span);
     const details=document.createElement("button");details.textContent="Inspect";details.addEventListener("click",()=>{if(epoch===rowEpoch&&!document.hidden)return run(()=>inspect(row.id));});li.append(details);
@@ -64,8 +68,13 @@ function render(){
           if(inspected===row.id)closeDetail();render();
         }
         const operationEpoch=dataEpoch;
-        if(cmd==="history_copy")await invoke("history_copy",{id:row.id,mode:"original"});else await invoke(cmd,{id:row.id});
-        if(operationEpoch===dataEpoch&&!document.hidden)await load();
+        try{
+          if(cmd==="history_copy")await invoke("history_copy",{id:row.id,mode:"original"});else await invoke(cmd,{id:row.id});
+        }catch(e){if(operationEpoch===dataEpoch&&!document.hidden){entries=entries.filter(item=>item.id!==row.id);revision=null;render();}throw e;}
+        if(operationEpoch===dataEpoch&&!document.hidden){
+          await load();
+          if(operationEpoch===dataEpoch&&!document.hidden)$("status").textContent=cmd==="history_copy"?"Original clipboard formats copied":"History item deleted";
+        }
       }));li.append(b);
     }
     $("entries").append(li);
@@ -78,12 +87,13 @@ async function updateCapture(epoch=dataEpoch){
  }catch(_){if(epoch===dataEpoch&&!document.hidden)$("capture-state").textContent="Clipboard capture status unavailable";}
 }
 function invalidateRows(){
- revision=null;entries=[];closeDetail();render();
+ revision=null;entries=[];visibleLimit=PAGE_SIZE;closeDetail();render();
 }
 function historyReadFailed(){
  invalidateRows();$("capture-state").textContent="Clipboard capture status unavailable";
  // Keep an already-known opt-out usable even if an IPC read fails.
  // Do not let a user opt in against unknown storage state.
+ policyKnown=false;setStorageControls(storageAvailable);
  if(!recordingBusy)$("enabled").disabled=!recordingKnown||!$("enabled").checked;
 }
 async function load(epoch=dataEpoch){
@@ -105,14 +115,15 @@ async function loadState(epoch=dataEpoch){
   }
   const enabled=await invoke("history_enabled");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
+  if(typeof enabled!=="boolean")throw Error("Invalid recording state");
   if(!recordingBusy){$("enabled").checked=enabled;recordingKnown=true;$("enabled").disabled=false;}
   // Recording control is available even if querying the SQLite store fails.
   let rows;
   try{rows=await (queryAtStart===null?invoke("history_entries"):invoke("history_search",{query:queryAtStart}));}
   catch(e){if(epoch===dataEpoch&&queryAtStart===fullQuery&&!document.hidden){revision=null;entries=[];closeDetail();render();}throw e;}
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
-  if(!Array.isArray(rows)||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||typeof row.preview!=="string"||
-    typeof row.kind!=="string"||!Number.isSafeInteger(row.copied_at)||row.copied_at<0)||
+  if(!Array.isArray(rows)||rows.length>500||rows.some(row=>!Number.isSafeInteger(row?.id)||row.id<=0||typeof row.preview!=="string"||
+    !["text","rich text","files","image"].includes(row.kind)||!Number.isSafeInteger(row.copied_at)||row.copied_at<0)||
     new Set(rows.map(row=>row.id)).size!==rows.length)throw Error("Invalid history rows");
   entries=rows;revision=rev;expireDisplayed();
   if(inspected!==null&&!entries.some(r=>r.id===inspected))closeDetail();
@@ -153,14 +164,15 @@ $("enabled").addEventListener("change",async()=>{
 });
 $("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
 $("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;const epoch=dataEpoch;invalidateRows();await invoke("history_clear");if(epoch===dataEpoch&&!document.hidden)await load();}));
-$("kind-filter").addEventListener("change",()=>{if(document.hidden)return;closeDetail();render();});
+$("show-more").addEventListener("click",()=>{if(!document.hidden){visibleLimit+=PAGE_SIZE;render();}});
+$("kind-filter").addEventListener("change",()=>{if(document.hidden)return;visibleLimit=PAGE_SIZE;closeDetail();render();});
 $("search").addEventListener("input",()=>{
- if(document.hidden)return;closeDetail();
+ if(document.hidden)return;visibleLimit=PAGE_SIZE;closeDetail();
  if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
  else render();
 });
 async function fullSearch(){
- fullQuery=$("search").value.trim()||null;revision=null;entries=[];closeDetail();render();
+ fullQuery=$("search").value.trim()||null;revision=null;entries=[];visibleLimit=PAGE_SIZE;closeDetail();render();
  $("status").textContent="Searching history…";await load();
 }
 $("full-search").addEventListener("click",()=>run(fullSearch));
@@ -177,6 +189,7 @@ async function hideNative(){
     try{await revokeNative(token);}catch(e){if(epoch===nativeEpoch&&!document.hidden)$("status").textContent=String(e);}
 }
 $("native-hide").addEventListener("click",hideNative);
+$("native-section").addEventListener("toggle",()=>{if(!$("native-section").open)void hideNative();});
 $("native-load").addEventListener("click",()=>run(async()=>{
     const hiding=hideNative(),epoch=nativeEpoch;await hiding;
     if(epoch!==nativeEpoch||document.hidden)return;

@@ -544,6 +544,14 @@ async function historySmoke(page){
  const beforeFilter=calls.filter(c=>c.cmd==="history_copy").length;await oldCopy.click();await settle();ensure(calls.filter(c=>c.cmd==="history_copy").length===beforeFilter,"detached history row copied an excluded item");
  nodes.get("search").value="missing";await nodes.get("search").events.input();ensure(nodes.get("visible-count").textContent==="0 shown","type and text filters did not combine");
  nodes.get("search").value="";await nodes.get("search").events.input();nodes.get("kind-filter").value="all";await nodes.get("kind-filter").events.change();ensure(nodes.get("visible-count").textContent==="3 shown","clear filters did not restore displayed rows");
+ rows=Array.from({length:120},(_,i)=>({id:i+1,kind:"text",preview:"entry "+i,copied_at:1}));revision="many";await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===50&&!nodes.get("show-more").hidden&&nodes.get("visible-count").textContent==="50 shown / 120","history did not bound initial rendering");
+ await nodes.get("show-more").click();ensure(nodes.get("entries").children.length===100,"history expansion did not preserve order");
+ await nodes.get("show-more").click();ensure(nodes.get("entries").children.length===120&&nodes.get("show-more").hidden,"history expansion did not reach end");
+ nodes.get("search").value="entry 11";await nodes.get("search").events.input();ensure(nodes.get("entries").children.length===11,"filter failed across non-rendered rows");
+ nodes.get("search").value="";await nodes.get("search").events.input();ensure(nodes.get("entries").children.length===50,"filter reset did not restore rendering limit");
+ failCopy=true;await nodes.get("entries").children[0].children.find(b=>b.textContent==="Copy").click();await settle();ensure(!nodes.get("entries").children[0].children[0].textContent.endsWith("entry 0"),"failed copy retained unverified row");failCopy=false;
+ await intervals[0]();await settle();await nodes.get("entries").children[0].children.find(b=>b.textContent==="Copy").click();await settle();ensure(nodes.get("status").textContent==="Original clipboard formats copied","original format copy outcome missing");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
@@ -588,6 +596,9 @@ async function historySmoke(page){
  holdNative=false;await unavailable.nodes.get("native-load").click();await settle();
  unavailable.document.hidden=true;unavailable.document.events.visibilitychange();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===0&&unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="4"),"hidden history did not revoke Windows preview");
+ unavailable.document.hidden=false;unavailable.document.events.visibilitychange();await settle();await unavailable.nodes.get("native-load").click();await settle();
+ unavailable.nodes.get("native-section").open=false;await unavailable.nodes.get("native-section").events.toggle();await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===0&&unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="5"),"collapsed Windows history retained native preview");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
  let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});
