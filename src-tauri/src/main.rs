@@ -463,9 +463,61 @@ fn register_shortcut(app:&tauri::AppHandle,key:&str)->Result<(),String>{
     }).map_err(|e|e.to_string())
 }
 #[derive(Default)]
-struct ActionResult(Mutex<String>,utility::Busy);
+struct ActionResult(Mutex<ResultSlot>,utility::Busy);
+#[derive(Default)]
+struct ResultSlot{revision:u64,text:Option<String>}
+#[derive(serde::Serialize)]
+struct ResultView{token:String,text:String}
+impl ResultSlot{
+    fn replace(&mut self,text:String){self.revision=self.revision.wrapping_add(1);self.text=Some(text);}
+    fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.text=None;}
+    fn view(&self)->Option<ResultView>{
+        Some(ResultView{token:format!("{:016x}",self.revision),text:self.text.as_ref()?.clone()})
+    }
+    fn checked_text(&self,token:&str)->Option<String>{
+        if token!=format!("{:016x}",self.revision){return None;}
+        self.text.as_ref().filter(|s|!s.is_empty()).cloned()
+    }
+}
 #[tauri::command]
-fn action_result(state:tauri::State<'_,ActionResult>)->String{state.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
+fn action_result(window:tauri::WebviewWindow,state:tauri::State<'_,ActionResult>)->Result<Option<ResultView>,String>{
+    if window.label()!="utility-result"{return Err("Only the result window can read this result".into());}
+    Ok(state.0.lock().map_err(|_|"Result unavailable")?.view())
+}
+#[tauri::command]
+async fn copy_action_result(app:tauri::AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
+    if window.label()!="utility-result"{return Err("Only the result window can copy this result".into());}
+    let lease=app.state::<ActionResult>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let state=app.state::<ActionResult>();
+        let text=state.0.lock().map_err(|_|"Result unavailable")?.checked_text(&expected_token);
+        let Some(text)=text else{return Ok(false);};
+        // Copy the exact native value, not a textarea-normalized or stale
+        // webview value. Hold the publication lease until the write finishes.
+        clipboard_write::text(text)?;
+        Ok(true)
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod result_slot_tests{
+    use super::*;
+    #[test]fn result_token_is_invalidated_by_replacement_and_clear(){
+        let mut slot=ResultSlot::default();assert!(slot.view().is_none());
+        slot.replace("a\r\nb".into());let old=slot.view().unwrap();
+        assert_eq!(slot.checked_text(&old.token).as_deref(),Some("a\r\nb"));
+        slot.replace("new".into());let next=slot.view().unwrap();
+        assert!(slot.checked_text(&old.token).is_none());
+        assert_eq!(slot.checked_text(&next.token).as_deref(),Some("new"));
+        slot.clear();assert!(slot.checked_text(&next.token).is_none());
+        slot.replace("new".into());assert_ne!(slot.view().unwrap().token,next.token);
+    }
+    #[test]fn empty_response_remains_visible_but_cannot_replace_clipboard(){
+        let mut slot=ResultSlot::default();slot.replace(String::new());
+        let view=slot.view().unwrap();assert!(view.text.is_empty());
+        assert!(slot.checked_text(&view.token).is_none());
+    }
+}
 #[tauri::command]
 async fn native_history_entries()->Result<Vec<system_clipboard::Item>,String>{
     tauri::async_runtime::spawn_blocking(||winrt_worker::Worker::default().history()).await.map_err(|e|e.to_string())?
@@ -564,7 +616,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, publish_computed_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_toggle, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::validate_selected_paths, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, open_link, translate, open_folder, reveal_path, open_document, terminal_here, transform_text, copy_text, publish_computed_text, make_qr, show_qr, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_toggle, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::process_images, ai::show_ai, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_run, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::recognize_images, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::validate_selected_paths, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, copy_action_result, native_history_entries, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){

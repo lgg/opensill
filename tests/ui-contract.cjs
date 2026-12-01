@@ -747,23 +747,40 @@ async function aiSmoke(page){
 }
 async function resultSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let resolve;
+ const {document,nodes}=mockDom(page.html),calls=[];let resolve,first=true,acceptCopy=true,failLoad=false,current={text:"next result",token:"next"};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-  if(cmd==="action_result")return new Promise(r=>resolve=r);
+  if(cmd==="action_result"){if(first){first=false;return new Promise(r=>resolve=r);}if(failLoad)throw Error("unavailable");return current;}
+  if(cmd==="copy_action_result")return acceptCopy;
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("copy").disabled,"copy enabled before load");
  await nodes.get("copy").click();ensure(calls.length===1,"unloaded result modified clipboard");
- resolve("exact result");await settle();
+ resolve({text:"exact\r\nresult",token:"first"});await settle();
  ensure(!nodes.get("copy").disabled,"valid result cannot be copied");
+ // A browser textarea can normalize CRLF, and the IPC must not trust that value.
+ nodes.get("result").value="exact\nresult";
  await nodes.get("copy").click();await settle();
- ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="exact result"),"result copy lost text");
+ ensure(calls.some(c=>c.cmd==="copy_action_result"&&c.args.expectedToken==="first"&&Object.keys(c.args).length===1),"result copy lost native identity");
+ ensure(!calls.some(c=>c.cmd==="copy_text"),"result copy used webview-normalized text");
+ acceptCopy=false;const before=calls.filter(c=>c.cmd==="copy_action_result").length;
+ await nodes.get("copy").click();await settle();
+ ensure(nodes.get("result").value==="next result"&&nodes.get("status").textContent.includes("Review"),"stale result not replaced for review");
+ ensure(calls.filter(c=>c.cmd==="copy_action_result").length===before+1,"stale copy automatically retried on replacement");
+ acceptCopy=true;await nodes.get("copy").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_action_result").at(-1).args.expectedToken==="next","replacement identity not used");
+ failLoad=true;await nodes.get("reload-result").click();await settle();
+ ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"failed reload retained stale result");
+ failLoad=false;await nodes.get("reload-result").click();await settle();
+ ensure(!nodes.get("copy").disabled,"result reload did not recover");
  const empty=mockDom(page.html);
- new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>""}}},empty.document);await settle();
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>({text:"",token:"empty"})}}},empty.document);await settle();
  ensure(empty.nodes.get("copy").disabled&&empty.nodes.get("status").textContent==="Empty result","empty result enabled copy");
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("copy").disabled&&failed.nodes.get("status").textContent.includes("unavailable"),"failed result enabled copy");
+ const missing=mockDom(page.html);
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>null}}},missing.document);await settle();
+ ensure(missing.nodes.get("copy").disabled&&missing.nodes.get("status").textContent.includes("no longer available"),"missing native result enabled copy");
  return tally.count();
 }
 async function qrSmoke(page){
