@@ -918,8 +918,8 @@ async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
- let failReload=false,failGuard=false,holdReload=false,resolveReload,holdAction=false,rejectAction,malformed=false;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);if(malformed)return {items:[{path:"private",directory:true,image:true,document:false}],folder:null,omitted:0,token:"1"};return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"||cmd==="selected_subset_action"){if(failGuard)throw Error("File selection changed");if(holdAction)return new Promise((_,reject)=>rejectAction=reject);return "Opened";}}}}};
+ let failReload=false,failGuard=false,holdReload=false,resolveReload,holdAction=false,rejectAction,malformed=false,unknownOutcome=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);if(malformed)return {items:[{path:"private",directory:true,image:true,document:false}],folder:null,omitted:0,token:"1"};return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"||cmd==="selected_subset_action"){if(failGuard)throw Error("File selection changed");if(holdAction)return new Promise((_,reject)=>rejectAction=reject);return unknownOutcome?null:"Opened";}}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -928,6 +928,7 @@ async function pathsSmoke(page){
  await nodes.get("images").click();ensure(!calls.some(c=>c.cmd==="selected_path_action"&&c.args.action==="images"),"oversized batch dispatched");
  await nodes.get("items").children[0].children.find(b=>b.textContent==="Open document").click();await settle();
  ensure(calls.some(c=>c.cmd==="selected_path_action"&&c.args.action==="open_document"&&c.args.index===0&&c.args.expectedToken==="1"),"document action not bound to native displayed row");
+ unknownOutcome=true;await nodes.get("copy-all").click();await settle();ensure(nodes.get("status").textContent.includes("outcome unavailable"),"unknown path action result appeared successful");unknownOutcome=false;
  await nodes.get("items").children.at(-1).children.find(b=>b.textContent==="Open folder").click();await settle();
  ensure(calls.some(c=>c.cmd==="selected_path_action"&&c.args.action==="open_folder"&&c.args.index===21),"folder action missing");
  const oldRow=nodes.get("items").children[0].children.find(b=>b.textContent==="Copy");
@@ -1309,6 +1310,10 @@ async function panelRaceSmoke(page){
  resolveBuiltin("obsolete operation result");await hiddenAction;holdBuiltin=false;
  ensure(nodes.get("status").textContent==="Panel hidden"&&nodes.get("actions").children.length===0,"hidden panel exposed delayed action status");
  await reveal();ensure(nodes.get("actions").children.length===1,"action strip failed to reload after reveal");
+ const savedContext=context.context;
+ context.context=null;context.context_stamp="unmatched";await api.poll();
+ ensure(nodes.get("actions").children.length===0&&nodes.get("capture").disabled,"changed context stamp without payload retained old controls");
+ context.context=savedContext;await api.poll();ensure(nodes.get("actions").children.length===1,"panel did not recover from inconsistent snapshot");
  return tally.count();
 }
 async function aiSmoke(page){
@@ -1452,6 +1457,9 @@ async function resultSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_action_result").length===before+1,"stale copy automatically retried on replacement");
  acceptCopy=true;await nodes.get("copy").click();await settle();
  ensure(calls.filter(c=>c.cmd==="copy_action_result").at(-1).args.expectedToken==="next","replacement identity not used");
+ acceptCopy="unexpected";await nodes.get("copy").click();await settle();
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value===""&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown copy acknowledgement appeared successful");
+ acceptCopy=true;await nodes.get("reload-result").click();await settle();
  failLoad=true;await nodes.get("reload-result").click();await settle();
  ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"failed reload retained stale result");
  failLoad=false;await nodes.get("reload-result").click();await settle();
@@ -1480,12 +1488,14 @@ async function qrSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html);
  const svg='<svg xmlns="http://www.w3.org/2000/svg"></svg>';
- let current=svg,hold=false,resolveQr,token="first",calls=[],holdCopy=false,resolveCopy;
- new Function("window","document",page.js)({__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="qr_data")return hold?new Promise(r=>resolveQr=r):{svg:current,token};if(cmd==="save_qr")return "C:/OpenSill-QR.png";if(cmd==="copy_qr"&&holdCopy)return new Promise(r=>resolveCopy=r);}}}},document);await settle();
+ let current=svg,hold=false,resolveQr,token="first",calls=[],holdCopy=false,resolveCopy,saveResult="C:/OpenSill-QR.png";
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="qr_data")return hold?new Promise(r=>resolveQr=r):{svg:current,token};if(cmd==="save_qr")return saveResult;if(cmd==="copy_qr"&&holdCopy)return new Promise(r=>resolveCopy=r);}}}},document);await settle();
  ensure(nodes.get("qr").hidden&&nodes.get("copy-qr").disabled&&nodes.get("save-qr").disabled,"QR visible or exportable before image decode");
  ensure(nodes.get("qr").src==="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg),"QR source not safely encoded");
  nodes.get("qr").events.load();ensure(!nodes.get("qr").hidden&&!nodes.get("copy-qr").disabled&&!nodes.get("save-qr").disabled,"loaded QR hidden or export unavailable");
  await nodes.get("copy-qr").click();await nodes.get("save-qr").click();await settle();ensure(calls.some(c=>c.cmd==="copy_qr"&&c.args.expectedToken==="first")&&calls.some(c=>c.cmd==="save_qr"&&c.args.expectedToken==="first"),"QR export not bound to native record");
+ saveResult=null;await nodes.get("save-qr").click();ensure(nodes.get("status").textContent==="Cancelled","QR save cancellation missing");
+ saveResult={unexpected:true};await nodes.get("save-qr").click();ensure(nodes.get("status").textContent.includes("outcome unavailable"),"unknown QR save falsely appeared successful");saveResult="C:/OpenSill-QR.png";
  nodes.get("qr").events.error();ensure(nodes.get("qr").hidden&&nodes.get("status").textContent.includes("could not"),"QR decode error not surfaced");
  const stale=nodes.get("qr");document.hidden=true;document.events.visibilitychange();
  ensure(stale.hidden&&!stale.src,"hidden QR retained encoded content");

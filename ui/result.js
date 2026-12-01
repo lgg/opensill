@@ -22,6 +22,7 @@ $("copy").addEventListener("click",()=>run(async()=>{
  const reviewed=epoch;
  const copied=await invoke("copy_action_result",{expectedToken:token});
  if(reviewed!==epoch||document.hidden)return;
+ if(typeof copied!=="boolean"){reset();throw Error("Copy outcome unavailable; reload result before retrying");}
  if(copied){$("status").textContent="Copied";return;}
  // Do not copy a replacement result without the user reviewing it.
  const visibility=visibilityEpoch;await load();

@@ -183,7 +183,7 @@ async function poll(){
       // breakpoint has not yet been applied by WebView2.
       unavailable(true);contextStatus("Panel collapsed or unavailable");actionStatus("");for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
     }
-    if(!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context&&!validContext(data.context,data.context_stamp)))throw Error("Invalid panel snapshot");
+    if(!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context?!validContext(data.context,data.context_stamp):!signature||data.context_stamp!==signature))throw Error("Invalid panel snapshot");
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
      if(data.context){
@@ -263,7 +263,7 @@ $("microphone").addEventListener("click",async()=>{
  finally{const live=liveInteraction(epoch);interactionEpoch++;micBusy=false;$("microphone").disabled=!live||!ready||$("microphone").textContent==="Mic unavailable";}
 });
 function showTimer(s){
- callTimer=s&&typeof s.token==="string"&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
+ callTimer=s&&typeof s.token==="string"&&s.token&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
  $("timer").disabled=!callTimer;
  $("timer").textContent=!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop";
 }

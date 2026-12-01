@@ -30,7 +30,10 @@ async function exportQr(save){
  const expectedToken=token,reviewed=generation;busy=true;controls();
  try{
   const path=save?await invoke("save_qr",{expectedToken}):await invoke("copy_qr",{expectedToken});
-  if(reviewed===generation&&!document.hidden)$("status").textContent=save?(path?"Saved: "+path:"Cancelled"):"QR copied as image";
+  if(reviewed===generation&&!document.hidden){
+    if(save&&path!==null&&(typeof path!=="string"||!path))throw Error("QR save outcome unavailable; check the destination");
+    $("status").textContent=save?(path===null?"Cancelled":"Saved: "+path):"QR copied as image";
+  }
  }catch(e){if(reviewed===generation&&!document.hidden)$("status").textContent=String(e);}
  finally{busy=false;controls();}
 }

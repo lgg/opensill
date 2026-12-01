@@ -9,7 +9,7 @@ async function run(fn){
 function reset(){epoch++;checked.clear();items=[];folder=null;omitted=0;token=null;$("folder").hidden=true;$("folder-path").textContent="";render();}
 async function dispatch(expectedToken,expectedEpoch,action,index=null){
  if(expectedToken===null||expectedToken!==token||expectedEpoch!==epoch||document.hidden)throw Error("Reload file selection first");
- try{const status=await invoke("selected_path_action",{expectedToken,action,index});if(expectedEpoch===epoch&&!document.hidden)$("status").textContent=status;}
+ try{const status=await invoke("selected_path_action",{expectedToken,action,index});if(expectedEpoch===epoch&&!document.hidden){if(typeof status!=="string"||!status)throw Error("Path action outcome unavailable");$("status").textContent=status;}}
  catch(e){if(expectedEpoch!==epoch||document.hidden)return;if(String(e).includes("File selection changed"))reset();throw e;}
 }
 function control(name,action,index){const b=document.createElement("button"),expected=token,reviewed=epoch;b.textContent=name;rowControls.push(b);b.addEventListener("click",()=>run(()=>dispatch(expected,reviewed,action,index)));return b;}
@@ -59,7 +59,7 @@ async function subset(action){
  if(action==="images"&&(indices.length>20||indices.some(i=>!items[i]?.image)))return;
  try{
   const result=await invoke("selected_subset_action",{expectedToken,indices,action});
-  if(reviewed===epoch&&!document.hidden)$("status").textContent=result;
+  if(reviewed===epoch&&!document.hidden){if(typeof result!=="string"||!result)throw Error("Path action outcome unavailable");$("status").textContent=result;}
  }catch(e){if(reviewed!==epoch||document.hidden)return;if(String(e).includes("File selection changed"))reset();throw e;}
 }
 $("copy-checked").addEventListener("click",()=>run(()=>subset("copy")));

@@ -71,7 +71,7 @@ function launchControls(){for(const b of $("launch").children)b.disabled=launchB
 async function launchApp(id,expectedPin=null){
  if(launchBusy||document.hidden)return;
  launchBusy=true;launchControls();const epoch=visibilityEpoch;
- try{await invoke("quick_launch",expectedPin===null?{id}:{id,expectedPin});if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent="Launch requested";}
+ try{await invoke("quick_launch",{id,expectedPin});if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent="Launch requested";}
  catch(e){if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=String(e);}
  finally{launchBusy=false;launchControls();}
 }
