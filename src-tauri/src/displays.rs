@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub width:u32,pub height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,recovery_opening:AtomicBool}
+pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -51,6 +51,20 @@ impl DisplayState {
             let _=handle.run_on_main_thread(move||{let _=reconcile(&next);});
         });
     }
+    fn request_recovery(&self,app:&AppHandle){
+        if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire)
+            ||app.get_webview_window("utility-settings").is_some_and(|w|w.is_visible().unwrap_or(false)){return;}
+        let mut last=self.recovery_attempt.lock().unwrap_or_else(|e|e.into_inner());
+        if last.is_some_and(|at|at.elapsed()<Duration::from_secs(5))
+            ||self.recovery_opening.swap(true,Ordering::AcqRel){return;}
+        *last=Some(Instant::now());drop(last);
+        let handle=app.clone();
+        tauri::async_runtime::spawn(async move{
+            let result=crate::show_settings_at(handle.clone(),None).await;
+            handle.state::<DisplayState>().recovery_opening.store(false,Ordering::Release);
+            if let Err(e)=result{eprintln!("Recovery settings: {e}");}
+        });
+    }
     fn focus(&self)->Option<(i32,i32)>{
         let mut last=self.last_focus.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(p)=foreground_monitor_point(){*last=Some(p);}
@@ -59,11 +73,17 @@ impl DisplayState {
 }
 pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return Ok(());}
-    let monitors = app.available_monitors()?;
-    // A transient empty enumeration during sleep/docking must not destroy all windows.
-    if monitors.is_empty() { return Ok(()); }
-    let settings=app.state::<Preferences>().shared().0;
     let state=app.state::<DisplayState>();
+    let monitors = match app.available_monitors(){
+        Ok(monitors)=>monitors,
+        Err(e)=>{if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){state.request_recovery(app);}return Err(e);}
+    };
+    // A transient empty enumeration during sleep/docking must not destroy all windows.
+    if monitors.is_empty(){
+        if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){state.request_recovery(app);}
+        return Ok(());
+    }
+    let settings=app.state::<Preferences>().shared().0;
     let on_display=|p:(i32,i32)|monitors.iter().any(|m|in_rect(p.0,p.1,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height}));
     let focus=state.focus().filter(|p|on_display(*p)).or_else(||cursor_point().filter(|p|on_display(*p)))
         .or_else(||app.primary_monitor().ok().flatten().map(|m|(m.position().x,m.position().y)))
@@ -161,14 +181,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         // A failed previous placement can leave a hidden settings window.
         // Its existence alone is not a usable recovery route.
         if !app.get_webview_window("utility-settings").is_some_and(|w|w.is_visible().unwrap_or(false)){
-            if !state.recovery_opening.swap(true,Ordering::AcqRel){
-                let handle=app.clone();
-                tauri::async_runtime::spawn(async move{
-                    let result=crate::show_settings_at(handle.clone(),None).await;
-                    handle.state::<DisplayState>().recovery_opening.store(false,Ordering::Release);
-                    if let Err(e)=result{eprintln!("Recovery settings: {e}");}
-                });
-            }
+            state.request_recovery(app);
             // Avoid destroying the last native window before recovery opens.
             // Disabled panels suppress context while waiting.
             for (label,panel) in app.webview_windows(){

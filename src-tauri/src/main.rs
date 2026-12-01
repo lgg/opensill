@@ -616,7 +616,7 @@ fn main() {
             // or resume. Preserve settings/tray access and let the existing
             // reconciler retry, rather than abort the whole application.
             if let Err(e)=displays::reconcile(app.handle()){eprintln!("Initial display reconciliation: {e}");}
-            if app.state::<displays::DisplayState>().list().is_empty(){
+            if app.state::<displays::DisplayState>().list().is_empty()&&app.state::<Lifecycle>().tray_ready.load(Ordering::Acquire){
                 let handle=app.handle().clone();
                 tauri::async_runtime::spawn(async move{let _=show_settings_at(handle,None).await;});
             }
@@ -632,8 +632,10 @@ fn main() {
     app.run(|handle,event|{
         if let tauri::RunEvent::ExitRequested{api,code,..}=event{
             let state=handle.state::<Lifecycle>();
-            // A normal last-window close is not an explicit application exit.
-            if code.is_none()&&state.tray_ready.load(Ordering::Acquire)&&!state.quitting.load(Ordering::Acquire){api.prevent_exit();}
+            // Last-window closure can also happen without a working tray
+            // during docking or after a failed utility creation. Keep the
+            // reconciler and recovery settings available until explicit quit.
+            if code.is_none()&&!state.quitting.load(Ordering::Acquire){api.prevent_exit();}
         }
     });
 }
