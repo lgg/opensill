@@ -619,9 +619,10 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
- let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false;
+ let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
+ if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
  if(cmd==="recognize_images")return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
@@ -640,6 +641,11 @@ async function filesSmoke(page){
  copyAccepted=false;await nodes.get("copy-ocr").click();await settle();
  ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("status").textContent.includes("changed"),"stale OCR result remained copyable");
  copyAccepted=true;await nodes.get("ocr").click();await settle();
+ const firstRow=nodes.get("files").children[0];
+ ensure(firstRow.children[1].disabled&&!firstRow.children[2].disabled,"image ordering boundaries unavailable");
+ await firstRow.children[2].click();await settle();
+ ensure(edited&&calls.some(c=>c.cmd==="edit_image_batch"&&c.args.expectedToken==="1"&&c.args.index===0&&c.args.operation==="down"),"image ordering did not use reviewed batch");
+ ensure(nodes.get("files").children[0].children[0].textContent==="1. b.png"&&nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled,"order or OCR invalidation missing");
  await nodes.get("choose").click();await settle();
  ensure(nodes.get("ocr-result").value===""&&nodes.get("ocr-errors").children.length===0,"old OCR result survived new batch");
  const copies=calls.filter(c=>c.cmd==="copy_ocr_text").length;
@@ -653,6 +659,8 @@ async function filesSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.expectedToken==="2"&&!conversion.args.resizeEnabled&&conversion.args.width===0&&conversion.args.quality===100,"format-only conversion sent resize or wrong token");
+ await nodes.get("output").children[0].children[1].click();await settle();
+ ensure(calls.some(c=>c.cmd==="reveal_path"&&c.args.text==="output.png"),"output reveal missing");
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
  nodes.get("width").value="640";nodes.get("height").value="480";nodes.get("format").value="jpg";await nodes.get("format").events.change();nodes.get("quality").value="70";

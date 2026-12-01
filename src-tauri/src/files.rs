@@ -19,6 +19,20 @@ impl Files{
         value.revision=batch.revision.wrapping_add(1);
         let selection=value.selection();*batch=value;Ok(selection)
     }
+    fn edit(&self,expected:&str,index:usize,operation:&str)->Result<ImageSelection,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision.to_string()!=expected{return Err("Image selection changed; reload before editing".into());}
+        if index>=batch.paths.len(){return Err("Image index unavailable".into());}
+        match operation{
+            "up" if index>0=>batch.paths.swap(index,index-1),
+            "down" if index+1<batch.paths.len()=>batch.paths.swap(index,index+1),
+            "remove"=>{batch.paths.remove(index);},
+            _=>return Err("Invalid image edit".into()),
+        }
+        batch.revision=batch.revision.wrapping_add(1);batch.ocr_result=None;
+        if batch.paths.is_empty(){batch._temp=None;}
+        Ok(batch.selection())
+    }
     fn begin_ocr(&self,expected:&str)->Result<(FileBatch,String),String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
         if batch.revision.to_string()!=expected||batch.paths.is_empty(){return Err("Image selection changed. Reload images before OCR.".into());}
@@ -69,6 +83,12 @@ pub async fn choose_images(app:AppHandle)->Result<Option<ImageSelection>,String>
 }
 #[tauri::command]
 pub fn image_files(state:tauri::State<'_,Files>)->Result<ImageSelection,String>{Ok(state.0.lock().map_err(|_|"Files unavailable")?.selection())}
+#[tauri::command]
+pub fn edit_image_batch(window:tauri::WebviewWindow,state:tauri::State<'_,Files>,expected_token:String,index:usize,operation:String)->Result<ImageSelection,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can edit the batch".into());}
+    let _lease=state.1.acquire()?;
+    state.edit(&expected_token,index,&operation)
+}
 #[derive(Serialize)]
 pub struct FileFailure{file:String,error:String}
 #[derive(Default,Serialize)]
@@ -580,5 +600,31 @@ mod ocr_identity_tests{
         let next=state.replace(FileBatch::local(vec!["b.png".into()])).unwrap();
         assert!(state.begin_ocr(&selection.token).is_err());
         let (_,other)=state.begin_ocr(&next.token).unwrap();assert_ne!(token,other);
+    }
+}
+
+#[cfg(test)]
+mod batch_edit_tests{
+    use super::*;
+    #[test]fn order_is_explicit_and_old_ocr_is_invalidated(){
+        let state=Files::default();
+        let selection=state.replace(FileBatch::local(vec!["a.png".into(),"b.png".into(),"c.png".into()])).unwrap();
+        let (_,ocr)=state.begin_ocr(&selection.token).unwrap();state.publish_ocr(&ocr,"old").unwrap();
+        assert!(state.edit(&selection.token,0,"up").is_err());
+        assert_eq!(state.checked_ocr(&ocr).unwrap().as_deref(),Some("old"));
+        let next=state.edit(&selection.token,0,"down").unwrap();
+        assert_eq!(state.checked(&next.token).unwrap().paths,vec![PathBuf::from("b.png"),PathBuf::from("a.png"),PathBuf::from("c.png")]);
+        assert!(state.checked_ocr(&ocr).unwrap().is_none());
+        assert!(state.edit(&selection.token,0,"remove").is_err());
+        let next=state.edit(&next.token,2,"up").unwrap();
+        assert_eq!(state.checked(&next.token).unwrap().paths,vec![PathBuf::from("b.png"),PathBuf::from("c.png"),PathBuf::from("a.png")]);
+    }
+    #[test]fn removal_only_edits_selection_and_releases_empty_temporary_batch(){
+        let dir=Arc::new(tempfile::tempdir().unwrap());let path=dir.path().join("clip.png");std::fs::write(&path,b"image").unwrap();
+        let state=Files::default();let selection=state.replace(FileBatch{paths:vec![path.clone()],_temp:Some(dir.clone()),..Default::default()}).unwrap();
+        let next=state.edit(&selection.token,0,"remove").unwrap();
+        assert!(next.files.is_empty());assert!(path.exists());assert!(state.0.lock().unwrap()._temp.is_none());
+        assert!(state.checked(&next.token).is_err());
+        drop(dir);assert!(!path.exists());
     }
 }
