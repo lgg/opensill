@@ -225,6 +225,105 @@ pub fn http_url(value:&str)->Result<url::Url,String>{
     if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||u.host_str().is_none()||!u.username().is_empty()||u.password().is_some()||u.fragment().is_some(){return Err("HTTP actions require HTTPS or loopback HTTP, without credentials or fragment".into());}
     Ok(u)
 }
+/// Build the same GET destination used by native dispatch. POST keeps its
+/// configured URL and sends the sample as a JSON body instead.
+pub fn http_destination(value:&str,method:HttpMethod,text:&str,files:&[String])->Result<url::Url,String>{
+    let mut url=http_url(value)?;
+    if !payload_fits(text,files,64*1024){return Err("HTTP action input too large or contains NUL".into());}
+    if method==HttpMethod::Get{
+        url.query_pairs_mut().append_pair("selection",text);
+        for file in files{url.query_pairs_mut().append_pair("file",file);}
+        if url.as_str().len()>32768{return Err("GET URL too long; configure a POST action".into());}
+    }
+    Ok(url)
+}
+/// Expand arguments under an aggregate budget instead of permitting 32
+/// independent 128 KiB allocations before rejecting an unreviewable command.
+pub fn program_arguments(args:&[String],text:&str,files:&[String])->Result<Vec<String>,String>{
+    let mut remaining=128*1024usize;let mut result=Vec::with_capacity(args.len());
+    for arg in args{
+        let value=expand(arg,text,files,remaining)?;
+        remaining=remaining.checked_sub(value.len()).ok_or("Expanded arguments too long")?;
+        if !crate::reviewable_confirmation(&value){return Err("Executable arguments contain hidden or ambiguous characters".into());}
+        result.push(value);
+    }
+    Ok(result)
+}
+/// Explicit, synthetic input only. This API has no clipboard, filesystem,
+/// process, network or OS authority.
+#[derive(Deserialize)]
+pub struct RuleSample{
+    pub text:String,pub executable:String,pub files:Vec<String>,pub source:Option<InputSource>,pub image:bool,
+}
+#[derive(Debug,Serialize)]
+pub struct RulePreview{
+    pub kind:ContextKind,pub matches:bool,pub message:String,pub plan:Option<serde_json::Value>,
+}
+pub fn preview_rule(rule:&Rule,sample:&RuleSample)->Result<RulePreview,String>{
+    use serde_json::json;
+    rule.validate_authoring()?;
+    if !payload_fits(&sample.text,&sample.files,8192)||sample.files.len()>20||sample.executable.len()>260||
+        sample.executable.chars().any(|c|c.is_control()||crate::hidden_review_char(c))||sample.executable.contains(['\\','/']){
+        return Err("Sample must contain at most 8 KiB of text/paths, 20 paths and an executable basename".into());
+    }
+    if sample.image&&sample.source!=Some(InputSource::Clipboard){return Err("Sample image availability requires clipboard source".into());}
+    if !sample.files.is_empty()&&sample.source!=Some(InputSource::Clipboard){return Err("Sample file lists require clipboard source; put a single selected path in text".into());}
+    let kind=crate::classify(&sample.text);
+    let ctx=Context{text:&sample.text,kind,executable:&sample.executable};
+    let compiled=match &rule.trigger{Trigger::TextRegex{pattern}=>Some(compile_pattern(pattern)?),_=>None};
+    let matches=rule.matches_with_facts(&ctx,compiled.as_ref(),&sample.files,InputFacts{source:sample.source,image:sample.image});
+    if !matches{return Ok(RulePreview{kind,matches,message:if rule.enabled{"Condition or required input does not match"}else{"Action is disabled"}.into(),plan:None});}
+    let text=&sample.text;let paths=effective_paths(text,kind,&sample.files);let files=paths.as_ref();
+    let plan=match &rule.action{
+        Action::Url{template}=>json!({"url":render_url_files(template,text,files)?}),
+        Action::Copy{template}=>json!({"text":expand(template,text,files,128*1024)?}),
+        Action::Program{executable,args}=>json!({"executable":executable,"args":program_arguments(args,text,files)?}),
+        Action::PowerShell{template}=>json!({"command":template}),
+        Action::Ai{instruction}=>json!({"instruction":instruction,"text":text}),
+        Action::Http{url,method}=>{
+            let destination=http_destination(url,*method,text,files)?;
+            if *method==HttpMethod::Get{json!({"method":method,"url":destination.as_str()})}
+            else{json!({"method":method,"url":destination.as_str(),"body":{"selection":text,"files":files}})}
+        }
+        Action::Shortcut{chord}=>json!({"chord":chord,"target_application":sample.executable}),
+        Action::Rpc{executable,args,method}=>json!({"executable":executable,"args":args,"method":method,"selection":text,"application":sample.executable,"files":files}),
+    };
+    Ok(RulePreview{kind,matches,message:"Sample matches. Runtime target, file, consent and provider checks still apply.".into(),plan:Some(plan)})
+}
+#[cfg(test)]
+mod preview_tests{
+    use super::*;
+    fn rule(action:Action)->Rule{Rule{id:"r".into(),name:"Preview".into(),enabled:true,trigger:Trigger::Always,action}}
+    fn sample(text:&str)->RuleSample{RuleSample{text:text.into(),executable:"editor.exe".into(),files:vec![],source:Some(InputSource::Selection),image:false}}
+    #[test]fn preview_uses_exact_matching_and_url_encoding(){
+        let mut r=rule(Action::Url{template:"https://example.org/?q={selection}".into()});
+        r.trigger=Trigger::Application{executable:"EDITOR.EXE".into()};
+        let result=preview_rule(&r,&sample("a&x=1")).unwrap();
+        assert!(result.matches);assert_eq!(result.plan.unwrap()["url"],"https://example.org/?q=a%26x%3D1");
+        r.enabled=false;let disabled=preview_rule(&r,&sample("a")).unwrap();assert!(!disabled.matches&&disabled.plan.is_none());
+    }
+    #[test]fn preview_paths_and_literal_rpc_args(){
+        let r=rule(Action::Copy{template:"{file}".into()});
+        assert_eq!(preview_rule(&r,&sample("C:/a.txt")).unwrap().plan.unwrap()["text"],"C:/a.txt");
+        let mut s=sample("");s.source=Some(InputSource::Clipboard);s.files=vec!["C:/a.txt".into(),"C:/b.txt".into()];
+        assert!(!preview_rule(&r,&s).unwrap().matches);
+        let rpc=rule(Action::Rpc{executable:"C:/tool.exe".into(),args:vec!["{selection}".into()],method:"transform".into()});
+        assert_eq!(preview_rule(&rpc,&s).unwrap().plan.unwrap()["args"][0],"{selection}");
+    }
+    #[test]fn http_preview_matches_dispatch_and_rejects_bad_samples(){
+        let r=rule(Action::Http{url:"https://example.org/?fixed=1".into(),method:HttpMethod::Get});
+        let s=sample("a&b");
+        assert_eq!(preview_rule(&r,&s).unwrap().plan.unwrap()["url"],http_destination("https://example.org/?fixed=1",HttpMethod::Get,"a&b",&[]).unwrap().as_str());
+        let mut bad=sample("hello");bad.image=true;assert!(preview_rule(&r,&bad).is_err());
+        assert!(preview_rule(&r,&sample(&"x".repeat(8193))).is_err());
+    }
+    #[test]fn expanded_program_arguments_have_aggregate_budget_and_preserve_boundaries(){
+        assert_eq!(program_arguments(&["{selection}".into(),"--flag".into()],"a b",&[]).unwrap(),["a b","--flag"]);
+        assert!(program_arguments(&[], "", &[]).is_ok());
+        let args=vec!["{selection}".into();3];assert!(program_arguments(&args,&"x".repeat(64*1024),&[]).is_err());
+        assert!(program_arguments(&["{selection}".into()],"a\u{202e}b",&[]).is_err());
+    }
+}
 /// Win32 virtual-key codes, kept as plain numbers in the independent core.
 pub fn parse_chord(chord:&str)->Result<Vec<u16>,String>{
     let parts:Vec<_>=chord.split('+').map(str::trim).collect();

@@ -189,15 +189,9 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Http{url,method}=>{
                     use std::time::Duration;
-                    let mut url=actions::http_url(&url)?;
-                    if !actions::payload_fits(&text,&files,64*1024){return Err("HTTP action input too large or contains NUL".into());}
-                    // Review the canonical configured endpoint, including
-                    // any fixed query parameters, before appending content.
-                    let approval=http_approval(&url,method,text.len(),files.len());
-                    if method==HttpMethod::Get{
-                        url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}
-                        if url.as_str().len()>32768{return Err("GET URL too long; configure a POST action".into());}
-                    }
+                    let configured=actions::http_url(&url)?;
+                    let approval=http_approval(&configured,method,text.len(),files.len());
+                    let url=actions::http_destination(&url,method,&text,&files)?;
                     if !confirm(&app,&approval)?{return Ok(());}
                     let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
                     let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
@@ -234,7 +228,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
                     let reviewed=crate::local_path::approve_executable(path)?;
-                    let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
+                    let args=actions::program_arguments(&args,&text,&files)?;
                     if !opensill_core::reviewable_confirmation(&executable)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Executable or arguments contain hidden or ambiguous characters".into());}
                     let preview=format!("Executable:\n{executable}\nResolved executable: {}\nWorking directory: {}\n\nArguments:\n{:?}",reviewed.identity.target.display(),reviewed.identity.resolved_directory.display(),args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
@@ -296,6 +290,13 @@ pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,
     Ok(())
 }
 
+#[tauri::command]
+pub fn preview_custom_rule(app:AppHandle,window:tauri::WebviewWindow,rule:Rule,sample:actions::RuleSample)->Result<actions::RulePreview,String>{
+    crate::require_utility(&app,&window,"utility-actions")?;
+    let result=actions::preview_rule(&rule,&sample)?;
+    crate::require_utility(&app,&window,"utility-actions")?;
+    Ok(result)
+}
 #[tauri::command]
 pub fn validate_rule(app:AppHandle,window:tauri::WebviewWindow,rule:Rule)->Result<(),String>{crate::require_utility(&app,&window,"utility-actions")?;rule.validate_authoring()}
 fn checked_action_executable(path:&std::path::Path)->Result<String,String>{

@@ -52,25 +52,41 @@ $("choose-action-executable").addEventListener("click",()=>run(async()=>{
  if(typeof path!=="string"||!path)throw Error("Executable unavailable");
  $("template").value=path;draftDirty=true;$("status").textContent="Executable selected; review arguments and apply the action.";
 }));
+function clearSampleResult(){$("sample-result").textContent="";}
+for(const id of ["sample-text","sample-app","sample-files","sample-source","sample-image"])for(const event of ["input","change"])$(id).addEventListener(event,clearSampleResult);
+$("form").addEventListener("input",clearSampleResult);$("form").addEventListener("change",clearSampleResult);
+$("test-rule").addEventListener("click",()=>run(async()=>{
+ clearSampleResult();if(!loaded)return;
+ const epoch=visibilityEpoch,rule=draftRule();
+ const sample={text:$("sample-text").value,executable:$("sample-app").value.trim(),files:$("sample-files").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),source:$("sample-source").value||null,image:$("sample-image").checked};
+ const result=await invoke("preview_custom_rule",{rule,sample});
+ if(epoch!==visibilityEpoch||document.hidden)return;
+ if(typeof result?.matches!=="boolean"||typeof result.message!=="string")throw Error("Invalid preview response");
+ $("sample-result").textContent=(result.matches?"Matches":"Does not match")+" · "+result.kind+"\n"+result.message+(result.plan?"\n\n"+JSON.stringify(result.plan,null,2):"");
+}));
 function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
-function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();updateAction();}
+function reset(){clearSampleResult();editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();updateAction();}
 for(const event of ["input","change"])$("form").addEventListener(event,()=>{if(!busy)draftDirty=true;});
 function edit(r){
  if(hasDraft()&&!window.confirm("Discard current action draft?"))return;
- editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";$("source-condition").value=r.trigger.source||"selection";updateTrigger();
+ clearSampleResult();editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";$("source-condition").value=r.trigger.source||"selection";updateTrigger();
  const a=r.action;$("action").value=a.type;$("template").value=a.template??a.executable??a.instruction??a.url??a.chord??"";
  $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";updateAction();
  $("submit").textContent="Apply edit";$("cancel-edit").textContent="Cancel edit";
 }
 $("cancel-edit").addEventListener("click",()=>{if(!busy&&!document.hidden)reset();});
-$("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
- if(!loaded)return;
+function draftRule(){
  const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;else if(type==="source")trigger.source=$("source-condition").value;
  const a=$("action").value,t=$("template").value,action={type:a};
  if(a==="program"||a==="rpc"){action.executable=t;action.args=JSON.parse($("args").value);if(!Array.isArray(action.args)||action.args.some(x=>typeof x!=="string"))throw Error("Arguments must be an array of strings");if(a==="rpc")action.method=$("rpcmethod").value;}
  else if(a==="ai")action.instruction=t;else if(a==="http"){action.url=t;action.method=$("method").value;}else if(a==="shortcut")action.chord=t;else action.template=t;
  const old=rules.find(r=>r.id===editing);
  const rule={id:old?.id??("action-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8)),name:$("name").value,enabled:old?.enabled!==false,trigger,action};
+ return rule;
+}
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{
+ if(!loaded)return;
+ const rule=draftRule(),old=rules.find(r=>r.id===editing);
  await invoke("validate_rule",{rule});
  if(old)rules[rules.indexOf(old)]=rule;else rules.push(rule);
  reset();render();$("status").textContent="Validated; save to activate";
@@ -98,7 +114,7 @@ async function load(){
 }
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&!document.hidden&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 document.addEventListener("visibilitychange",()=>{
- if(document.hidden){visibilityEpoch++;rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
+ if(document.hidden){clearSampleResult();visibilityEpoch++;rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
  $("editor").hidden=false;$("editor").disabled=busy||!loaded;$("reload-extensions").disabled=busy;
  if(!loaded&&!busy)void run(load);else render();
 });

@@ -254,8 +254,8 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;}}},confirm:()=>true};
+ let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -333,6 +333,12 @@ async function actionSmoke(page){
  pickerResult=null;await nodes.get("choose-action-executable").click();await settle();ensure(nodes.get("template").value==="C:/Tools/tool.exe","cancelled picker erased executable draft");
  holdExecutable=true;const pendingExecutable=nodes.get("choose-action-executable").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveExecutable("C:/obsolete.exe");await pendingExecutable;await settle();ensure(nodes.get("template").value==="C:/Tools/tool.exe","late picker changed draft after hide/reveal");
  nodes.get("action").value="url";await nodes.get("action").events.change();ensure(nodes.get("choose-action-executable").hidden&&nodes.get("choose-action-executable").disabled,"URL action exposed executable picker");
+ nodes.get("name").value="Preview";nodes.get("template").value="{selection}";nodes.get("action").value="copy";nodes.get("trigger").value="always";nodes.get("sample-text").value="example & value";nodes.get("sample-source").value="selection";nodes.get("sample-app").value="editor.exe";nodes.get("sample-files").value="";
+ const beforePreview=calls.length;await nodes.get("test-rule").click();await settle();const previewCalls=calls.slice(beforePreview);
+ ensure(previewCalls.length===1&&previewCalls[0].cmd==="preview_custom_rule"&&previewCalls[0].args.sample.text==="example & value"&&previewCalls[0].args.rule.action.template==="{selection}","preview did not use only draft and explicit sample");
+ ensure(nodes.get("sample-result").textContent.includes("example & value"),"preview result not displayed");
+ await nodes.get("sample-text").events.input();ensure(nodes.get("sample-result").textContent==="","old sample result survived input change");
+ holdPreview=true;const pendingPreview=nodes.get("test-rule").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await pendingPreview;await settle();ensure(nodes.get("sample-result").textContent==="","obsolete sample preview published after visibility change");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
