@@ -62,15 +62,23 @@ pub fn response(provider:Provider,value:&Value)->Result<String,String>{
     // were a completed text transformation. Compatible endpoints may omit
     // finish metadata, so keep accepting a usable text-only response.
     let metadata=if provider==Provider::Anthropic{value.get("stop_reason")}else{value.pointer("/choices/0/finish_reason")};
+    if metadata.is_some_and(|v|!v.is_null()&&!v.is_string()){return Err("Invalid provider completion metadata".into());}
     let finish=metadata.and_then(Value::as_str);
     if matches!(finish,Some("length"|"content_filter"|"max_tokens"|"model_context_window_exceeded"|"tool_calls"|"function_call"|"tool_use"|"pause_turn"|"refusal")){
         return Err("Provider returned incomplete, non-text or refused output; adjust the model or input".into());
     }
     if provider==Provider::Anthropic{
-        if value.get("content").and_then(Value::as_array).is_some_and(|blocks|blocks.iter().any(|b|b.get("type").and_then(Value::as_str)==Some("tool_use"))){return Err("Provider requested an unsupported tool call".into());}
-    }else if value.pointer("/choices/0/message/tool_calls").and_then(Value::as_array).is_some_and(|calls|!calls.is_empty())
+        let blocks=value.get("content").and_then(Value::as_array).ok_or("Invalid provider content blocks")?;
+        for block in blocks{
+            match block.get("type").and_then(Value::as_str){
+                Some("text") if block.get("text").is_some_and(Value::is_string)=>{},
+                Some("thinking"|"redacted_thinking")=>{},
+                _=>return Err("Provider returned unsupported or malformed content blocks".into()),
+            }
+        }
+    }else if value.pointer("/choices/0/message/tool_calls").is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|calls|!calls.is_empty()))
         ||value.pointer("/choices/0/message/function_call").is_some_and(|v|!v.is_null())
-        ||value.pointer("/choices/0/message/refusal").and_then(Value::as_str).is_some_and(|s|!s.trim().is_empty()){
+        ||value.pointer("/choices/0/message/refusal").is_some_and(|v|!v.is_null()&&v.as_str().is_none_or(|s|!s.trim().is_empty())){
         return Err("Provider returned an unsupported tool call or refusal".into());
     }
     let text=if provider==Provider::Anthropic{
@@ -171,6 +179,17 @@ mod text_only_tests{
             assert_eq!(response(Provider::Compatible,&json!({"choices":[{"finish_reason":finish,"message":{"content":"answer","tool_calls":[],"refusal":null}}]})).unwrap(),"answer");
         }
         assert_eq!(response(Provider::Anthropic,&json!({"stop_reason":"end_turn","content":[{"type":"thinking","text":"private"},{"type":"text","text":"answer"}]})).unwrap(),"answer");
+    }
+    #[test]fn malformed_completion_metadata_and_partial_text_blocks_are_rejected(){
+        for value in [
+            json!({"choices":[{"finish_reason":{}, "message":{"content":"partial"}}]}),
+            json!({"choices":[{"message":{"content":"partial","tool_calls":{}}}]}),
+            json!({"choices":[{"message":{"content":"partial","refusal":true}}]}),
+        ]{assert!(response(Provider::Compatible,&value).is_err());}
+        for block in [json!({"type":"text","text":null}),json!({"type":"server_tool_use"}),json!({"type":"unknown"}),json!({})]{
+            assert!(response(Provider::Anthropic,&json!({"content":[{"type":"text","text":"partial"},block]})).is_err());
+        }
+        assert_eq!(response(Provider::Anthropic,&json!({"content":[{"type":"redacted_thinking","data":"ignored"},{"type":"text","text":"answer"}]})).unwrap(),"answer");
     }
     #[test]fn rejects_embedded_nul_in_input_and_instruction(){
         let c=AiConfig{model:"test".into(),..Default::default()};
