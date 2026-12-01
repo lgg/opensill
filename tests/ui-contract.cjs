@@ -834,7 +834,7 @@ async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let holdProgress=false,resolveProgress,progressReply=null;
- let holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
+ let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply=null,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
@@ -848,7 +848,7 @@ async function filesSmoke(page){
  if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
- if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
+ if(cmd==="process_images"){if(cancelFolder)return {saved:[],failed:[],cancelled:true,token:null,preserved:true};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
  }}}};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
@@ -898,6 +898,9 @@ async function filesSmoke(page){
  await copyOutput.click();await settle();
  ensure(nodes.get("status").textContent==="Output path copied"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&c.args.action==="copy_path"&&Object.keys(c.args).length===3),"output copy used wrong native identity");
  await openOutput.click();await settle();ensure(nodes.get("status").textContent==="Cancelled"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.action==="open_document"),"native output open cancellation not shown");
+ cancelFolder=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();cancelFolder=false;
+ ensure(nodes.get("output").children[0].children[0].textContent.includes("output.png")&&nodes.get("status").textContent.includes("previous results retained"),"cancelled folder picker lost previous committed output");
+ await nodes.get("output").children[0].children[1].click();await settle();ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===conversion.args.operationId,"preserved result lost its native operation token");
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
  nodes.get("width").value="640";nodes.get("height").value="480";nodes.get("format").value="jpg";await nodes.get("format").events.change();nodes.get("quality").value="70";

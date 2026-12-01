@@ -142,7 +142,7 @@ $("append-images").addEventListener("click",()=>run(async()=>{
  if(picked.token===expectedToken){status("No new images added");return;}
  applySelection(picked);
 }));
-$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");const previous=outputModel,reviewed=token;clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
 function showOutput(out){outputModel=out;renderOutput();}
 function sizeLabel(bytes){
  if(bytes<1024)return bytes+" B";

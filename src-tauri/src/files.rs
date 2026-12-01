@@ -252,9 +252,12 @@ pub struct FileFailure{file:String,error:String}
 #[derive(Serialize)]
 struct SavedSize{input_bytes:u64,output_bytes:u64,width:Option<u32>,height:Option<u32>}
 #[derive(Default,Serialize)]
-pub struct ImageOutput{saved:Vec<String>,sizes:Vec<SavedSize>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>}
+pub struct ImageOutput{saved:Vec<String>,sizes:Vec<SavedSize>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>,preserved:bool}
 impl ImageOutput{
     fn push_saved(&mut self,path:String,size:SavedSize){self.saved.push(path);self.sizes.push(size);}
+    fn before_processing_cancelled(state:&Files,revision:u64)->Self{
+        Self{cancelled:true,preserved:state.revision().ok()==Some(revision),..Default::default()}
+    }
 }
 fn load_local_image(path:&Path)->Result<(image::DynamicImage,u64),String>{
     // Open the canonical local target, not a mutable junction alias.
@@ -297,24 +300,26 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
     let bounds=if resize_enabled{images::validate_resize(width,height)?;Some((width,height))}else{None};
     if !(1..=100).contains(&quality){return Err("Quality must be 1–100".into());}
     let lease=app.state::<Files>().1.acquire()?;
-    app.state::<Files>().checked(&expected_token)?;
+    let batch=app.state::<Files>().checked(&expected_token)?;
     let operation=app.state::<Files>().2.begin(&expected_token,&operation_id)?;
-    let batch=app.state::<Files>().begin_output(&expected_token)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         crate::require_utility(&app,&window,"utility-files")?;
-        let paths=&batch.paths;
-        operation.progress("choose_folder",0,paths.len());
-        if operation.cancelled(){return Ok(ImageOutput{cancelled:true,..Default::default()});}
-        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(ImageOutput{cancelled:true,..Default::default()});};
-        if operation.cancelled(){return Ok(ImageOutput{cancelled:true,..Default::default()});}
+        let state=app.state::<Files>();
+        let cancelled_before_start=||ImageOutput::before_processing_cancelled(&state,batch.revision);
+        operation.progress("choose_folder",0,batch.paths.len());
+        if operation.cancelled(){return Ok(cancelled_before_start());}
+        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(cancelled_before_start());};
+        if operation.cancelled(){return Ok(cancelled_before_start());}
         crate::require_utility(&app,&window,"utility-files")?;
         let folder=folder.into_path().map_err(|e|e.to_string())?;
         let reviewed_folder=crate::local_path::checked_directory(&folder)?;
         // The folder picker can outlive the image utility. Do not start writing
         // a batch that was cleared while the dialog was open.
-        app.state::<Files>().checked(&expected_token)?;
-        let state=app.state::<Files>();
+        // Revoke the previous result only when starting the new batch, not
+        // merely when the user opens a folder picker and then cancels it.
+        if operation.cancelled(){return Ok(cancelled_before_start());}
+        let batch=state.begin_output(&expected_token)?;let paths=&batch.paths;
         let cancelled=||operation.cancelled()||crate::ensure_running(&app).is_err()||state.revision().ok()!=Some(batch.revision);
         let current=||{
             if cancelled(){return Err("Image processing cancelled".into());}
@@ -426,6 +431,17 @@ pub async fn output_file_action(app:AppHandle,window:tauri::WebviewWindow,expect
 #[cfg(test)]
 mod image_size_tests{
     use super::*;
+    #[test]fn cancelling_before_processing_preserves_only_the_current_output_record(){
+        let state=Files::default();let selection=state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
+        let batch=state.begin_output(&selection.token).unwrap();
+        state.publish_output(batch.revision,"1:1",&["saved.png".into()]).unwrap();
+        let cancelled=ImageOutput::before_processing_cancelled(&state,batch.revision);
+        assert!(cancelled.cancelled&&cancelled.preserved);
+        assert_eq!(state.output_path("1:1",0).unwrap(),"saved.png");
+        state.clear();
+        assert!(!ImageOutput::before_processing_cancelled(&state,batch.revision).preserved);
+        assert!(state.output_path("1:1",0).is_err());
+    }
     #[test]fn preview_reads_original_dimensions_and_encodes_only_bounded_local_thumbnail(){
         use base64::{engine::general_purpose::STANDARD,Engine};
         let dir=tempfile::tempdir().unwrap();
