@@ -211,9 +211,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Http{url,method}=>{
                     use std::time::Duration;
-                    let configured=actions::http_url(&url)?;
-                    let approval=http_approval(&configured,method,text.len(),files.len());
-                    let url=actions::http_destination(&url,method,&text,&files)?;
+                    let (url,approval)=actions::reviewed_http(&url,method,&text,&files)?;
                     if !confirm(&app,&approval)?{return Ok("Cancelled".into());}
                     let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
                     let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
@@ -296,10 +294,6 @@ pub async fn import_manifest(app:AppHandle,window:tauri::WebviewWindow)->Result<
     }).await.map_err(|e|e.to_string())?
 }
 
-fn http_approval(url:&url::Url,method:HttpMethod,text_bytes:usize,path_count:usize)->String{
-    let (verb,placement)=match method{HttpMethod::Get=>("GET","URL query parameters (may appear in server logs)"),HttpMethod::Post=>("POST","JSON request body")};
-    format!("Send captured text ({text_bytes} bytes) and {path_count} file paths?\n\nMethod: {verb}\nConfigured endpoint: {url}\nInput is sent as {placement}. No file contents or image bytes are included.")
-}
 fn decode_http_text(data:Vec<u8>)->Result<String,String>{
     let text=String::from_utf8(data).map_err(|_|"HTTP action response is not UTF-8 text")?;
     if text.contains('\0'){return Err("HTTP action response contains NUL; cannot copy as text".into());}
@@ -495,8 +489,8 @@ mod http_result_tests{
     use super::*;
     #[test]fn http_consent_discloses_method_and_exact_configured_endpoint(){
         let url=actions::http_url("https://example.org/path?mode=transform").unwrap();
-        let get=http_approval(&url,HttpMethod::Get,123,2);
-        let post=http_approval(&url,HttpMethod::Post,123,2);
+        let (_,get)=actions::reviewed_http(url.as_str(),HttpMethod::Get,&"x".repeat(123),&["a".into(),"b".into()]).unwrap();
+        let (_,post)=actions::reviewed_http(url.as_str(),HttpMethod::Post,&"x".repeat(123),&["a".into(),"b".into()]).unwrap();
         assert!(get.contains("Method: GET")&&get.contains(url.as_str())&&get.contains("server logs"));
         assert!(post.contains("Method: POST")&&post.contains(url.as_str())&&post.contains("JSON request body"));
         assert!(get.contains("123 bytes")&&get.contains("2 file paths"));

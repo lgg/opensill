@@ -303,6 +303,7 @@ pub mod calls;
 pub mod builtins;
 pub mod shortener;
 pub mod timer;
+pub mod rpc;
 
 #[cfg(test)]
 mod validation_tests{

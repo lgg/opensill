@@ -73,8 +73,8 @@ fn input_available(action:&Action,text:&str,paths:&[String],executable:&str)->bo
     if requires_single_path(action)&&paths.len()!=1{return false;}
     match action{
         Action::Ai{instruction}=>!text.trim().is_empty()&&!instruction.trim().is_empty()&&payload_fits(text,&[],64*1024),
-        Action::Http{url,method}=>http_destination(url,*method,text,paths).is_ok(),
-        Action::Rpc{executable,args,..}=>executable_syntax(executable)&&args.iter().all(|arg|crate::reviewable_confirmation(arg))&&payload_fits(text,paths,64*1024),
+        Action::Http{url,method}=>reviewed_http(url,*method,text,paths).is_ok(),
+        Action::Rpc{executable:program,args,method}=>executable_syntax(program)&&args.iter().all(|arg|crate::reviewable_confirmation(arg))&&crate::rpc::request(method,text,executable,paths).is_ok(),
         Action::Url{template}=>reviewed_url(template,text,paths).is_ok(),
         Action::Copy{template}=>payload_fits(text,paths,64*1024)&&expand(template,text,paths,128*1024).is_ok_and(|value|!value.is_empty()),
         Action::Program{executable,args}=>executable_syntax(executable)&&(args.is_empty()||payload_fits(text,paths,64*1024)&&program_arguments(args,text,paths).is_ok()),
@@ -249,6 +249,14 @@ pub fn http_destination(value:&str,method:HttpMethod,text:&str,files:&[String])-
     }
     Ok(url)
 }
+/// Exact HTTP review and destination used by matching, preview and dispatch.
+pub fn reviewed_http(value:&str,method:HttpMethod,text:&str,files:&[String])->Result<(url::Url,String),String>{
+    let configured=http_url(value)?;
+    let (verb,placement)=match method{HttpMethod::Get=>("GET","URL query parameters (may appear in server logs)"),HttpMethod::Post=>("POST","JSON request body")};
+    let approval=format!("Send captured text ({} bytes) and {} file paths?\n\nMethod: {verb}\nConfigured endpoint: {configured}\nInput is sent as {placement}. No file contents or image bytes are included.",text.len(),files.len());
+    if !crate::reviewable_confirmation(&approval)||approval.encode_utf16().count()>3000||approval.lines().count()>32{return Err("HTTP endpoint is too long or ambiguous for native review".into());}
+    Ok((http_destination(value,method,text,files)?,approval))
+}
 /// Expand arguments under an aggregate budget instead of permitting 32
 /// independent 128 KiB allocations before rejecting an unreviewable command.
 pub fn program_arguments(args:&[String],text:&str,files:&[String])->Result<Vec<String>,String>{
@@ -293,7 +301,7 @@ pub fn preview_rule(rule:&Rule,sample:&RuleSample)->Result<RulePreview,String>{
         Action::PowerShell{template}=>json!({"command":template}),
         Action::Ai{instruction}=>json!({"instruction":instruction,"text":text}),
         Action::Http{url,method}=>{
-            let destination=http_destination(url,*method,text,files)?;
+            let (destination,_)=reviewed_http(url,*method,text,files)?;
             if *method==HttpMethod::Get{json!({"method":method,"url":destination.as_str()})}
             else{json!({"method":method,"url":destination.as_str(),"body":{"selection":text,"files":files}})}
         }
@@ -593,5 +601,17 @@ mod exact_eligibility_tests{
     #[test]fn http_authority_rejects_empty_userinfo_and_hidden_controls(){
         for value in ["https://@example.org","https://:@example.org","https://example.org/a\u{202e}b"]{assert!(http_url(value).is_err());}
         assert!(http_url("https://example.org/a@b").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod transport_eligibility_tests{
+    use super::*;
+    #[test]fn http_and_rpc_hide_unreviewable_or_oversized_requests(){
+        let http=Rule{id:"r".into(),name:"R".into(),enabled:true,trigger:Trigger::Always,action:Action::Http{url:format!("https://example.org/{}","a".repeat(3000)),method:HttpMethod::Post}};
+        assert!(!http.matches(&Context{text:"hello",kind:ContextKind::Text,executable:"editor.exe"}));
+        let rpc=Rule{action:Action::Rpc{executable:"C:/app.exe".into(),args:vec![],method:"transform".into()},..http};
+        assert!(rpc.matches(&Context{text:"hello",kind:ContextKind::Text,executable:"editor.exe"}));
+        assert!(!rpc.matches(&Context{text:&"\u{1}".repeat(64*1024),kind:ContextKind::Text,executable:"editor.exe"}));
     }
 }

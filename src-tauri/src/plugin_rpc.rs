@@ -1,16 +1,14 @@
 //! One-shot JSON-RPC process transport. Not a sandbox: executable trust is explicit.
-use serde_json::{json,Value};
+use opensill_core::rpc;
 use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
-const LIMIT:u64=256*1024;
+const LIMIT:u64=rpc::LIMIT as u64;
 /// Cancel a reviewed plugin when the source policy or topology changes.
 /// Killing a process cannot undo external side effects it already performed.
 pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableApproval,args:&[String],method:&str,text:&str,app:&str,files:&[String],current:impl Fn()->Result<(),String>)->Result<String,String>{
     current()?;
     let path=std::path::Path::new(executable);
     reviewed.identity.check(path)?;
-    if app.len()>260||!opensill_core::actions::payload_fits(text,files,64*1024){return Err("Plugin input too large or contains NUL".into());}
-    let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
-    if payload.len()>LIMIT as usize{return Err("Encoded plugin input exceeds limit".into());}
+    let payload=rpc::request(method,text,app,files)?;
     let mut command=Command::new(path);command.current_dir(&reviewed.identity.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
@@ -75,12 +73,7 @@ fn finish_input(thread:std::thread::JoinHandle<std::io::Result<()>>)->Result<(),
 fn finish_output(thread:std::thread::JoinHandle<Result<Vec<u8>,String>>)->Result<Vec<u8>,String>{
     thread.join().map_err(|_|"Plugin output thread failed".to_owned())?
 }
-fn parse_response(bytes:&[u8])->Result<String,String>{
-    let v:Value=serde_json::from_slice(bytes).map_err(|_|"Invalid plugin JSON-RPC response")?;
-    if v.get("jsonrpc").and_then(Value::as_str)!=Some("2.0")||v.get("id").and_then(Value::as_i64)!=Some(1){return Err("Mismatched plugin response".into());}
-    if v.get("error").is_some(){return Err("Plugin reported an error".into());}
-    v.pointer("/result/text").and_then(Value::as_str).filter(|s|s.len()<=LIMIT as usize&&!s.contains('\0')).map(str::to_owned).ok_or("Plugin result must contain text".into())
-}
+fn parse_response(bytes:&[u8])->Result<String,String>{rpc::response(bytes)}
 #[cfg(test)]
 mod tests{use super::*;#[test]fn validates_response(){assert_eq!(parse_response(br#"{"jsonrpc":"2.0","id":1,"result":{"text":"ok"}}"#).unwrap(),"ok");assert!(parse_response(br#"{"jsonrpc":"2.0","id":2,"result":{"text":"ok"}}"#).is_err());}}
 
