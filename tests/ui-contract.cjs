@@ -24,6 +24,9 @@ function contract(main,pages,builtins){
    ensure(pages.app.js.includes('invoke("run_builtin"'),"missing native built-in IPC");
    const dispatch=main.slice(main.indexOf("async fn run_builtin("),main.indexOf("\nfn open_browser("));
    for(const id of expected)ensure(new RegExp("\\bId::"+id+"\\b").test(dispatch),"missing native built-in dispatch: "+id);
+   // The panel now requires an explicit nonempty acknowledgement. Catch
+   // the former native utility-open branches returning an empty string.
+   ensure(!/Ok\s*\(\s*(?:String::new\s*\(\s*\)|""\s*\.into\s*\(\s*\))\s*\)/.test(dispatch),"built-in dispatch returns an empty success acknowledgement");
  }
  return {pages:Object.keys(pages).length,commands,ids,handlers:handlers.size};
 }
@@ -219,7 +222,11 @@ async function panelSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_text"||c.cmd==="publish_computed_text").length===copied,"JSON validation overwrote clipboard");
  ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="transform"&&c.args.value==="json_validate"),"validation not dispatched");
  await click("Terminal");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="terminal"&&c.args.expectedContext==="developer"&&!("targetToken" in c.args)),"terminal lost target identity");
- await click("Review code…");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="ai"&&c.args.value==="Review the selected code"&&c.args.expectedContext==="developer"&&!("text" in c.args)),"code review did not open the optional AI utility with exact input");
+ responses.run_builtin="AI editor opened";await click("Review code…");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="ai"&&c.args.value==="Review the selected code"&&c.args.expectedContext==="developer"&&!("text" in c.args)),"code review did not open the optional AI utility with exact input");
+ ensure(nodes.get("status").textContent==="AI editor opened","AI opening outcome not displayed");
+ responses.run_builtin="Cancelled";await click("Review code…");ensure(nodes.get("status").textContent==="Cancelled","declining AI editor replacement appeared successful");
+ responses.run_builtin="";await click("Review code…");ensure(nodes.get("status").textContent.includes("result unavailable"),"empty native acknowledgement appeared successful");
+ responses.run_builtin="Result copied to clipboard";
  ensure(!calls.some(c=>c.cmd==="ai_run"),"code review made an AI request without separate approval");
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
  ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,key"),"custom action trusted webview-supplied selection or target");
@@ -241,7 +248,8 @@ async function panelSmoke(page){
  ensure(nodes.get("preview").hidden,"private preview visible by default");
  responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456,preview:"1 file(s)"},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
- await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
+ responses.run_builtin="Clipboard paths opened";await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
+ ensure(nodes.get("status").textContent==="Clipboard paths opened","file utility opening acknowledgement missing");
  await click("Image tools");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_image"&&c.args.expectedContext==="file"),"image action lost clipboard sequence");
  await click("Save image");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="save_image"&&c.args.expectedContext==="file"),"save action lost native clipboard identity");
  ensure(calls.filter(c=>c.cmd==="run_builtin").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,id,value"),"a built-in trusted raw webview input");

@@ -56,7 +56,7 @@ async function run(work,initial=false){
 async function loadProvider(selected,invalidateOnError=false){
  $("key").value="";credentialUnknown();
  try{
-  const saved=await invoke("get_ai_config",selected?{provider:selected}:undefined);
+  const saved=selected?await invoke("get_ai_config",{provider:selected}):await invoke("get_ai_config");
   if(!providers.includes(saved?.provider)||(selected&&saved.provider!==selected)||typeof saved.endpoint!=="string"||typeof saved.model!=="string")throw Error("Provider settings do not match selection");
   $("provider").value=saved.provider;$("endpoint").value=saved.endpoint;$("model").value=saved.model;loadedProvider=saved.provider;loadedConfig={endpoint:saved.endpoint,model:saved.model};
   invalidateResult();status("Loaded provider settings");await checkKey();
