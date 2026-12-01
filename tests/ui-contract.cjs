@@ -1,6 +1,11 @@
 /* No dependencies. Run node tests/ui-contract.cjs from repo root. */
 "use strict";
 function ensure(condition,message){if(!condition)throw Error(message);}
+// Count assertions actually reached instead of maintaining manual totals.
+function assertionCounter(){
+ let count=0;
+ return {check(condition,message){ensure(condition,message);count++;},count:()=>count};
+}
 function contract(main,pages,builtins){
  const match=main.match(/generate_handler!\[(.*?)\]/s);
  ensure(match,"Rust invoke handler missing");
@@ -113,6 +118,7 @@ function mockDom(html){
 }
 async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
 async function panelSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"}];
@@ -177,9 +183,10 @@ async function panelSmoke(page){
  ensure(calls.some(c=>c.cmd==="validate_panel_context"&&c.args.expected==="old"),"context guard not dispatched");
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount,"stale context action executed");
  ensure(nodes.get("actions").children.length===0,"stale action buttons remain visible");
- return 34;
+ return tally.count();
 }
 async function actionSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
@@ -227,9 +234,10 @@ async function actionSmoke(page){
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"failed reload submitted stale extensions");
  failReload=false;await nodes.get("reload-extensions").click();await settle();
  ensure(!nodes.get("editor").disabled&&nodes.get("rules").children.length===1,"extensions editor did not recover");
- return 19;
+ return tally.count();
 }
 async function historySmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -350,9 +358,10 @@ async function historySmoke(page){
  ensure(recovery.nodes.get("entries").children.length===0&&recovery.nodes.get("detail").hidden,"failed retention cleanup exposed old rows");
  holdSave=false;saveFails=false;await recoveryIntervals[0]();await settle();
  ensure(recovery.nodes.get("entries").children.length===1,"successful history read after failed cleanup did not recover");
- return 42;
+ return tally.count();
 }
 async function settingsSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
  const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
  const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
@@ -403,9 +412,10 @@ async function settingsSmoke(page){
  const before=calls.filter(c=>c.cmd==="save_settings").length;
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(calls.filter(c=>c.cmd==="save_settings").length===before,"invalid settings submitted");
- return 17;
+ return tally.count();
 }
 async function desktopSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false,removed=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -465,9 +475,10 @@ async function desktopSmoke(page){
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 25;
+ return tally.count();
 }
 async function pathsSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
@@ -503,9 +514,10 @@ async function pathsSmoke(page){
  ensure(nodes.get("items").children.length===0&&nodes.get("folder").hidden&&nodes.get("copy-all").disabled,"stale path action did not invalidate view");
  failGuard=false;await nodes.get("reload-paths").click();await settle();
  ensure(nodes.get("items").children.length===22,"path list did not recover after stale token");
- return 16;
+ return tally.count();
 }
 async function filesSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
  let failReload=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -536,9 +548,10 @@ async function filesSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_text").length===count,"failed reload allowed stale OCR copy");
  failReload=false;await nodes.get("reload-images").click();await settle();
  ensure(!nodes.get("ocr").disabled&&!nodes.get("process").disabled,"recovery did not re-enable image operations");
- return 12;
+ return tally.count();
 }
 async function panelRaceSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
  const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation;
@@ -616,9 +629,10 @@ async function panelRaceSmoke(page){
  holdValidation=false;await api.poll();
  await nodes.get("actions").children[0].click();await settle();
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copyCount+1,"fresh action did not recover after blur");
- return 29;
+ return tally.count();
 }
 async function aiSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -659,10 +673,12 @@ async function aiSmoke(page){
  ensure(nodes.get("key").value==="new-key"&&nodes.get("status").textContent.includes("Credential storage unavailable"),"failed key storage discarded retry input or hid error");
  failStore=false;await nodes.get("store").click();await settle();
  ensure(nodes.get("key").value===""&&nodes.get("status").textContent==="Key stored","successful credential write did not clear password field");
- ensure(calls.filter(c=>c.cmd==="ai_store_key").every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry used wrong endpoint");
- return 16;
+ const stores=calls.filter(c=>c.cmd==="ai_store_key");
+ ensure(stores.length===2&&stores.every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry missing or used wrong endpoint");
+ return tally.count();
 }
 async function resultSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];let resolve;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="action_result")return new Promise(r=>resolve=r);
@@ -680,9 +696,10 @@ async function resultSmoke(page){
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("copy").disabled&&failed.nodes.get("status").textContent.includes("unavailable"),"failed result enabled copy");
- return 6;
+ return tally.count();
 }
 async function qrSmoke(page){
+ const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html);
  const svg='<svg xmlns="http://www.w3.org/2000/svg"></svg>';
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>svg}}},document);await settle();
@@ -693,7 +710,7 @@ async function qrSmoke(page){
  const failed=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
- return 5;
+ return tally.count();
 }
 module.exports={contract,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){

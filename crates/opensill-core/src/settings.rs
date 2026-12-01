@@ -97,9 +97,9 @@ impl Settings {
         if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.trim().is_empty()||s.trim()!=s.as_str()||s.len()>260||s.contains(['\\','/'])||s.chars().any(char::is_control)){return Err("Use executable basenames for capture exclusions".into());}
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80||self.shortcut.chars().any(char::is_control){return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
-        if self.ai.model.len()>256{return Err("AI model name too long".into());}
+        crate::ai::validate_model_name(&self.ai.model)?;
         if self.ai_profiles.len()>12{return Err("Too many AI provider profiles".into());}
-        for (provider,config) in &self.ai_profiles{if *provider!=config.provider||config.model.len()>256{return Err("Invalid AI profile".into());}if !config.endpoint.is_empty(){crate::ai::endpoint(config)?;}}
+        for (provider,config) in &self.ai_profiles{if *provider!=config.provider{return Err("Invalid AI profile".into());}crate::ai::validate_model_name(&config.model)?;if !config.endpoint.is_empty(){crate::ai::endpoint(config)?;}}
         if !self.default_profile.enabled {return Err("Default panel must remain enabled".into());}
         if self.profiles.len()>64 || self.profiles.keys().any(|k| k.len()>512 || !k.starts_with("panel-")) {return Err("Invalid display profiles".into());}
         for p in std::iter::once(&self.default_profile).chain(self.profiles.values()) {
@@ -170,6 +170,13 @@ mod profile_tests{
 #[cfg(test)]
 mod ai_profile_tests{
     use super::*;
+    #[test]fn invalid_model_names_cannot_be_persisted(){
+        let mut s=Settings::default();
+        assert!(s.validate().is_ok()); // Empty model is a permitted incomplete configuration.
+        s.ai.model="model\nname".into();assert!(s.validate().is_err());
+        s.ai.model="local".into();s.ai_profiles.insert(crate::ai::Provider::OpenAi,crate::ai::AiConfig{provider:crate::ai::Provider::OpenAi,endpoint:crate::ai::default_endpoint(crate::ai::Provider::OpenAi).into(),model:"bad\0model".into()});
+        assert!(s.validate().is_err());
+    }
     #[test]fn retains_each_provider(){
         use crate::ai::{AiConfig,Provider};
         let mut s=Settings::default();
@@ -223,7 +230,9 @@ impl QuickApp{
     pub fn validate(&self)->Result<(),String>{
         if !self.id.starts_with("app-")||self.id.len()>68||!self.id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return Err("Invalid quick app ID".into());}
         if self.name.trim().is_empty()||self.name.len()>80||self.name.chars().any(char::is_control){return Err("Invalid quick app label".into());}
-        if self.executable.len()>1024||self.executable.contains('\0')||self.executable.starts_with("\\\\")||crate::classify(&self.executable)!=crate::ContextKind::Path||!self.executable.to_ascii_lowercase().ends_with(".exe"){
+        let bytes=self.executable.as_bytes();
+        let drive_absolute=bytes.len()>=3&&bytes[0].is_ascii_alphabetic()&&bytes[1]==b':'&&matches!(bytes[2],b'\\'|b'/');
+        if self.executable.len()>1024||!drive_absolute||self.executable.chars().any(|c|c.is_control()||c=='"')||!self.executable.to_ascii_lowercase().ends_with(".exe"){
             return Err("Choose a local absolute Windows executable".into());
         }
         Ok(())
@@ -236,6 +245,10 @@ mod launcher_tests{
         let mut a=QuickApp{id:"app-test".into(),name:"Editor".into(),executable:"C:\\Tools\\editor.exe".into()};
         assert!(a.validate().is_ok());a.executable="cmd.exe".into();assert!(a.validate().is_err());
         a.executable="\\\\server\\app.exe".into();assert!(a.validate().is_err());
+        for path in ["//server/share/app.exe","/app.exe","C:relative.exe"," C:/app.exe","C:/bad\nname.exe","C:/\"bad.exe"]{
+            a.executable=path.into();assert!(a.validate().is_err(),"{path}");
+        }
+        a.executable="C:/Tools/editor.EXE".into();assert!(a.validate().is_ok());
     }
 }
 

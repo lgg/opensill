@@ -48,10 +48,19 @@ fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
     let legacy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if legacy{
         let tx=db.transaction().map_err(|e|e.to_string())?;
-        let old={let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE copied_at>=?1 AND length(CAST(text AS BLOB))<=262144 ORDER BY copied_at DESC,id DESC LIMIT ?2").map_err(|e|e.to_string())?;
-            let rows=stmt.query_map([now()-policy.ttl_seconds(),i64::from(policy.max_items)],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
+        // Retain only the selected legacy IDs, not up to 500 full text
+        // payloads (128 MiB of text alone). Read and encode one item at a
+        // time in the original chronological order, in the same transaction.
+        let old={let mut stmt=tx.prepare("SELECT id FROM history WHERE copied_at>=?1 AND length(CAST(text AS BLOB))<=262144 ORDER BY copied_at DESC,id DESC LIMIT ?2").map_err(|e|e.to_string())?;
+            let rows=stmt.query_map([now()-policy.ttl_seconds(),i64::from(policy.max_items)],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
-        for(text,at)in old.into_iter().rev(){if !text.contains('\0'){insert(&tx,&Bundle::text(&text),at)?;}}
+        {
+            let mut stmt=tx.prepare("SELECT text,copied_at FROM history WHERE id=?1").map_err(|e|e.to_string())?;
+            for id in old.into_iter().rev(){
+                let(text,at)=stmt.query_row([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(|e|e.to_string())?;
+                if !text.contains('\0'){insert(&tx,&Bundle::text(&text),at)?;}
+            }
+        }
         tx.execute("DROP TABLE history",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
@@ -340,6 +349,28 @@ mod retention_tests{
         let rows=h.entries().unwrap();
         assert_eq!(rows.len(),2);assert_eq!(rows[0].id,id);assert_eq!(rows[0].copied_at,at);
         assert_eq!(rows[0].preview,"duplicate");assert_eq!(rows[1].preview,"distinct");
+    }
+    #[test]fn legacy_migration_preserves_order_and_rolls_back_after_late_invalid_row(){
+        let d=tempfile::tempdir().unwrap();
+        let path=d.path().join("clipboard.sqlite3");
+        let db=connect_storage(&path).unwrap();
+        db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,text TEXT NOT NULL UNIQUE,copied_at INTEGER NOT NULL);").unwrap();
+        let at=now();
+        for n in 0..12{db.execute("INSERT INTO history(text,copied_at) VALUES(?1,?2)",params![format!("item {n}"),at]).unwrap();}
+        db.execute("INSERT INTO history(text,copied_at) VALUES(CAST(X'FF' AS TEXT),?1)",[at]).unwrap();
+        drop(db);
+        let policy=HistoryPolicy{max_items:10,..Default::default()};
+        assert!(connect(&path,policy).is_err());
+        let db=Connection::open(&path).unwrap();
+        let count:i64=db.query_row("SELECT COUNT(*) FROM history_v2",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        let count:i64=db.query_row("SELECT COUNT(*) FROM history",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,13);
+        db.execute("DELETE FROM history WHERE id=13",[]).unwrap();drop(db);
+        let h=History::default();h.init(d.path().into()).unwrap();h.configure(policy).unwrap();
+        let expected=(2..12).rev().map(|n|format!("item {n}")).collect::<Vec<_>>();
+        let rows=h.entries().unwrap();
+        assert_eq!(rows.into_iter().map(|r|r.preview).collect::<Vec<_>>(),expected);
     }
     #[test]fn migrate_legacy_and_expire(){
         let d=tempfile::tempdir().unwrap();
