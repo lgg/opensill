@@ -29,6 +29,7 @@ mod winrt_worker;
 mod system_clipboard;
 mod media_state;
 mod desktop;
+mod launch;
 mod diagnostics;
 mod utility;
 mod local_path;
@@ -125,19 +126,15 @@ async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn terminal_here(text:String)->Result<(),String>{
-    tauri::async_runtime::spawn_blocking(move||terminal_here_local(&text)).await.map_err(|e|e.to_string())?
+async fn terminal_here(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    let monitor=utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||terminal_here_local(&text,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
-fn terminal_here_local(text:&str)->Result<(),String>{
+fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let cwd=local_directory_for(&path)?;
     // Start a normal interactive shell, without executing selected content.
-    #[cfg(windows)]{
-        use std::os::windows::process::CommandExt;
-        let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-        std::process::Command::new(std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe")).current_dir(cwd).args(["-NoLogo","-NoProfile"]).creation_flags(0x00000010).spawn().map(|_|()).map_err(|e|e.to_string())
-    }
-    #[cfg(not(windows))]{let _=cwd;Err("Windows adapter only".into())}
+    launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position)
 }
 #[tauri::command]
 async fn transform_text(text:String,action:String)->Result<String,String>{
@@ -154,22 +151,9 @@ fn make_qr(text: String) -> Result<String, String> {
     opensill_core::qr_svg(&text)
 }
 
-fn terminal(text: String, cwd: std::path::PathBuf) -> Result<(), String> {
-    let payload = opensill_core::powershell_payload(&text)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-        let exe = std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        std::process::Command::new(exe)
-            .current_dir(cwd)
-            .args(["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", &payload])
-            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
-            .spawn().map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    { let _ = (payload, cwd); Err("Windows adapter only".into()) }
+fn terminal(text:String,cwd:std::path::PathBuf,position:Option<(i32,i32)>)->Result<(),String>{
+    let payload=opensill_core::powershell_payload(&text)?;
+    launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile","-NoExit","-EncodedCommand",&payload],position)
 }
 
 #[derive(Default)]
@@ -194,6 +178,7 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
     if !opensill_core::reviewable_command(&text) {
         return Err("Command preview supports 1–500 characters, without hidden control characters".into());
     }
+    let monitor=utility::anchor(&app,Some(&window));
     let explorer=match target_token.as_deref(){Some(token)=>Some(panel_context::checked_target(&app,&window,Some(token))?),None=>None}.filter(|(hwnd,_)|foreground::window_executable(*hwnd).eq_ignore_ascii_case("explorer.exe"));
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DialogBusy>();
@@ -214,7 +199,7 @@ async fn confirm_terminal(app: tauri::AppHandle,window:tauri::WebviewWindow, tex
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
             if !local_path::existing(&cwd)||!cwd.is_dir(){return Err("Terminal directory changed; retry".into());}
-            terminal(text,cwd)?;
+            terminal(text,cwd,launch::position(&app,monitor))?;
         }
         Ok(yes)
     }).await.map_err(|e| e.to_string())?
@@ -434,7 +419,10 @@ fn media_info(state:tauri::State<'_,media_state::MediaState>)->Result<winrt::Med
 #[tauri::command]
 fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
-async fn quick_launch(app:tauri::AppHandle,id:String)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||desktop::launch_configured(&app,&id)).await.map_err(|e|e.to_string())?}
+async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String)->Result<(),String>{
+    let monitor=utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||desktop::launch_configured(&app,&id,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 async fn show_desktop(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-desktop","desktop.html","OpenSill — Desktop",450.,560.,false)

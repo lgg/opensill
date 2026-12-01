@@ -40,8 +40,10 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
             if c.kind==ContextKind::Text{
                 add(Id::Ai,Group::Ai,"Correct spelling…","Correct grammar and spelling. Return corrected text only.");
                 add(Id::Ai,Group::Ai,"Rewrite…","Rewrite clearly and concisely.");
-            }else if c.kind==ContextKind::Json{
-                add(Id::Ai,Group::Ai,"Explain code…","Explain the code, including any possible errors.");
+            }
+            if matches!(c.kind,ContextKind::Text|ContextKind::Json){
+                add(Id::Ai,Group::Ai,"Explain code…","Explain the selected code, its behavior and any possible errors.");
+                add(Id::Ai,Group::Ai,"Review code…","Review the selected code for correctness, security and maintainability. Identify concrete problems and fixes.");
             }
         }
     }
@@ -155,6 +157,20 @@ mod command_review_tests{
         for text in ["Get-Date","Get-Date\r\nGet-Location","Get-Date\u{202e}","Get-Date\rGet-Location","a\0b"]{
             let actions=plan(Input{text,kind:ContextKind::Text,files:&[],image:false,executable:"",languages:&[],disabled:&[]});
             assert_eq!(actions.iter().any(|a|a.id==Id::Terminal),crate::reviewable_command(text));
+        }
+    }
+}
+
+#[cfg(test)]
+mod code_review_tests{
+    use super::*;
+    #[test]fn optional_code_review_is_available_for_plain_source_and_json(){
+        for (text,kind) in [("fn main() {}",ContextKind::Text),("{}",ContextKind::Json)]{
+            let input=Input{text,kind,files:&[],image:false,executable:"",languages:&[],disabled:&[]};
+            for label in ["Explain code…","Review code…"]{
+                assert!(plan(input).iter().any(|a|a.id==Id::Ai&&a.label==label));
+                assert!(!plan(Input{disabled:&[Group::Ai],..input}).iter().any(|a|a.label==label));
+            }
         }
     }
 }

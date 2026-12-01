@@ -27,19 +27,12 @@ impl Desktop{
     }
     pub fn metrics(&self)->Option<Metrics>{self.0.lock().unwrap_or_else(|e|e.into_inner()).clone()}
 }
-#[cfg(windows)]
-pub fn launch(id:&str)->Result<(),String>{
+pub fn launch(id:&str,position:Option<(i32,i32)>)->Result<(),String>{
+    if id=="terminal"{return crate::launch::powershell(None,&["-NoLogo","-NoProfile"],position);}
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-    let name=match id{"explorer"=>"explorer.exe","notepad"=>"System32/notepad.exe","calculator"=>"System32/calc.exe","terminal"=>"System32/WindowsPowerShell/v1.0/powershell.exe","task_manager"=>"System32/Taskmgr.exe",_=>return Err("Unknown application".into())};
-    use std::os::windows::process::CommandExt;
-    let mut command=std::process::Command::new(std::path::PathBuf::from(root).join(name));
-    // The release binary uses the Windows GUI subsystem: a terminal launched
-    // from it must explicitly obtain a visible console.
-    if id=="terminal"{command.creation_flags(0x00000010).args(["-NoLogo","-NoProfile"]);}
-    command.spawn().map(|_|()).map_err(|e|e.to_string())
+    let name=match id{"explorer"=>"explorer.exe","notepad"=>"System32/notepad.exe","calculator"=>"System32/calc.exe","task_manager"=>"System32/Taskmgr.exe",_=>return Err("Unknown application".into())};
+    crate::launch::spawn(&std::path::PathBuf::from(root).join(name),None,&[],false,position)
 }
-#[cfg(not(windows))]
-pub fn launch(_: &str)->Result<(),String>{Err("Windows adapter only".into())}
 
 use opensill_core::settings::QuickApp;
 use tauri::{AppHandle,Manager};
@@ -115,12 +108,12 @@ mod tests{
         move_pin(&mut items,"a",-1).unwrap();assert_eq!(items[0].id,"a");
     }
 }
-pub fn launch_configured(app:&AppHandle,id:&str)->Result<(),String>{
-    if !id.starts_with("app-"){return launch(id);}
+pub fn launch_configured(app:&AppHandle,id:&str,position:Option<(i32,i32)>)->Result<(),String>{
+    if !id.starts_with("app-"){return launch(id,position);}
     let prefs=app.state::<crate::settings::Preferences>().shared().0;
     let item=prefs.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
     item.validate()?;
     let path=std::path::Path::new(&item.executable);
     let cwd=crate::local_path::executable_directory(path)?;
-    std::process::Command::new(path).current_dir(cwd).spawn().map(|_|()).map_err(|e|e.to_string())
+    crate::launch::spawn(path,Some(&cwd),&[],false,position)
 }
