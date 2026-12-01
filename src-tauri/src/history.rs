@@ -9,14 +9,18 @@ use opensill_core::settings::HistoryPolicy;
 #[derive(Default)]
 struct Store{path:Option<PathBuf>,connection:Option<Connection>,applied_policy:Option<HistoryPolicy>}
 impl Store{
+    // Opening/migrating storage is separate from applying automatic retention.
+    // Keep an initialized connection available even when pruning fails so
+    // an explicit delete can recover the store without exposing expired data.
+    fn initialize(&mut self,policy:HistoryPolicy)->Result<bool,String>{
+        if self.connection.is_some(){return Ok(false);}
+        let path=self.path.as_ref().ok_or("History unavailable")?;
+        self.connection=Some(connect(path,policy)?);
+        self.applied_policy=None;
+        Ok(true)
+    }
     fn open(&mut self,policy:HistoryPolicy)->Result<(&mut Connection,bool),String>{
-        let mut changed=false;
-        if self.connection.is_none(){
-            let path=self.path.as_ref().ok_or("History unavailable")?;
-            self.connection=Some(connect(path,policy)?);
-            self.applied_policy=Some(policy);
-            changed=true;
-        }
+        let mut changed=self.initialize(policy)?;
         let db=self.connection.as_mut().ok_or("History unavailable")?;
         // A failed policy update must be retried before reads expose records
         // or a new copy commits under the new retention configuration.
@@ -47,7 +51,6 @@ fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
         tx.execute("DROP TABLE history",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
-    prune_transaction(&mut db,policy)?;
     Ok(db)
 }
 // Read-only operations only check the indexed expiration predicate. The count
@@ -240,14 +243,13 @@ impl History{
         })
     }
     pub fn get(&self,id:i64)->Result<Bundle,String>{self.with_db(|db|{let bytes:Vec<u8>=db.query_row("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2",params![id,MAX_PAYLOAD+4096],|r|r.get(0)).map_err(|e|e.to_string())?;let b:Bundle=codec().deserialize(&bytes).map_err(|e|e.to_string())?;b.validate()?;Ok(b)})}
-    // Explicit deletion must not be blocked by a failed automatic retention
-    // transaction on an already-open database. Reads still enforce retention.
+    // Explicit deletion must not depend on a successful automatic retention
+    // transaction, including on the first access after restart. Schema
+    // initialization/migration still runs so legacy data cannot reappear.
     fn with_delete_db<T>(&self,op:impl FnOnce(&mut Connection)->Result<T,String>)->Result<T,String>{
         let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
-        if let Some(db)=store.connection.as_mut(){return op(db);}
-        let (db,changed)=store.open(self.policy())?;
-        if changed{self.changed();}
-        op(db)
+        if store.initialize(self.policy())?{self.changed();}
+        op(store.connection.as_mut().ok_or("History unavailable")?)
     }
     pub fn remove(&self,id:i64)->Result<(),String>{self.with_delete_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
     pub fn clear(&self)->Result<(),String>{self.with_delete_db(|db|{
@@ -441,6 +443,31 @@ mod failed_retention_tests{
 #[cfg(test)]
 mod explicit_delete_tests{
     use super::*;
+    #[test]fn initial_retention_failure_does_not_block_explicit_deletion(){
+        let d=tempfile::tempdir().unwrap();
+        let db_path=d.path().join("clipboard.sqlite3");
+        let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        for i in 0..15{h.record_bundle(&Bundle::text(&format!("value {i}"))).unwrap();}
+        let id=h.entries().unwrap()[0].id;
+        drop(h);
+        let db=Connection::open(&db_path).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON history_v2 WHEN OLD.preview='value 0' BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        drop(db);
+        let h=History::default();h.init(d.path().into()).unwrap();
+        h.configure(HistoryPolicy{max_items:10,..Default::default()}).unwrap();
+        // Direct deletion must work even before any list/maintenance call.
+        h.remove(id).unwrap();
+        assert!(h.entries().is_err());
+        {
+            let store=h.inner.lock().unwrap();
+            assert!(store.applied_policy.is_none());
+            let db=store.connection.as_ref().unwrap();
+            let count:i64=db.query_row("SELECT COUNT(*) FROM history_v2",[],|row|row.get(0)).unwrap();
+            assert_eq!(count,14);
+            db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+        }
+        assert_eq!(h.entries().unwrap().len(),10);
+    }
     #[test]fn explicit_deletion_can_recover_from_failed_retention(){
         let d=tempfile::tempdir().unwrap();let h=History::default();
         h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
