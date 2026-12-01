@@ -681,8 +681,8 @@ async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
- let failReload=false,failGuard=false;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"){if(failGuard)throw Error("File selection changed");return "Opened";}}}}};
+ let failReload=false,failGuard=false,holdReload=false,resolveReload;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"){if(failGuard)throw Error("File selection changed");return "Opened";}}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -716,6 +716,17 @@ async function pathsSmoke(page){
  ensure(nodes.get("items").children.length===0&&nodes.get("folder").hidden&&nodes.get("copy-all").disabled,"stale path action did not invalidate view");
  failGuard=false;await nodes.get("reload-paths").click();await settle();
  ensure(nodes.get("items").children.length===22,"path list did not recover after stale token");
+ const detached=nodes.get("items").children[0].children.find(b=>b.textContent==="Copy");
+ document.hidden=true;document.events.visibilitychange();
+ ensure(nodes.get("items").children.length===0&&nodes.get("folder-path").textContent===""&&nodes.get("copy-all").disabled,"hidden file window retained private paths");
+ const count=calls.length;await detached.click();await settle();ensure(calls.length===count,"hidden path row invoked a command");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("items").children.length===22,"visible file window did not reload");
+ holdReload=true;const pending=nodes.get("reload-paths").click();await settle();
+ document.hidden=true;document.events.visibilitychange();
+ document.hidden=false;document.events.visibilitychange();holdReload=false;
+ resolveReload({items:[{path:"stale",directory:false}],folder:"stale",omitted:0,token:"stale"});await pending;await settle();
+ ensure(nodes.get("items").children.length===22&&nodes.get("folder-path").textContent!=="stale","late selection restored obsolete paths after reveal");
  return tally.count();
 }
 async function filesSmoke(page){
@@ -1038,9 +1049,9 @@ async function aiSmoke(page){
 }
 async function resultSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let resolve,first=true,acceptCopy=true,failLoad=false,current={text:"next result",token:"next"};
+ const {document,nodes}=mockDom(page.html),calls=[];let resolve,first=true,acceptCopy=true,failLoad=false,holdResult=false,resolveResult,current={text:"next result",token:"next"};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-  if(cmd==="action_result"){if(first){first=false;return new Promise(r=>resolve=r);}if(failLoad)throw Error("unavailable");return current;}
+  if(cmd==="action_result"){if(first){first=false;return new Promise(r=>resolve=r);}if(failLoad)throw Error("unavailable");if(holdResult)return new Promise(r=>resolveResult=r);return current;}
   if(cmd==="copy_action_result")return acceptCopy;
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
@@ -1063,6 +1074,15 @@ async function resultSmoke(page){
  ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"failed reload retained stale result");
  failLoad=false;await nodes.get("reload-result").click();await settle();
  ensure(!nodes.get("copy").disabled,"result reload did not recover");
+ document.hidden=true;document.events.visibilitychange();
+ ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"hidden result retained private text");
+ const hiddenCount=calls.length;await nodes.get("copy").click();await settle();ensure(calls.length===hiddenCount,"hidden result dispatched copy");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("result").value==="next result"&&!nodes.get("copy").disabled,"visible result did not recover");
+ holdResult=true;const loading=nodes.get("reload-result").click();await settle();
+ document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();
+ holdResult=false;resolveResult({text:"obsolete secret",token:"obsolete"});await loading;await settle();
+ ensure(nodes.get("result").value==="next result"&&!nodes.get("copy").disabled,"late response replaced current result after reveal");
  const empty=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>({text:"",token:"empty"})}}},empty.document);await settle();
  ensure(empty.nodes.get("copy").disabled&&empty.nodes.get("status").textContent==="Empty result","empty result enabled copy");
