@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0,visibilityEpoch=0,sampleEpoch=0,reloadOnReveal=false;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0,visibilityEpoch=0,sampleEpoch=0,exportEpoch=0,reloadOnReveal=false;
 const exportSelection=new Set();
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 const triggerHelp={always:"Show for every available context.",text_regex:"Match selected or copied text with a Rust regular expression.",application:"Match an executable basename, such as chrome.exe.",file_extension:"Match a path extension without the dot, such as png.",kind:"Use empty, text, url, path or json.",has_paths:"Match copied file lists or one selected/copied path.",has_image:"Match clipboard images. Only the availability flag is exposed; actions do not receive raw image bytes.",source:"Match non-empty selected text or current clipboard content."};
@@ -61,13 +61,13 @@ function exportControls(){
 function renderExport(){
  const known=new Set(rules.map(r=>r.id));
  for(const id of exportSelection)if(!known.has(id))exportSelection.delete(id);
- const root=$("export-rules"),epoch=rowEpoch;
+ const root=$("export-rules"),epoch=++exportEpoch;
  root.replaceChildren();
  for(const rule of rules){
   const li=document.createElement("li"),label=document.createElement("label"),check=document.createElement("input"),name=document.createElement("span");
   check.type="checkbox";check.checked=exportSelection.has(rule.id);check.setAttribute("aria-label","Export "+rule.name);
   name.textContent=rule.name+(rule.enabled===false?" (disabled)":"");
-  check.addEventListener("change",()=>{if(busy||document.hidden||epoch!==rowEpoch||!loaded){check.checked=exportSelection.has(rule.id);return;}if(check.checked)exportSelection.add(rule.id);else exportSelection.delete(rule.id);exportControls();});
+  check.addEventListener("change",()=>{if(busy||document.hidden||epoch!==exportEpoch||!loaded){check.checked=exportSelection.has(rule.id);return;}if(check.checked)exportSelection.add(rule.id);else exportSelection.delete(rule.id);exportControls();});
   label.append(check,name);li.append(label);root.append(li);
  }
  exportControls();
@@ -84,6 +84,7 @@ $("export-custom").addEventListener("click",()=>run(async()=>{
  if(!actions.length||actions.length!==exportSelection.size)throw Error("Export selection changed; choose again");
  const epoch=visibilityEpoch;
  const saved=await invoke("export_manifest",{manifest:{schema:1,id,name,version,enabled:false,actions}});
+ if(typeof saved!=="boolean")throw Error("Export result unavailable; check the destination");
  if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=saved?"Plugin manifest exported (disabled)":"Cancelled";
 }));
 function render(){
@@ -174,7 +175,7 @@ async function load(){
 }
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&!document.hidden&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 document.addEventListener("visibilitychange",()=>{
- if(document.hidden){clearSampleResult();clearImport();visibilityEpoch++;rowEpoch++;reloadOnReveal=false;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
+ if(document.hidden){clearSampleResult();clearImport();visibilityEpoch++;rowEpoch++;exportEpoch++;reloadOnReveal=false;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
  $("editor").hidden=false;$("editor").disabled=busy||!loaded;$("reload-extensions").disabled=busy;
  if(!loaded){if(busy)reloadOnReveal=true;else void run(load);}else render();
 });

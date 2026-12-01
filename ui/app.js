@@ -61,11 +61,12 @@ function button(name, fn, identity=name) {
     await fn(baseline);
   })); $(group).append(b);
 }
+function validSpeaker(s){return s&&typeof s.device_token==="string"&&s.device_token.length>0&&Number.isInteger(s.volume)&&s.volume>=0&&s.volume<=100&&typeof s.muted==="boolean"?s:null;}
 function renderVolume(){
     const reviewedSpeaker=speaker,generation=renderGeneration;
     async function changeVolume(volume,muted,delta=null){
       const epoch=interactionEpoch;
-      try{const value=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});if(liveInteraction(epoch))speaker=value;}
+      try{const value=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});if(liveInteraction(epoch)){speaker=validSpeaker(value);if(!speaker||speaker.device_token!==reviewedSpeaker.device_token){speaker=null;throw Error("Speaker endpoint changed or response unavailable; refresh before retrying");}}}
       catch(e){if(liveInteraction(epoch))speaker=null;throw e;}
       finally{mediaKey="";if(liveInteraction(epoch))render();}
     }
@@ -86,7 +87,8 @@ function renderVolume(){
       range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
       range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
         if(cancelled||gesture!==gestureEpoch||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
-        await changeVolume(Number(range.value),null);
+        const requested=Number(range.value);if(!range.value||!Number.isInteger(requested)||requested<0||requested>100){render();throw Error("Volume must be a whole percentage from 0 to 100");}
+        await changeVolume(requested,null);
       });});
       range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
       label.append(value,range);$("widgets").append(label);
@@ -176,7 +178,7 @@ async function poll(){
     preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
     capture=data.clipboard_enabled;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
     selection=data.selection_enabled;$("selection").textContent=selection?"Pause selection":"Resume selection";
-    const media=data.media?.media||null, nextSpeaker=data.media?.speaker||null;
+    const media=data.media?.media||null, nextSpeaker=validSpeaker(data.media?.speaker);
     const nextMediaKey=JSON.stringify([media,nextSpeaker]);
     if(mediaKey!==nextMediaKey){
       mediaKey=nextMediaKey;mediaTitle=media?[media.title,media.artist].filter(Boolean).join(" — "):"";
@@ -231,7 +233,7 @@ document.addEventListener("visibilitychange",()=>{
   poll();
 });
 function showMic(value){
-  microphoneDevice=value?.device_token||null;
+  microphoneDevice=typeof value?.device_token==="string"&&value.device_token.length>0?value.device_token:null;
   const muted=microphoneDevice&&typeof value.muted==="boolean"?value.muted:null;microphoneMuted=muted;
   $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
@@ -239,7 +241,7 @@ function showMic(value){
 $("microphone").addEventListener("click",async()=>{
  if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
  const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;const epoch=++interactionEpoch;$("microphone").disabled=true;
- try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch))showMic(value);}
+ try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch)){if(value?.device_token!==expectedDevice||typeof value.muted!=="boolean")throw Error("Microphone endpoint changed or response unavailable; refresh before retrying");showMic(value);}}
  catch(e){if(liveInteraction(epoch)){showMic(null);$("status").textContent=String(e);}}
  finally{const live=liveInteraction(epoch);interactionEpoch++;micBusy=false;$("microphone").disabled=!live||!ready||$("microphone").textContent==="Mic unavailable";}
 });

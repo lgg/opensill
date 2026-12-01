@@ -399,6 +399,7 @@ async function actionSmoke(page){
  ensure(exported.schema===1&&exported.enabled===false&&exported.id==="my-tools"&&exported.actions.length===reordered.length-1&&exported.actions[0].id===reordered[1].id,"export lost reviewed selection or order");
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===saveCount&&!calls.some(c=>c.cmd==="run_action"),"export saved settings or executed action");
  await nodes.get("export-clear").click();ensure(nodes.get("export-custom").disabled&&nodes.get("export-count").textContent==="0 selected","clear export selection left action enabled");
+ check.checked=true;await check.events.change();ensure(nodes.get("export-count").textContent==="0 selected"&&nodes.get("export-custom").disabled,"detached export checkbox changed cleared selection");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
@@ -1171,6 +1172,10 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"||b.textContent==="Unmute speaker"),"stale speaker action still available");
  failSpeaker=false;await api.poll();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"speaker recovery missing");
+ const invalidSlider=nodes.get("widgets").children.find(b=>b.className==="volume-control").children.find(b=>b.type==="range");const beforeInvalid=calls.filter(c=>c.cmd==="speaker_volume").length;invalidSlider.value="101";await invalidSlider.events.change();ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeInvalid,"invalid slider value reached native mutation");
+ holdSpeaker=true;const differentSpeaker=nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();resolveSpeaker({volume:90,muted:false,device_token:"different"});await differentSpeaker;holdSpeaker=false;ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"wrong endpoint reply replaced reviewed speaker");
+ await api.poll();context.media.speaker={volume:101,muted:false,device_token:"speaker-a"};await api.poll();ensure(!nodes.get("widgets").children.some(b=>b.className==="volume-control"),"invalid native speaker snapshot exposed slider");context.media.speaker={volume:40,muted:false,device_token:"speaker-a"};await api.poll();
+ holdMic=true;const differentMic=nodes.get("microphone").click();await settle();resolveMic({muted:true,device_token:"different"});await differentMic;holdMic=false;ensure(nodes.get("microphone").disabled,"wrong microphone endpoint reply became actionable");await api.poll();
  context.media.media={title:"Unknown player",artist:"",app:"",playing:true,can_play:true,can_pause:true,can_toggle:true,can_next:true,can_previous:true};
  await api.poll();
  ensure(!nodes.get("widgets").children.some(b=>["Pause","Next","Previous"].includes(b.textContent)),"unidentified media exposed unbound session actions");
