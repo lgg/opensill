@@ -26,6 +26,9 @@ impl Snapshot {
 struct Counters{reads:AtomicU64,busy:AtomicU64,timeouts:AtomicU64,unavailable:AtomicU64,discarded:AtomicU64,history_dropped:AtomicU64}
 #[derive(Serialize)]
 pub struct CaptureDiagnostics{enabled:bool,status:String,reads:u64,busy:u64,timeouts:u64,unavailable:u64,discarded:u64,history_dropped:u64}
+// A queued recording carries both independent epochs. History opt-in and
+// capture refresh/pause must not revive obsolete queued clipboard payloads.
+struct PendingHistory{bundle:Bundle,history_generation:u64,capture_generation:u64,policy:u64}
 #[derive(Clone)]
 pub struct ClipboardState {
     snapshot: Arc<Mutex<(Snapshot,u64,isize,u64)>>,
@@ -84,6 +87,7 @@ impl ClipboardState {
     }
     pub fn enabled(&self) -> bool { self.enabled.load(Ordering::Acquire) }
     pub(crate) fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
+    fn allows_recording(&self,generation:u64)->bool{self.enabled()&&self.generation()==generation}
     pub fn set_enabled(&self, enabled: bool) {
         if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
         self.refresh();
@@ -100,10 +104,10 @@ impl ClipboardState {
     pub fn start(&self, history: crate::history::History,app:tauri::AppHandle) {
         use tauri::Manager;
         let state = self.clone();
-        let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<(Bundle,u64,u64)>(4);
+        let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<PendingHistory>(4);
         let writer=history.clone();let writer_app=app.clone();let writer_capture=self.clone();
-        std::thread::spawn(move||while let Ok((bundle,generation,policy))=record_rx.recv(){
-            if let Err(e)=writer.record_generation_if(&bundle,generation,||crate::ensure_running(&writer_app).is_ok()&&writer_capture.enabled()&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==policy){
+        std::thread::spawn(move||while let Ok(pending)=record_rx.recv(){
+            if let Err(e)=writer.record_generation_if(&pending.bundle,pending.history_generation,||crate::ensure_running(&writer_app).is_ok()&&writer_capture.allows_recording(pending.capture_generation)&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==pending.policy){
                 writer_capture.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
                 eprintln!("History write failed: {e}");
             }
@@ -213,7 +217,7 @@ impl ClipboardState {
                                         if different&&!candidate.parts.is_empty()&&!stale()&&sequence()==captured
                                             &&state.generation.load(Ordering::Acquire)==capture_generation
                                             &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
-                                            if record_tx.try_send((candidate,generation,policy)).is_err(){
+                                            if record_tx.try_send(PendingHistory{bundle:candidate,history_generation:generation,capture_generation,policy}).is_err(){
                                                 state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");
                                             }
                                         }
@@ -534,5 +538,26 @@ mod output_version_tests{
         assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
         let zero=Version{sequence:0,owner:"ab".into()};assert!(reviewed_output_version(&snapshot,Some(zero.clone()),Some(&zero),Some(&zero)).is_none());
         assert!(reviewed_output_version(&snapshot,None,Some(&first),Some(&first)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod queued_capture_tests{
+    use super::*;
+    #[test]fn queued_history_cannot_be_revived_by_refresh_or_pause_resume(){
+        let dir=tempfile::tempdir().unwrap();
+        let history=crate::history::History::default();
+        history.init(dir.path().into()).unwrap();history.set_enabled(true).unwrap();
+        let capture=ClipboardState::default();let history_generation=history.generation();
+        let first=capture.generation();
+        capture.refresh();
+        history.record_generation_if(&Bundle::text("obsolete"),history_generation,||capture.allows_recording(first)).unwrap();
+        assert!(history.entries().unwrap().is_empty());
+        let next=capture.generation();capture.set_enabled(false);capture.set_enabled(true);
+        history.record_generation_if(&Bundle::text("paused"),history_generation,||capture.allows_recording(next)).unwrap();
+        assert!(history.entries().unwrap().is_empty());
+        let fresh=capture.generation();
+        history.record_generation_if(&Bundle::text("fresh"),history_generation,||capture.allows_recording(fresh)).unwrap();
+        assert_eq!(history.entries().unwrap().len(),1);
     }
 }

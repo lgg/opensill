@@ -48,8 +48,13 @@ fn set_selection_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state:
 }
 
 #[tauri::command]
-fn refresh_context(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>)->Result<(),String>{
-    require_recovery_panel(&app,&window)?;state.refresh();selected.invalidate();app.state::<panel_context::KeyboardContext>().discard_selection();Ok(())
+async fn refresh_context(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>,history:tauri::State<'_,history::History>)->Result<(),String>{
+    require_recovery_panel(&app,&window)?;
+    let state=state.inner().clone();let selected=selected.inner().clone();let history=history.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||history.capture_transition(||{
+        require_recovery_panel(&app,&window)?;
+        state.refresh();selected.invalidate();app.state::<panel_context::KeyboardContext>().discard_selection();Ok(())
+    })).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn clipboard_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.enabled())}
