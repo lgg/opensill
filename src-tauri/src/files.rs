@@ -227,7 +227,18 @@ fn ocr_batch(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<String,Str
     output
 }
 #[tauri::command]
-pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOutput,String>{
+pub async fn ocr_languages(app:AppHandle,window:tauri::WebviewWindow)->Result<Vec<crate::winrt::OcrLanguage>,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can query OCR languages".into());}
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::winrt_worker::Worker::default().ocr_languages()
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,language:Option<String>)->Result<OcrOutput,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can request OCR".into());}
+    if language.as_deref().is_some_and(|tag|!crate::winrt::valid_ocr_language(tag)){return Err("Invalid OCR language".into());}
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
@@ -241,7 +252,7 @@ pub async fn recognize_images(app:AppHandle,expected_token:String)->Result<OcrOu
             if !local(path)||!path.is_file(){return Err("Image no longer available locally".into());}
             if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
             let timeout=ocr_timeout(start.elapsed())?;
-            let text=worker.ocr(path,timeout,&cancelled)?;
+            let text=worker.ocr(path,language.as_deref(),timeout,&cancelled)?;
             ocr_timeout(start.elapsed())?;
             Ok(text)
         });

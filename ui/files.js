@@ -1,6 +1,28 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let busy=false,token=null,hasImages=false,ocrToken=null;
+let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[];
+async function loadLanguages(){
+ const previous=$("ocr-language").value;
+ try{
+  const languages=await invoke("ocr_languages");
+  if(!Array.isArray(languages))throw Error("Invalid OCR language list");
+  knownLanguages=languages.filter(x=>typeof x?.tag==="string"&&x.tag&&typeof x.name==="string");
+  const auto=document.createElement("option");auto.value="";auto.textContent="Windows preferred language";
+  $("ocr-language").replaceChildren(auto,...knownLanguages.map(item=>{
+   const option=document.createElement("option");option.value=item.tag;option.textContent=item.name+" ("+item.tag+")";return option;
+  }));
+  const keep=knownLanguages.some(x=>x.tag===previous);
+  $("ocr-language").value=keep?previous:"";
+  if(previous&&!keep)resetOcr();
+  $("ocr-language-status").textContent=knownLanguages.length?(!keep&&previous?"Previous language unavailable; using Windows preference. ":"")+knownLanguages.length+" installed OCR languages":"No installed OCR languages reported. Install a Windows OCR language pack.";
+ }catch(e){
+  // A transient enumeration error must not silently switch a manually
+  // selected language. Existing choices are revalidated by the OCR worker.
+  $("ocr-language-status").textContent="Could not list installed languages: "+String(e);
+ }
+}
+$("reload-ocr-languages").addEventListener("click",()=>run(loadLanguages));
+$("ocr-language").addEventListener("change",()=>{if(!busy){resetOcr();$("copy-ocr").disabled=true;}});
 function resetOcr(){ocrToken=null;$("ocr-result").value="";list("ocr-errors",[]);}
 function updateOptions(){
  const resize=$("resize-enabled").checked;
@@ -54,9 +76,10 @@ function showOutput(out){
 }
 async function reload(){resetSelection();applySelection(await invoke("image_files"));}
 $("reload-images").addEventListener("click",()=>run(reload));
-run(reload);
+run(async()=>{try{await reload();}finally{await loadLanguages();}});
 
-$("ocr").addEventListener("click",()=>run(async()=>{$("status").textContent="Recognizing…";resetOcr();const result=await invoke("recognize_images",{expectedToken:expected()});if(typeof result.token!=="string")throw Error("OCR result identity unavailable");ocrToken=result.token;$("ocr-result").value=result.text;list("ocr-errors",result.failed.map(f=>f.file+" — "+f.error));$("status").textContent=result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed";}));
+$("ocr").addEventListener("click",()=>run(async()=>{$("status").textContent="Recognizing…";resetOcr();const language=$("ocr-language").value||null;if(language!==null&&!knownLanguages.some(x=>x.tag===language))throw Error("Choose an installed OCR language");
+ const result=await invoke("recognize_images",{expectedToken:expected(),language});if(typeof result.token!=="string")throw Error("OCR result identity unavailable");ocrToken=result.token;$("ocr-result").value=result.text;list("ocr-errors",result.failed.map(f=>f.file+" — "+f.error));$("status").textContent=result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed";}));
 $("copy-ocr").addEventListener("click",()=>run(async()=>{
  if(ocrToken===null||!$("ocr-result").value.trim())throw Error("No recognized text to copy");
  if(await invoke("copy_ocr_text",{expectedToken:ocrToken})){$("status").textContent="Copied";return;}

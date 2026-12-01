@@ -37,14 +37,54 @@ pub fn media()->Result<MediaInfo,String>{
 }
 #[cfg(not(windows))]
 pub fn media()->Result<MediaInfo,String>{Err("Windows adapter only".into())}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+pub struct OcrLanguage{pub tag:String,pub name:String}
+pub(crate) fn valid_ocr_language(tag:&str)->bool{
+    !tag.is_empty()&&tag.len()<=85
+        &&tag.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        &&tag.split('-').all(|part|!part.is_empty()&&part.bytes().all(|c|c.is_ascii_alphanumeric()))
+}
+fn normalize_languages(values:impl IntoIterator<Item=OcrLanguage>)->Vec<OcrLanguage>{
+    let mut result=Vec::new();
+    for mut item in values.into_iter().take(256){
+        if !valid_ocr_language(&item.tag)||result.iter().any(|old:&OcrLanguage|old.tag.eq_ignore_ascii_case(&item.tag)){continue;}
+        item.name=item.name.chars().filter(|c|!c.is_control()&&!opensill_core::hidden_review_char(*c)).take(128).collect();
+        if item.name.trim().is_empty(){item.name=item.tag.clone();}
+        result.push(item);
+    }
+    result.sort_by(|a,b|a.tag.to_ascii_lowercase().cmp(&b.tag.to_ascii_lowercase()));
+    result
+}
 #[cfg(windows)]
-pub fn ocr(path:&std::path::Path)->Result<String,String>{
+pub fn ocr_languages()->Result<Vec<OcrLanguage>,String>{
+    use windows::Media::Ocr::OcrEngine;
+    let _com=Com::init()?;
+    let installed=OcrEngine::AvailableRecognizerLanguages().map_err(|e|e.to_string())?;
+    let count=installed.Size().map_err(|e|e.to_string())?;
+    let mut result=Vec::new();
+    for i in 0..count.min(256){
+        let language=installed.GetAt(i).map_err(|e|e.to_string())?;
+        let tag=language.LanguageTag().map_err(|e|e.to_string())?.to_string_lossy();
+        let name=language.DisplayName().map(|v|v.to_string_lossy()).unwrap_or_default();
+        result.push(OcrLanguage{tag,name});
+    }
+    Ok(normalize_languages(result))
+}
+#[cfg(not(windows))]
+pub fn ocr_languages()->Result<Vec<OcrLanguage>,String>{Err("Windows adapter only".into())}
+#[cfg(windows)]
+pub fn ocr(path:&std::path::Path,language:Option<&str>)->Result<String,String>{
     use windows::{core::HSTRING,Storage::{StorageFile,FileAccessMode},Graphics::Imaging::{BitmapDecoder,BitmapPixelFormat,BitmapAlphaMode},Media::Ocr::OcrEngine};
     // Revalidate inside the isolated worker, not only in the requesting UI process.
     if !crate::local_path::existing(path)||!path.is_file(){return Err("Image is not an existing local file".into());}
     if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("Image exceeds 100 MB".into());}
     let _com=Com::init()?;
-    let engine=OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_|"Install a Windows OCR language pack")?;
+    let engine=if let Some(tag)=language{
+        if !valid_ocr_language(tag){return Err("Invalid OCR language tag".into());}
+        let language=windows::Globalization::Language::CreateLanguage(&HSTRING::from(tag)).map_err(|_|"Invalid OCR language")?;
+        if !OcrEngine::IsLanguageSupported(&language).map_err(|e|e.to_string())?{return Err("Selected Windows OCR language is not installed; reload languages".into());}
+        OcrEngine::TryCreateFromLanguage(&language).map_err(|_|"Cannot create the selected Windows OCR recognizer")?
+    }else{OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_|"Install a Windows OCR language pack")?};
     let file=StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_string_lossy().as_ref())).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let stream=file.OpenAsync(FileAccessMode::Read).and_then(|v|v.join()).map_err(|e|e.to_string())?;
     let decoder=BitmapDecoder::CreateAsync(&stream).and_then(|v|v.join()).map_err(|e|e.to_string())?;
@@ -57,7 +97,7 @@ pub fn ocr(path:&std::path::Path)->Result<String,String>{
     result.Text().map(|v|v.to_string_lossy()).map_err(|e|e.to_string())
 }
 #[cfg(not(windows))]
-pub fn ocr(_: &std::path::Path)->Result<String,String>{Err("Windows adapter only".into())}
+pub fn ocr(_: &std::path::Path,_:Option<&str>)->Result<String,String>{Err("Windows adapter only".into())}
 
 // A generic fallback button was rendered without an identified native
 // session. It must not silently become a targeted action on a new session.
@@ -108,5 +148,21 @@ mod metadata_tests{
         assert_eq!(bounded_media_label("a\0b".into()),"ab");
         assert!(valid_media_app("player.exe"));
         assert!(!valid_media_app(" "));assert!(!valid_media_app("a\0b"));assert!(!valid_media_app(&"x".repeat(1025)));
+    }
+}
+
+#[cfg(test)]
+mod ocr_language_tests{
+    use super::*;
+    #[test]fn accepts_language_tags_not_paths_or_arbitrary_parameters(){
+        for value in ["ru","ru-RU","en-US","zh-Hans-CN","es-419"]{assert!(valid_ocr_language(value));}
+        for value in ["","-en","en-","en--US","en_US","../en","en\nUS","1en","русский"]{assert!(!valid_ocr_language(value),"{value}");}
+        assert!(!valid_ocr_language(&"a".repeat(86)));
+    }
+    #[test]fn installed_language_list_is_bounded_unique_and_safe_for_display(){
+        let make=|tag:&str,name:&str|OcrLanguage{tag:tag.into(),name:name.into()};
+        let result=normalize_languages([make("ru-RU","Русский"),make("RU-ru","duplicate"),make("en-US","English\u{202e}\n"),make("bad/tag","bad"),make("de-DE","")]);
+        assert_eq!(result,vec![make("de-DE","de-DE"),make("en-US","English"),make("ru-RU","Русский")]);
+        assert_eq!(normalize_languages((0..400).map(|i|make(&format!("x-{i}"),"test"))).len(),256);
     }
 }

@@ -2,21 +2,21 @@
 //! Use independent workers for media, OCR and optional Windows clipboard history.
 use serde::{Deserialize,Serialize};
 use std::{io,time::Duration};
-use crate::{winrt::MediaInfo,system_clipboard::Item};
+use crate::{winrt::{MediaInfo,OcrLanguage},system_clipboard::Item};
 
 const REQUEST_LIMIT:usize=64*1024;
 const RESPONSE_LIMIT:usize=512*1024;
 #[derive(Serialize,Deserialize)]
-enum Request{Media,MediaControl(String,Option<String>),Ocr(String),History,Restore(String),AudioStatus,MicrophoneToggle,Speaker(Option<u8>,bool)}
+enum Request{Media,MediaControl(String,Option<String>),Ocr(String,Option<String>),OcrLanguages,History,Restore(String),AudioStatus,MicrophoneToggle,Speaker(Option<u8>,bool)}
 #[derive(Serialize,Deserialize)]
-enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),History(Vec<Item>),Restored,AudioStatus(Option<bool>,Option<crate::audio::Speaker>),Mic(bool),Speaker(crate::audio::Speaker)}
+enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),OcrLanguages(Vec<OcrLanguage>),History(Vec<Item>),Restored,AudioStatus(Option<bool>,Option<crate::audio::Speaker>),Mic(bool),Speaker(crate::audio::Speaker)}
 type Reply=Result<Response,String>;
 fn valid(r:&Request)->bool{
     match r{
-        Request::Media|Request::History|Request::AudioStatus|Request::MicrophoneToggle=>true,
+        Request::Media|Request::History|Request::AudioStatus|Request::MicrophoneToggle|Request::OcrLanguages=>true,
         Request::Speaker(volume,toggle)=>volume.is_none_or(|v|v<=100)&&(volume.is_some()||*toggle),
         Request::MediaControl(s,app)=>matches!(s.as_str(),"play_pause"|"next"|"previous")&&app.as_ref().is_none_or(|a|crate::winrt::valid_media_app(a)),
-        Request::Ocr(s)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0'),
+        Request::Ocr(s,language)=>!s.is_empty()&&s.len()<=32768&&!s.contains('\0')&&language.as_deref().is_none_or(crate::winrt::valid_ocr_language),
         Request::Restore(s)=>!s.is_empty()&&s.len()<=1024&&!s.contains('\0'),
     }
 }
@@ -26,7 +26,8 @@ pub fn serve()->io::Result<()>{
         let result=match r{
             Request::Media=>crate::winrt::media().map(Response::Media),
             Request::MediaControl(action,app)=>crate::winrt::media_control(&action,app.as_deref()).map(Response::Control),
-            Request::Ocr(path)=>crate::winrt::ocr(std::path::Path::new(&path)).and_then(|text|{
+            Request::OcrLanguages=>crate::winrt::ocr_languages().map(Response::OcrLanguages),
+            Request::Ocr(path,language)=>crate::winrt::ocr(std::path::Path::new(&path),language.as_deref()).and_then(|text|{
                 if text.len()>256*1024{Err("OCR output exceeds limit".into())}else{Ok(Response::Text(text))}
             }),
             Request::History=>crate::system_clipboard::list().map(Response::History),
@@ -76,8 +77,11 @@ impl Worker{
     pub fn control(&mut self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
         match self.ask(Request::MediaControl(action.into(),expected_app.map(str::to_owned)),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
-    pub fn ocr(&mut self,path:&std::path::Path,timeout:Duration,cancel:impl Fn()->bool)->Result<String,String>{
-        match self.ask_cancellable(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into()),timeout,cancel)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
+    pub fn ocr_languages(&mut self)->Result<Vec<OcrLanguage>,String>{
+        match self.ask(Request::OcrLanguages,5)?{Response::OcrLanguages(v)=>Ok(v),_=>Err("Invalid OCR languages response".into())}
+    }
+    pub fn ocr(&mut self,path:&std::path::Path,language:Option<&str>,timeout:Duration,cancel:impl Fn()->bool)->Result<String,String>{
+        match self.ask_cancellable(Request::Ocr(path.to_str().ok_or("Unsupported path encoding")?.into(),language.map(str::to_owned)),timeout,cancel)?{Response::Text(v)=>Ok(v),_=>Err("Invalid OCR response".into())}
     }
     pub fn history(&mut self)->Result<Vec<Item>,String>{
         match self.ask(Request::History,5)?{Response::History(v)=>Ok(v),_=>Err("Invalid history response".into())}
@@ -92,8 +96,15 @@ mod tests{
     #[test]fn expired_or_cancelled_ocr_does_not_start_native_worker(){
         let mut worker=Worker::default();
         let path=std::path::Path::new("image.png");
-        assert!(worker.ocr(path,Duration::ZERO,||false).unwrap_err().contains("budget"));
-        assert!(worker.ocr(path,Duration::from_secs(30),||true).unwrap_err().contains("cancelled"));
+        assert!(worker.ocr(path,None,Duration::ZERO,||false).unwrap_err().contains("budget"));
+        assert!(worker.ocr(path,None,Duration::from_secs(30),||true).unwrap_err().contains("cancelled"));
+    }
+    #[test]fn ocr_worker_validates_language_and_path_before_dispatch(){
+        assert!(valid(&Request::OcrLanguages));
+        assert!(valid(&Request::Ocr("image.png".into(),Some("ru-RU".into()))));
+        assert!(valid(&Request::Ocr("image.png".into(),None)));
+        assert!(!valid(&Request::Ocr("image.png".into(),Some("../ru".into()))));
+        assert!(!valid(&Request::Ocr(String::new(),Some("ru".into()))));
     }
     #[test]fn rejects_invalid_commands(){
         assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));

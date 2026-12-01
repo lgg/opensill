@@ -623,9 +623,10 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
- let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false;
+ let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
+ if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
  if(cmd==="recognize_images")return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};
  if(cmd==="copy_ocr_text")return copyAccepted;
@@ -634,8 +635,11 @@ async function filesSmoke(page){
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
+ ensure(nodes.get("ocr-language").children.length===3&&nodes.get("ocr-language").value==="","installed OCR languages or automatic option missing");
+ nodes.get("ocr-language").value="ru-RU";await nodes.get("ocr-language").events.change();
  await nodes.get("ocr").click();await settle();
  ensure(nodes.get("ocr-result").value==="recognized\r\ntext","partial OCR result lost");
+ ensure(calls.some(c=>c.cmd==="recognize_images"&&c.args.language==="ru-RU"),"explicit OCR language missing");
  ensure(nodes.get("ocr-errors").children[0].textContent.includes("decode failed"),"OCR failure not reported");
  ensure(nodes.get("status").textContent==="1 recognized · 0 no text · 1 failed","OCR counts wrong");
  nodes.get("ocr-result").value="recognized\ntext";
@@ -681,6 +685,15 @@ async function filesSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_ocr_text").length===count,"failed reload allowed stale OCR copy");
  failReload=false;await nodes.get("reload-images").click();await settle();
  ensure(!nodes.get("ocr").disabled&&!nodes.get("process").disabled,"recovery did not re-enable image operations");
+ await nodes.get("ocr").click();await settle();
+ nodes.get("ocr-language").value="en-US";await nodes.get("ocr-language").events.change();
+ ensure(nodes.get("copy-ocr").disabled&&nodes.get("ocr-result").value==="","language switch retained obsolete OCR");
+ failLanguages=true;await nodes.get("reload-ocr-languages").click();await settle();
+ ensure(nodes.get("ocr-language").value==="en-US"&&nodes.get("ocr-language-status").textContent.includes("Unavailable"),"failed enumeration silently replaced language");
+ failLanguages=false;languages=[{tag:"ru-RU",name:"Русский"}];await nodes.get("reload-ocr-languages").click();await settle();
+ ensure(nodes.get("ocr-language").value===""&&nodes.get("ocr-language-status").textContent.includes("Previous language unavailable"),"removed language not surfaced");
+ await nodes.get("ocr").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="recognize_images").at(-1).args.language===null,"automatic OCR mode not passed");
  return tally.count();
 }
 async function panelRaceSmoke(page){
