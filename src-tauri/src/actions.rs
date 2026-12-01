@@ -179,7 +179,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     let url=actions::render_url_files(&template,&text,&files)?;
                     if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
                     review.check(&app,&window)?;
-                    crate::open_browser(url,&review.environment.browser,crate::launch::position(&app,monitor))
+                    let browser=review.environment.browser.clone();
+                    crate::open_browser(url,&browser,crate::launch::position(&app,monitor),move||review.check(&app,&window))
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;

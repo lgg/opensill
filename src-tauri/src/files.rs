@@ -262,7 +262,10 @@ pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_to
         crate::local_directory_for(&path)?;
         crate::require_utility(&app,&window,"utility-files")?;
         if state.output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}
-        crate::shell_open::reveal(path,crate::launch::position(&app,monitor))
+        crate::shell_open::reveal(path,crate::launch::position(&app,monitor),move||{
+            crate::require_utility(&app,&window,"utility-files")?;
+            if app.state::<Files>().output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}Ok(())
+        })
     }).await.map_err(|e|e.to_string())?
 }
 fn ensure_batch_revision(actual:u64,expected:u64)->Result<(),String>{
@@ -675,20 +678,22 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
                 let path=if index.is_none()&&matches!(action.as_str(),"open_folder"|"terminal"){view.folder()?}else{view.item(index)?.path.as_str()};
                 let position=crate::launch::position(&app,monitor);
                 current()?;
+                let shell_app=app.clone();let shell_window=window.clone();let shell_token=expected_token.clone();
+                let shell_current=move||{crate::require_utility(&shell_app,&shell_window,"utility-paths")?;shell_app.state::<SelectedPaths>().check(&shell_token)};
                 match action.as_str(){
                     "terminal"=>crate::terminal_here_local(path,position)?,
-                    "reveal"=>crate::reveal_local(path,position)?,
+                    "reveal"=>crate::reveal_local(path,position,shell_current)?,
                     "open_folder"=>{
                         let path=crate::existing_local_path(path)?;
                         if !path.is_dir(){return Err("Selected folder no longer available".into());}
-                        crate::shell_open::folder(path,position)?;
+                        crate::shell_open::folder(path,position,shell_current)?;
                     }
                     "open_document"=>{
                         if !view.item(index)?.document{return Err("Unsupported document type".into());}
                         let path=crate::existing_local_path(path)?;
                         let reviewed=checked_document(&path)?;
                         if !crate::confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
-                        current()?;crate::shell_open::document(path,reviewed,position)?;
+                        current()?;crate::shell_open::document(path,reviewed,position,shell_current)?;
                     }
                     _=>unreachable!(),
                 }

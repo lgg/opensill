@@ -114,26 +114,26 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                 Id::Translate=>{
                     let url=translation_url(text,&value)?;
                     review.check(&app,&window)?;
-                    open_browser(url,&prefs.browser,position())?;Ok("Opened Google Translate".into())
+                    open_browser(url,&prefs.browser,position(),move||review.check(&app,&window))?;Ok("Opened Google Translate".into())
                 }
                 Id::OpenLink|Id::GitHub=>{
                     let url=if id==Id::GitHub{opensill_core::builtins::github_destination(text,&value)?}else{safe_http_url(text)?};
                     review.check(&app,&window)?;
-                    open_browser(url,&prefs.browser,position())?;Ok("Opened URL".into())
+                    open_browser(url,&prefs.browser,position(),move||review.check(&app,&window))?;Ok("Opened URL".into())
                 }
                 Id::Qr=>{show_qr(&app,monitor.clone(),text)?;Ok(String::new())}
                 Id::OpenFolder=>{
                     let path=existing_local_path(text)?;let directory=local_directory_for(&path)?;
                     review.check(&app,&window)?;
-                    shell_open::folder(directory,position())?;Ok("Opened folder".into())
+                    shell_open::folder(directory,position(),move||review.check(&app,&window))?;Ok("Opened folder".into())
                 }
-                Id::Reveal=>{reveal_local(text,position())?;Ok("Revealed path".into())}
+                Id::Reveal=>{reveal_local(text,position(),move||review.check(&app,&window))?;Ok("Revealed path".into())}
                 Id::TerminalHere=>{terminal_here_local(text,position())?;Ok("PowerShell launched".into())}
                 Id::OpenDocument=>{
                     let path=existing_local_path(text)?;let reviewed=files::checked_document(&path)?;
                     if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
-                    shell_open::document(path,reviewed,position())?;Ok("Opened document".into())
+                    shell_open::document(path,reviewed,position(),move||review.check(&app,&window))?;Ok("Opened document".into())
                 }
                 Id::Transform=>{
                     let output=transform(text,&value)?;
@@ -148,10 +148,12 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
     }
 }
 
-fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>)->Result<(),String>{
-    if browser.trim().is_empty(){return shell_open::url(url,position);}
+fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>+Send+'static)->Result<(),String>{
+    current()?;
+    if browser.trim().is_empty(){return shell_open::url(url,position,current);}
     let path=std::path::Path::new(browser);
     let cwd=local_path::executable_directory(path)?;
+    current()?;
     launch::spawn(path,Some(&cwd),&[&url],false,position)
 }
 fn existing_local_path(text:&str)->Result<std::path::PathBuf,String>{
@@ -167,11 +169,12 @@ fn local_directory_for(path:&std::path::Path)->Result<std::path::PathBuf,String>
     if !local_path::existing(directory)||!directory.is_dir(){return Err("Directory no longer available locally".into());}
     Ok(directory.to_owned())
 }
-fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
+fn reveal_local(text:&str,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>+Send+'static)->Result<(),String>{
+    current()?;
     let path=existing_local_path(&text)?;
     let directory=local_directory_for(&path)?;
-    if path.is_dir(){return shell_open::folder(directory,position);}
-    shell_open::reveal(path,position)
+    if path.is_dir(){return shell_open::folder(directory,position,current);}
+    shell_open::reveal(path,position,current)
 }
 fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
