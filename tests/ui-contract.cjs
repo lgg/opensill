@@ -286,8 +286,8 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview,holdImport=false,resolveImport;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="export_manifest")return true;if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
+ let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable,holdPreview=false,resolvePreview,holdImport=false,resolveImport,malformedImport=false,blockedStore=false,fullCatalog=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:fullCatalog?Array.from({length:100},(_,i)=>({...rule,id:"rule-"+i})): [rule],plugins:[],token:"initial",persistence_available:!blockedStore};}if(cmd==="save_extensions")return "updated";if(cmd==="export_manifest")return true;if(cmd==="import_manifest")return holdImport?new Promise(r=>resolveImport=r):malformedImport?{...manifest,actions:[rule,rule]}:{...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;if(cmd==="preview_custom_rule"){if(holdPreview)return new Promise(r=>resolvePreview=r);return {matches:true,kind:"text",message:"Sample matches",plan:{text:args.sample.text}};}}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -411,6 +411,17 @@ async function actionSmoke(page){
  ensure(nodes.get("editor").hidden&&calls.length===hiddenCalls,"hidden extensions editor remained actionable");
  document.hidden=false;document.events.visibilitychange();await staleRule.click();
  ensure(!nodes.get("editor").hidden&&nodes.get("rules").children.length===count,"obsolete extension row survived visibility transition");
+ malformedImport=true;await nodes.get("import").click();await settle();ensure(nodes.get("accept-import").hidden&&nodes.get("status").textContent.includes("Invalid plugin"),"malformed import offered approval");malformedImport=false;
+ await nodes.get("import").click();await nodes.get("accept-import").click();await settle();
+ const priorRules=nodes.get("rules").children.length;
+ await nodes.get("plugins").children[0].children.find(b=>b.textContent==="Copy actions").click();
+ ensure(nodes.get("rules").children.length===priorRules+1&&nodes.get("rules").children.at(-1).children[0].textContent.endsWith("(disabled)"),"plugin copy not independently disabled");
+ await nodes.get("save").click();await settle();
+ const savedCopy=calls.filter(c=>c.cmd==="save_extensions").at(-1).args;
+ ensure(savedCopy.actions.at(-1).id!=="rule"&&savedCopy.actions.at(-1).enabled===false&&savedCopy.plugins[0].actions[0].enabled===true,"plugin copy altered original or reused ID");
+ blockedStore=true;await nodes.get("reload-extensions").click();await settle();ensure(nodes.get("editor").disabled&&nodes.get("status").textContent.includes("repair the file"),"unavailable settings store left extensions editable");blockedStore=false;
+ fullCatalog=true;await nodes.get("reload-extensions").click();await settle();nodes.get("name").value="extra";nodes.get("template").value="extra";nodes.get("action").value="copy";nodes.get("trigger").value="always";
+ const beforeLimit=calls.filter(c=>c.cmd==="validate_rule").length;await nodes.get("form").events.submit({preventDefault(){}});await settle();ensure(calls.filter(c=>c.cmd==="validate_rule").length===beforeLimit&&nodes.get("rules").children.length===100,"extension limit allowed an unsavable catalog");
  return tally.count();
 }
 async function historySmoke(page){

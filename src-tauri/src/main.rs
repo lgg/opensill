@@ -644,12 +644,13 @@ struct ExtensionsEditor{
     actions:Vec<opensill_core::actions::Rule>,
     plugins:Vec<opensill_core::actions::Manifest>,
     token:String,
+    persistence_available:bool,
 }
 #[tauri::command]
 fn get_extensions_editor(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<ExtensionsEditor,String>{
     require_utility_label(window.label(),"utility-actions")?;require_current_window(&app,&window)?;
     let value=state.shared().0;
-    Ok(ExtensionsEditor{actions:value.actions.clone(),plugins:value.plugins.clone(),token:settings::extensions_token(&value)})
+    Ok(ExtensionsEditor{actions:value.actions.clone(),plugins:value.plugins.clone(),token:settings::extensions_token(&value),persistence_available:state.persistence_available()})
 }
 #[tauri::command]
 async fn save_extensions(app:tauri::AppHandle,window:tauri::WebviewWindow,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>,expected_token:String)->Result<String,String>{
