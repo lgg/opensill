@@ -838,7 +838,7 @@ async function panelRaceSmoke(page){
 }
 async function aiSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true,holdKeyStatus=false,resolveKeyStatus;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:"",editor_token:"7"};
@@ -850,6 +850,7 @@ async function aiSmoke(page){
   }
   if(cmd==="ai_run"){lastRequest=args.requestId;if(holdRun)return new Promise(r=>resolveRun=r);return {token:lastRequest,text:"answer\r\nnext"};}
   if(cmd==="ai_cancel")return true;
+  if(cmd==="ai_key_status"){if(holdKeyStatus)return new Promise(r=>resolveKeyStatus=r);return args.config.provider==="open_ai";}
   if(cmd==="ai_copy_result")return copyAvailable&&args.expectedToken===lastRequest;
   if(cmd==="ai_store_key"&&failStore)throw Error("Credential storage unavailable");
  }}},confirm:()=>approve};
@@ -858,6 +859,12 @@ async function aiSmoke(page){
  ensure(nodes.get("run").disabled&&nodes.get("store").disabled,"unloaded provider left active");
  await nodes.get("reload-provider").click();await settle();
  ensure(!nodes.get("run").disabled&&nodes.get("provider").value==="ollama","retry did not restore provider");
+ ensure(nodes.get("key-status").textContent==="No stored key for this endpoint","local no-key status unavailable");
+ holdKeyStatus=true;const checking=nodes.get("check-key").click();await settle();
+ nodes.get("endpoint").value="https://edited.example/v1";await nodes.get("endpoint").events.input();
+ resolveKeyStatus(true);await checking;await settle();holdKeyStatus=false;
+ ensure(nodes.get("key-status").textContent.includes("unknown"),"late key status applied to a different endpoint");
+ nodes.get("endpoint").value="https://ollama.example/v1";await nodes.get("endpoint").events.input();
  nodes.get("key").value="secret";nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("provider").value==="ollama"&&nodes.get("key").value==="","failed switch kept wrong provider or credential");
  await nodes.get("run").click();await settle();
@@ -870,6 +877,7 @@ async function aiSmoke(page){
  ensure(calls.some(c=>c.cmd==="save_ai_config"&&c.args.config.model==="unsaved"),"model save not dispatched");
  failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
+ ensure(nodes.get("key-status").textContent==="Stored key available for this endpoint"&&nodes.get("key").value==="","stored credential indicator exposed key or failed to follow provider");
  await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"||c.cmd==="ai_copy_result"),"empty result overwrote clipboard");
  await nodes.get("run").click();await settle();ensure(!nodes.get("copy").disabled,"valid AI response cannot be copied");
  nodes.get("result").value="answer\nnext";await nodes.get("copy").click();await settle();
@@ -893,12 +901,14 @@ async function aiSmoke(page){
  nodes.get("key").value="endpoint-specific-key";
  nodes.get("endpoint").value="https://other.example/v1";await nodes.get("endpoint").events.input();
  ensure(nodes.get("key").value===""&&nodes.get("copy").disabled,"endpoint edit retained key or stale result");
+ ensure(nodes.get("key-status").textContent.includes("unknown"),"endpoint edit retained old credential status");
  nodes.get("key").value="new-key";approve=false;nodes.get("provider").value="ollama";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("provider").value==="open_ai"&&nodes.get("key").value==="new-key","cancelled provider switch discarded typed key");
  await nodes.get("store").click();await settle();
  ensure(nodes.get("key").value==="new-key"&&nodes.get("status").textContent.includes("Credential storage unavailable"),"failed key storage discarded retry input or hid error");
  failStore=false;await nodes.get("store").click();await settle();
  ensure(nodes.get("key").value===""&&nodes.get("status").textContent==="Key stored","successful credential write did not clear password field");
+ ensure(nodes.get("key-status").textContent==="Stored key available for this endpoint","successful credential write did not update status");
  const stores=calls.filter(c=>c.cmd==="ai_store_key");
  ensure(stores.length===2&&stores.every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry missing or used wrong endpoint");
  approve=true;failCurrent=true;

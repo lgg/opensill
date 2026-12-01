@@ -3,7 +3,22 @@ const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 const providers=["ollama","llama_cpp","lm_studio","local_ai","open_ai","gemini","anthropic","open_router","deep_seek","groq","mistral","compatible"];
 for(const p of providers){const o=document.createElement("option");o.value=p;o.textContent=p.replaceAll("_"," ");$("provider").append(o);}
 function config(){if(loadedProvider!==$("provider").value)throw Error("Load provider settings first");return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
-let busy=false,loadedProvider=null,loadedConfig=null,resultToken=null,resultEpoch=0,editorToken=null,requestCounter=0,activeRequest=null;
+let busy=false,loadedProvider=null,loadedConfig=null,resultToken=null,resultEpoch=0,editorToken=null,requestCounter=0,activeRequest=null,keyEpoch=0;
+function credentialUnknown(){
+ keyEpoch++;$("key-status").textContent="Credential status unknown for this endpoint";
+}
+function credentialScope(){return JSON.stringify([$("provider").value,$("endpoint").value]);}
+async function checkKey(){
+ const configAtRequest=config(),scope=credentialScope(),epoch=++keyEpoch;
+ $("key-status").textContent="Checking local credential storage…";
+ try{
+  const stored=await invoke("ai_key_status",{config:configAtRequest});
+  if(epoch!==keyEpoch||credentialScope()!==scope)return;
+  if(typeof stored!=="boolean")throw Error("Unknown credential status");
+  $("key-status").textContent=stored?"Stored key available for this endpoint":"No stored key for this endpoint";
+ }catch(_){if(epoch===keyEpoch&&credentialScope()===scope)$("key-status").textContent="Credential status unavailable";}
+}
+$("check-key").addEventListener("click",()=>run(checkKey));
 $("cancel-ai").addEventListener("click",async()=>{
  const id=activeRequest;if(id===null||$("cancel-ai").disabled)return;
  $("cancel-ai").disabled=true;
@@ -16,19 +31,19 @@ $("cancel-ai").addEventListener("click",async()=>{
 });
 function dirtyConfig(){return loadedConfig!==null&&($("endpoint").value!==loadedConfig.endpoint||$("model").value!==loadedConfig.model);}
 function invalidateResult(){resultEpoch++;resultToken=null;$("result").value="";$("copy").disabled=true;}
-const controls=["provider","endpoint","model","key","preset","instruction","text","store","delete","run","copy","save","reload-provider"];
+const controls=["provider","endpoint","model","key","preset","instruction","text","store","delete","check-key","run","copy","save","reload-provider"];
 async function run(work){
  if(busy)return;busy=true;for(const id of controls)$(id).disabled=true;
  try{await work();}catch(e){$("status").textContent=String(e);}
- finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("run").disabled||=editorToken===null;$("copy").disabled=resultToken===null;}
+ finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","check-key","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("run").disabled||=editorToken===null;$("copy").disabled=resultToken===null;}
 }
 async function loadProvider(selected,invalidateOnError=false){
- $("key").value="";
+ $("key").value="";credentialUnknown();
  try{
   const saved=await invoke("get_ai_config",selected?{provider:selected}:undefined);
   if(!providers.includes(saved.provider)||(selected&&saved.provider!==selected))throw Error("Provider settings do not match selection");
   $("provider").value=saved.provider;$("endpoint").value=saved.endpoint;$("model").value=saved.model;loadedProvider=saved.provider;loadedConfig={endpoint:saved.endpoint,model:saved.model};
-  invalidateResult();$("status").textContent="Loaded provider settings";
+  invalidateResult();$("status").textContent="Loaded provider settings";await checkKey();
  }catch(e){
   if(invalidateOnError){loadedProvider=null;loadedConfig=null;$("endpoint").value="";$("model").value="";invalidateResult();}
   else if(loadedProvider!==null)$("provider").value=loadedProvider;
@@ -42,7 +57,7 @@ $("provider").addEventListener("change",()=>run(async()=>{
  await loadProvider(next);
 }));
 for(const id of ["model","instruction","text"])$(id).addEventListener("input",invalidateResult);
-$("endpoint").addEventListener("input",()=>{$("key").value="";invalidateResult();});
+$("endpoint").addEventListener("input",()=>{$("key").value="";credentialUnknown();invalidateResult();});
 $("reload-provider").addEventListener("click",()=>run(async()=>{
  if(loadedProvider!==null&&!window.confirm("Reload provider settings and discard unsaved endpoint/model changes and typed key?"))return;
  await loadProvider(loadedProvider===null?null:$("provider").value,true);
@@ -52,10 +67,14 @@ $("store").addEventListener("click",()=>run(async()=>{
  const key=$("key").value;
  // Keep the password field available for retry on a failed credential
  // write. Clear it only after the native store acknowledges success.
- await invoke("ai_store_key",{config:config(),key});$("key").value="";
+ const reviewed=config(),scope=credentialScope();credentialUnknown();
+ await invoke("ai_store_key",{config:reviewed,key});$("key").value="";
+ if(credentialScope()===scope)$("key-status").textContent="Stored key available for this endpoint";
  $("status").textContent="Key stored";
 }));
-$("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;await invoke("ai_delete_key",{config:config()});$("status").textContent="Key deleted";}));
+$("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;const reviewed=config(),scope=credentialScope();credentialUnknown();await invoke("ai_delete_key",{config:reviewed});
+ if(credentialScope()===scope)$("key-status").textContent="No stored key for this endpoint";
+ $("status").textContent="Key deleted";}));
 $("run").addEventListener("click",()=>run(async()=>{
  $("status").textContent="Waiting for confirmation / response…";invalidateResult();const epoch=resultEpoch;
  if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");

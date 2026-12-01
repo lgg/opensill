@@ -16,6 +16,13 @@ impl Editor{
         *self=Self{text,instruction,revision,..Default::default()};
     }
     fn token(&self)->String{self.revision.to_string()}
+    fn new_page(&mut self)->Seed{
+        // A WebView reload is also a new editor lifetime. Never let a
+        // restarted client-side counter reuse an earlier native result ID.
+        self.revision=self.revision.wrapping_add(1);
+        self.request=None;self.result=None;
+        Seed{text:self.text.clone(),instruction:self.instruction.clone(),editor_token:self.token()}
+    }
     fn begin(&mut self,editor:&str,request:&str)->Result<String,String>{
         if self.token()!=editor{return Err("AI editor changed; reopen before submitting".into());}
         let suffix=request.strip_prefix(editor).and_then(|s|s.strip_prefix(':')).ok_or("Invalid AI request identity")?;
@@ -83,8 +90,8 @@ pub async fn show_ai_settings(app:AppHandle,window:tauri::WebviewWindow)->Result
 #[tauri::command]
 pub fn ai_seed(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>)->Result<Seed,String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can read its seed".into());}
-    let editor=state.0.lock().map_err(|_|"AI unavailable")?;
-    Ok(Seed{text:editor.text.clone(),instruction:editor.instruction.clone(),editor_token:editor.token()})
+    let mut editor=state.0.lock().map_err(|_|"AI unavailable")?;
+    Ok(editor.new_page())
 }
 #[tauri::command]
 pub fn ai_default_endpoint(provider:Provider)->String{ai::default_endpoint(provider).into()}
@@ -118,6 +125,17 @@ pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiCo
 fn key(config:&AiConfig)->Result<Option<String>,String>{
     #[cfg(windows)]{match entry(config)?.get_password(){Ok(k)=>Ok(Some(k)),Err(keyring::Error::NoEntry)=>Ok(None),Err(e)=>Err(e.to_string())}}
     #[cfg(not(windows))]{let _=config;Ok(None)}
+}
+#[tauri::command]
+pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig)->Result<bool,String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can check credentials".into());}
+    ai::endpoint(&config)?;
+    let lease=app.state::<AiState>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        #[cfg(windows)]{key(&config).map(|value|value.is_some())}
+        #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,instruction:String,text:String,editor_token:String,request_id:String)->Result<AiResult,String>{
@@ -254,6 +272,22 @@ mod editor_tests{
         assert!(!editor.cancel(&second));
         let result=editor.finish(&third,Ok("a\r\nb".into())).unwrap();
         assert_eq!(result.token,third);assert_eq!(editor.result.unwrap().1,"a\r\nb");
+    }
+    #[test]fn page_reload_revokes_pending_requests_and_preserves_seed(){
+        let mut editor=Editor::default();
+        editor.replace("selection".into(),"instruction".into());
+        let first=editor.new_page();
+        let request=format!("{}:1",first.editor_token);
+        editor.begin(&first.editor_token,&request).unwrap();
+        let second=editor.new_page();
+        assert_ne!(first.editor_token,second.editor_token);
+        assert_eq!(second.text,"selection");assert_eq!(second.instruction,"instruction");
+        assert!(editor.finish(&request,Ok("old".into())).is_err());
+        assert!(editor.begin(&first.editor_token,&request).is_err());
+        let next=format!("{}:1",second.editor_token);
+        editor.begin(&second.editor_token,&next).unwrap();
+        assert!(!editor.cancel(&request));
+        assert!(editor.finish(&next,Ok("new".into())).is_ok());
     }
     #[test]fn cancellation_before_send_never_contacts_the_endpoint(){
         use std::net::TcpListener;
