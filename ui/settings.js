@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let settings,current="",token="",saving=false,loading=false,picking=false,orderEpoch=0,diagnosticsEpoch=0,displayEpoch=0;
+let settings,current="",token="",saving=false,loading=false,picking=false,orderEpoch=0,diagnosticsEpoch=0,displayEpoch=0,aiOpening=false;
 const startupFlags=["clipboard_on_startup","selection_on_startup"];
 const panelFields=["mode","default_profile","profiles","translation_language","browser","terminal_directory","shortener","excluded_apps","disabled_builtin_groups","extra_translation_languages","shortcut","clipboard_on_startup","selection_on_startup"];
 function panelSettings(value){return Object.fromEntries(panelFields.map(key=>[key,value[key]]));}
@@ -79,14 +79,15 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden){displayEpo
 
 async function choosePath(kind){
  if(document.hidden||!settings||saving||loading||picking)return;
- picking=true;$("editor-fields").disabled=true;$("save-settings").disabled=true;$("reload-settings").disabled=true;
+ picking=true;const epoch=displayEpoch;$("editor-fields").disabled=true;$("save-settings").disabled=true;$("reload-settings").disabled=true;
  try{
   const path=await invoke("choose_setting_path",{kind});
-  if(path!==null&&path!==undefined){$(kind).value=path;$("status").textContent="Path selected; save to apply";}
- }catch(e){$("status").textContent=String(e);}
+  if(epoch!==displayEpoch||document.hidden)return;
+  if(path!==null&&path!==undefined){if(typeof path!=="string"||!path)throw Error("Invalid picked path");$(kind).value=path;$("status").textContent="Path selected; save to apply";}
+ }catch(e){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=String(e);}
  finally{picking=false;$("editor-fields").disabled=!settings;$("save-settings").disabled=!settings;$("reload-settings").disabled=false;}
 }
 $("choose-browser").addEventListener("click",()=>choosePath("browser"));
 $("choose-terminal-directory").addEventListener("click",()=>choosePath("terminal_directory"));
 
-$("open-ai-settings").addEventListener("click",async()=>{if(document.hidden||saving||loading||picking)return;$("open-ai-settings").disabled=true;try{await invoke("show_ai_settings");}catch(e){$("status").textContent=String(e);}finally{$("open-ai-settings").disabled=false;}});
+$("open-ai-settings").addEventListener("click",async()=>{if(document.hidden||saving||loading||picking||aiOpening)return;aiOpening=true;const epoch=displayEpoch;$("open-ai-settings").disabled=true;try{await invoke("show_ai_settings");}catch(e){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=String(e);}finally{aiOpening=false;$("open-ai-settings").disabled=false;}});

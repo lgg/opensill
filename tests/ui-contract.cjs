@@ -338,7 +338,8 @@ async function actionSmoke(page){
  ensure(previewCalls.length===1&&previewCalls[0].cmd==="preview_custom_rule"&&previewCalls[0].args.sample.text==="example & value"&&previewCalls[0].args.rule.action.template==="{selection}","preview did not use only draft and explicit sample");
  ensure(nodes.get("sample-result").textContent.includes("example & value"),"preview result not displayed");
  await nodes.get("sample-text").events.input();ensure(nodes.get("sample-result").textContent==="","old sample result survived input change");
- holdPreview=true;const pendingPreview=nodes.get("test-rule").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await pendingPreview;await settle();ensure(nodes.get("sample-result").textContent==="","obsolete sample preview published after visibility change");
+ holdPreview=true;const changedSample=nodes.get("test-rule").click();await settle();nodes.get("sample-text").value="new sample";await nodes.get("sample-text").events.input();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await changedSample;await settle();ensure(nodes.get("sample-result").textContent==="","old preview survived changed sample");
+ const pendingPreview=nodes.get("test-rule").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolvePreview({matches:true,kind:"text",message:"obsolete sample"});await pendingPreview;await settle();ensure(nodes.get("sample-result").textContent==="","obsolete sample preview published after visibility change");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
@@ -591,6 +592,7 @@ async function settingsSmoke(page){
  pickerResult=null;await nodes.get("choose-browser").click();ensure(nodes.get("browser").value==="C:/Tools/browser.exe","cancel cleared browser draft");
  pickerResult="C:/Projects";await nodes.get("choose-terminal-directory").click();ensure(nodes.get("terminal_directory").value==="C:/Projects","directory picker did not update draft");
  pickerFailure=true;await nodes.get("choose-terminal-directory").click();ensure(nodes.get("status").textContent.includes("Path picker unavailable")&&nodes.get("terminal_directory").value==="C:/Projects","picker failure damaged draft");pickerFailure=false;
+ pickerResult="pending";const stalePicker=nodes.get("choose-terminal-directory").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();pickerResolve("C:/obsolete");await stalePicker;await settle();ensure(nodes.get("terminal_directory").value==="C:/Projects"&&!nodes.get("editor-fields").disabled,"obsolete settings picker replaced current draft");pickerResult=null;
  const staleOrder=nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down");
  nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();await staleOrder.click();
  ensure(nodes.get("widget-order").children[0].children[0].textContent==="desktop","detached widget row modified another monitor profile");

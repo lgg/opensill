@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0,visibilityEpoch=0;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0,visibilityEpoch=0,sampleEpoch=0;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 const triggerHelp={always:"Show for every available context.",text_regex:"Match selected or copied text with a Rust regular expression.",application:"Match an executable basename, such as chrome.exe.",file_extension:"Match a path extension without the dot, such as png.",kind:"Use empty, text, url, path or json.",has_paths:"Match copied file lists or one selected/copied path.",has_image:"Match clipboard images. Only the availability flag is exposed; actions do not receive raw image bytes.",source:"Match non-empty selected text or current clipboard content."};
 function updateTrigger(){
@@ -50,17 +50,17 @@ $("choose-action-executable").addEventListener("click",()=>run(async()=>{
  if(epoch!==visibilityEpoch||document.hidden||$("action").value!==type)return;
  if(path===null)return;
  if(typeof path!=="string"||!path)throw Error("Executable unavailable");
- $("template").value=path;draftDirty=true;$("status").textContent="Executable selected; review arguments and apply the action.";
+ clearSampleResult();$("template").value=path;draftDirty=true;$("status").textContent="Executable selected; review arguments and apply the action.";
 }));
-function clearSampleResult(){$("sample-result").textContent="";}
+function clearSampleResult(){sampleEpoch++;$("sample-result").textContent="";}
 for(const id of ["sample-text","sample-app","sample-files","sample-source","sample-image"])for(const event of ["input","change"])$(id).addEventListener(event,clearSampleResult);
 $("form").addEventListener("input",clearSampleResult);$("form").addEventListener("change",clearSampleResult);
 $("test-rule").addEventListener("click",()=>run(async()=>{
  clearSampleResult();if(!loaded)return;
- const epoch=visibilityEpoch,rule=draftRule();
+ const epoch=visibilityEpoch,sampleVersion=sampleEpoch,rule=draftRule();
  const sample={text:$("sample-text").value,executable:$("sample-app").value.trim(),files:$("sample-files").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),source:$("sample-source").value||null,image:$("sample-image").checked};
  const result=await invoke("preview_custom_rule",{rule,sample});
- if(epoch!==visibilityEpoch||document.hidden)return;
+ if(epoch!==visibilityEpoch||sampleVersion!==sampleEpoch||document.hidden)return;
  if(typeof result?.matches!=="boolean"||typeof result.message!=="string")throw Error("Invalid preview response");
  $("sample-result").textContent=(result.matches?"Matches":"Does not match")+" · "+result.kind+"\n"+result.message+(result.plan?"\n\n"+JSON.stringify(result.plan,null,2):"");
 }));
