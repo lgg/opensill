@@ -734,6 +734,7 @@ async function desktopSmoke(page){
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
+ nodes.get("minutes").value="5";
  ensure(nodes.get("volume").value==="20","initial speaker missing");
  nodes.get("command-text").value=" ";await nodes.get("run-command").click();
  ensure(!calls.some(c=>c.cmd==="confirm_terminal"),"blank desktop command dispatched");
@@ -831,11 +832,16 @@ async function desktopSmoke(page){
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
  const validMutations=mutations();nodes.get("volume").value="101";await nodes.get("volume").events.change();await settle();ensure(mutations()===validMutations,"invalid volume reached native dispatch");
+ const timerCalls=calls.filter(c=>c.cmd==="countdown_start").length;
+ nodes.get("minutes").value="1.5";await nodes.get("start").click();ensure(calls.filter(c=>c.cmd==="countdown_start").length===timerCalls&&nodes.get("status").textContent.includes("whole minutes"),"fractional countdown dispatched");
+ nodes.get("minutes").value="5";
+ nodes.get("command-text").value="private command";nodes.get("app-label").value="private draft";
  const beforeHidden=nodes.get("volume").value;autoSpeakerMutation=false;nodes.get("volume").value="45";const pendingSpeaker=nodes.get("volume").events.change();await settle();
  document.hidden=true;document.events.visibilitychange();const before=calls.length;for(const tick of intervals)await tick();await settle();
  await nodes.get("desktop-history").click();await nodes.get("desktop-files").click();
  ensure(calls.length===before,"hidden desktop continued polling or opened utility");
  ensure(nodes.get("volume").disabled&&nodes.get("start").disabled&&nodes.get("pinned").children.length===0,"hidden desktop retained active controls");
+ ensure(nodes.get("command-text").value===""&&nodes.get("app-label").value===""&&nodes.get("command-text").disabled,"hidden desktop retained private drafts");
  resolveChange({volume:45,muted:false,device_token:"obsolete"});await pendingSpeaker;await settle();
  ensure(nodes.get("volume").disabled&&nodes.get("volume-value").textContent==="","late speaker mutation restored hidden controls");
  document.hidden=false;document.events.visibilitychange();await settle();
@@ -847,8 +853,8 @@ async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
- let failReload=false,failGuard=false,holdReload=false,resolveReload;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"||cmd==="selected_subset_action"){if(failGuard)throw Error("File selection changed");return "Opened";}}}}};
+ let failReload=false,failGuard=false,holdReload=false,resolveReload,holdAction=false,rejectAction,malformed=false;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);if(malformed)return {items:[{path:"private",directory:true,image:true,document:false}],folder:null,omitted:0,token:"1"};return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"||cmd==="selected_subset_action"){if(failGuard)throw Error("File selection changed");if(holdAction)return new Promise((_,reject)=>rejectAction=reject);return "Opened";}}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -899,6 +905,15 @@ async function pathsSmoke(page){
  const folderCheck=nodes.get("items").children.at(-1).children[1];folderCheck.checked=true;await folderCheck.events.change();ensure(nodes.get("images-checked").disabled,"folder accepted in image subset");
  await nodes.get("copy-checked").click();await settle();subsetCall=calls.filter(c=>c.cmd==="selected_subset_action").at(-1);ensure(subsetCall.args.action==="copy"&&subsetCall.args.indices.at(-1)===21&&Object.keys(subsetCall.args).sort().join(",")==="action,expectedToken,indices","subset copy trusted path strings");
  await nodes.get("clear-checked").click();await settle();firstCheck.checked=true;await firstCheck.events.change();ensure(nodes.get("copy-checked").disabled&&nodes.get("checked-count").textContent==="0 checked","detached checkbox changed new selection");
+ await nodes.get("check-all").click();ensure(nodes.get("checked-count").textContent==="22 checked"&&nodes.get("check-all").disabled,"select all did not include folders");
+ await nodes.get("copy-checked").click();ensure(calls.filter(c=>c.cmd==="selected_subset_action").at(-1).args.indices.length===22,"all checked paths not copied");
+ holdAction=true;const pendingAction=nodes.get("copy-checked").click();await settle();
+ ensure(nodes.get("reload-paths").disabled&&nodes.get("items").children[0].children[1].disabled&&nodes.get("clear-checked").disabled,"busy path controls remained actionable");
+ document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();
+ holdAction=false;rejectAction(Error("obsolete action error"));await pendingAction;await settle();
+ ensure(nodes.get("items").children.length===22&&!nodes.get("status").textContent.includes("obsolete"),"old path action polluted reopened view");
+ malformed=true;await nodes.get("reload-paths").click();await settle();ensure(nodes.get("items").children.length===0&&nodes.get("copy-all").disabled,"malformed path view exposed controls");
+ malformed=false;await nodes.get("reload-paths").click();await settle();
  document.hidden=true;document.events.visibilitychange();await nodes.get("copy-checked").click();ensure(nodes.get("checked-count").textContent==="0 checked"&&nodes.get("images-checked").disabled,"hidden subset retained actionable checks");
  return tally.count();
 }
