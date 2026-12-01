@@ -43,3 +43,5 @@ OCR results may be exported to a new local UTF-8 TXT file using an explicitly ch
 Disabled custom action drafts can be previewed against synthetic sample input without enabling or saving them. Built-in and custom AI editor opening distinguish cancellation from success. Settings drafts are checked for existing profile and language/exclusion limits before saving.
 
 History item detail previews are bounded (64 KiB UTF-8 text and 64 KiB ordered whole file paths); the UI indicates truncation and copy uses the full stored native representation. OCR results are tied to the exact operation, including partial cancellation results. AI tools offer an explicit initialization retry preserving user-entered drafts.
+
+AI input shows the native UTF-8 byte limits; sending requires storing or clearing a typed API key. Settings distinguish inherited and overridden monitor profiles and remove a reset disconnected override from the selector after leaving it. Native confirmation focus changes retain only nonprivate operation receipts, not stale selection or paths.
