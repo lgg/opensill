@@ -51,3 +51,5 @@ async function choosePath(kind){
 }
 $("choose-browser").addEventListener("click",()=>choosePath("browser"));
 $("choose-terminal-directory").addEventListener("click",()=>choosePath("terminal_directory"));
+
+$("open-ai-settings").addEventListener("click",async()=>{if(saving||loading||picking)return;$("open-ai-settings").disabled=true;try{await invoke("show_ai_settings");}catch(e){$("status").textContent=String(e);}finally{$("open-ai-settings").disabled=false;}});

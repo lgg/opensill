@@ -58,6 +58,21 @@ renderCalendar();
 for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
  const b=document.createElement("button");b.textContent=name;b.addEventListener("click",async()=>{try{await invoke("quick_launch",{id});}catch(e){$("status").textContent=String(e);}});$("launch").append(b);
 }
+let commandBusy=false,aiOpening=false;
+$("run-command").addEventListener("click",async()=>{
+ if(commandBusy)return;
+ const text=$("command-text").value;
+ if(!text.trim()||Array.from(text).length>500){$("status").textContent="Enter 1–500 command characters";return;}
+ commandBusy=true;$("command-text").disabled=$("run-command").disabled=true;
+ try{$("status").textContent=await invoke("confirm_terminal",{text,targetToken:null})?"PowerShell launched":"Cancelled";}
+ catch(e){$("status").textContent=String(e);}
+ finally{commandBusy=false;$("command-text").disabled=$("run-command").disabled=false;}
+});
+$("desktop-ai").addEventListener("click",async()=>{
+ if(aiOpening)return;aiOpening=true;$("desktop-ai").disabled=true;
+ try{await invoke("show_ai_settings");}catch(e){$("status").textContent=String(e);}
+ finally{aiOpening=false;$("desktop-ai").disabled=false;}
+});
 async function tick(){
  $("date").textContent=new Date().toLocaleString();if(timerPolling||timerBusy||document.hidden)return;timerPolling=true;const epoch=timerEpoch;
  try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;const left=s.remaining;$("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");}catch(_){if(epoch===timerEpoch){$("timer").textContent="Unavailable";}}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}

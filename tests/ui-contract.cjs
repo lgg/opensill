@@ -499,13 +499,16 @@ async function settingsSmoke(page){
  const before=calls.filter(c=>c.cmd==="save_settings").length;
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(calls.filter(c=>c.cmd==="save_settings").length===before,"invalid settings submitted");
+ await nodes.get("open-ai-settings").click();await settle();
+ ensure(calls.some(c=>c.cmd==="show_ai_settings")&&!calls.some(c=>c.cmd==="ai_run"),"AI settings require captured text or trigger a request");
  return tally.count();
 }
 async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false,removed=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failPins=false,removed=false,resolveCommand;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
+   if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
      read++;if(read===1)return {volume:20,muted:false};
@@ -523,6 +526,16 @@ async function desktopSmoke(page){
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
+ nodes.get("command-text").value=" ";await nodes.get("run-command").click();
+ ensure(!calls.some(c=>c.cmd==="confirm_terminal"),"blank desktop command dispatched");
+ nodes.get("command-text").value="Get-Date\nGet-Location";const command=nodes.get("run-command").click();await settle();
+ ensure(nodes.get("run-command").disabled&&nodes.get("command-text").disabled,"desktop command remained editable during native confirmation");
+ ensure(calls.some(c=>c.cmd==="confirm_terminal"&&c.args.text==="Get-Date\nGet-Location"&&c.args.targetToken===null),"desktop command did not use native approval");
+ resolveCommand(false);await command;await settle();
+ ensure(nodes.get("command-text").value==="Get-Date\nGet-Location"&&!nodes.get("run-command").disabled&&nodes.get("status").textContent==="Cancelled","cancelled command lost draft or stayed disabled");
+ const accepted=nodes.get("run-command").click();await settle();resolveCommand(true);await accepted;await settle();
+ ensure(nodes.get("status").textContent==="PowerShell launched","confirmed desktop command status missing");
+ await nodes.get("desktop-ai").click();await settle();ensure(calls.some(c=>c.cmd==="show_ai_settings")&&!calls.some(c=>c.cmd==="ai_run"),"desktop AI tools did not open settings-only editor");
  nodes.get("calendar").value="2024-02-29";await nodes.get("calendar").events.change();
  const days=()=>nodes.get("calendar-grid").children.filter(n=>n.dataset.date);
  ensure(days().length===29&&days().at(-1).dataset.date==="2024-02-29","leap month rendered incorrectly");
@@ -720,16 +733,17 @@ async function panelRaceSmoke(page){
 }
 async function aiSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:""};
   if(cmd==="get_ai_config"){
    if(!args&&failInitial){failInitial=false;throw Error("initial load failed");}
    if(args?.provider==="open_ai"&&failSwitch)throw Error("switch failed");
+   if(args?.provider==="open_ai"&&failCurrent)throw Error("current provider unavailable");
    const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
-  if(cmd==="ai_run")return "answer";
+  if(cmd==="ai_run"){if(holdRun)return new Promise(r=>resolveRun=r);return "answer\r\nnext";}
   if(cmd==="ai_store_key"&&failStore)throw Error("Credential storage unavailable");
  }}},confirm:()=>approve};
  new Function("window","document",page.js)(window,document);await settle();
@@ -751,6 +765,14 @@ async function aiSmoke(page){
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
  await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
  await nodes.get("run").click();await settle();ensure(!nodes.get("copy").disabled,"valid AI response cannot be copied");
+ nodes.get("result").value="answer\nnext";await nodes.get("copy").click();await settle();
+ ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="answer\r\nnext"),"AI result lost exact CRLF content");
+ holdRun=true;const pending=nodes.get("run").click();await settle();
+ nodes.get("text").value="changed input";await nodes.get("text").events.input();
+ resolveRun("obsolete");await pending;await settle();holdRun=false;
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value==="","late AI response restored obsolete result");
+ await nodes.get("run").click();await settle();
+ ensure(!nodes.get("copy").disabled,"AI response did not recover after input change");
  nodes.get("key").value="endpoint-specific-key";
  nodes.get("endpoint").value="https://other.example/v1";await nodes.get("endpoint").events.input();
  ensure(nodes.get("key").value===""&&nodes.get("copy").disabled,"endpoint edit retained key or stale result");
@@ -762,6 +784,14 @@ async function aiSmoke(page){
  ensure(nodes.get("key").value===""&&nodes.get("status").textContent==="Key stored","successful credential write did not clear password field");
  const stores=calls.filter(c=>c.cmd==="ai_store_key");
  ensure(stores.length===2&&stores.every(c=>c.args.config.provider==="open_ai"&&c.args.config.endpoint==="https://other.example/v1"),"key retry missing or used wrong endpoint");
+ approve=true;failCurrent=true;
+ await nodes.get("reload-provider").click();await settle();
+ ensure(nodes.get("run").disabled&&nodes.get("store").disabled&&nodes.get("copy").disabled,"failed current-provider reload retained active stale settings");
+ const oldRequests=calls.filter(c=>c.cmd==="ai_run").length;
+ await nodes.get("run").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="ai_run").length===oldRequests,"unavailable provider submitted a request");
+ failCurrent=false;await nodes.get("reload-provider").click();await settle();
+ ensure(!nodes.get("run").disabled,"provider reload did not recover");
  return tally.count();
 }
 async function resultSmoke(page){
