@@ -251,27 +251,38 @@ impl History{
     })}
     /// Full text and path search on explicit request. No extra plaintext index or
     /// image decoding, and at most one bounded payload is held at a time.
-    pub fn search(&self,query:&str)->Result<Vec<Entry>,String>{
+    #[cfg(test)]
+    pub fn search(&self,query:&str)->Result<Vec<Entry>,String>{self.search_checked(query,||Ok(()))}
+    pub fn search_checked(&self,query:&str,current:impl Fn()->Result<(),String>)->Result<Vec<Entry>,String>{
+        current()?;
         let query=query.trim();
-        if query.is_empty(){return self.entries();}
+        if query.is_empty(){let rows=self.entries()?;current()?;return Ok(rows);}
         if query.len()>1024{return Err("Search query too long".into());}
         let needle=query.to_lowercase();
         self.with_db(|db|{
-            let mut stmt=db.prepare("SELECT id,preview,kind,copied_at,payload FROM history_v2 WHERE length(payload)<=?1 ORDER BY copied_at DESC,id DESC").map_err(|e|e.to_string())?;
+            current()?;
+            // Read only compact metadata on the common preview-match path.
+            // Fetch one bounded payload on demand for a full-content miss.
+            let mut stmt=db.prepare("SELECT id,preview,kind,copied_at FROM history_v2 WHERE length(payload)<=?1 ORDER BY copied_at DESC,id DESC").map_err(|e|e.to_string())?;
+            let mut payload=db.prepare("SELECT payload FROM history_v2 WHERE id=?1 AND length(payload)<=?2").map_err(|e|e.to_string())?;
             let mut rows=stmt.query([MAX_PAYLOAD+4096]).map_err(|e|e.to_string())?;
             let mut result=Vec::new();
             while let Some(row)=rows.next().map_err(|e|e.to_string())?{
+                current()?;
                 let entry=Entry{id:row.get(0).map_err(|e|e.to_string())?,preview:row.get(1).map_err(|e|e.to_string())?,kind:row.get(2).map_err(|e|e.to_string())?,copied_at:row.get(3).map_err(|e|e.to_string())?};
                 let matched=entry.preview.to_lowercase().contains(needle.as_str())||entry.kind.to_lowercase().contains(needle.as_str());
                 let found=if matched{true}else{
-                    let bytes:&[u8]=row.get_ref(4).map_err(|e|e.to_string())?.as_blob().map_err(|e|e.to_string())?;
-                    match codec().deserialize::<Bundle>(bytes){
-                        Ok(b) if b.validate().is_ok()=>b.plain_text().is_some_and(|s|s.to_lowercase().contains(needle.as_str()))||b.files().iter().any(|p|p.to_string_lossy().to_lowercase().contains(needle.as_str())),
-                        _=>false,
-                    }
+                    payload.query_row(params![entry.id,MAX_PAYLOAD+4096],|row|{
+                        let bytes=row.get_ref(0)?.as_blob()?;
+                        Ok(match codec().deserialize::<Bundle>(bytes){
+                            Ok(b) if b.validate().is_ok()=>b.plain_text().is_some_and(|s|s.to_lowercase().contains(needle.as_str()))||b.files().iter().any(|p|p.to_string_lossy().to_lowercase().contains(needle.as_str())),
+                            _=>false,
+                        })
+                    }).map_err(|e|e.to_string())?
                 };
                 if found{result.push(entry);}
             }
+            current()?;
             Ok(result)
         })
     }
@@ -463,6 +474,15 @@ mod configurable_tests{
 #[cfg(test)]
 mod search_tests{
     use super::*;
+    #[test]fn cancelled_search_returns_no_partial_results_and_releases_database(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        for n in 0..5{h.record_bundle(&Bundle::text(&format!("item {n}"))).unwrap();}
+        let calls=std::cell::Cell::new(0);
+        assert_eq!(h.search_checked("item",||{calls.set(calls.get()+1);if calls.get()>=4{Err("Search cancelled".into())}else{Ok(())}}).err().as_deref(),Some("Search cancelled"));
+        assert_eq!(h.entries().unwrap().len(),5);
+        assert_eq!(h.search("item").unwrap().len(),5);
+        assert!(h.search_checked("",||Err("closed".into())).is_err());
+    }
     #[test]fn full_text_beyond_preview_and_case_insensitive(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
         h.record_bundle(&Bundle::text(&format!("{} УНИКАЛЬНЫЙ", "a".repeat(200)))).unwrap();

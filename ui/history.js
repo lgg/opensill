@@ -22,7 +22,7 @@ function setStorageControls(available){
  for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
-function closeDetail(){detailEpoch++;inspected=null;$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
+function closeDetail(){detailEpoch++;inspected=null;$("formats").textContent="";$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){
  if(document.hidden||!entries.some(row=>row.id===id&&unexpired(row)))throw Error("History item no longer available");
@@ -32,9 +32,9 @@ async function inspect(id){
  inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
 for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
  if(document.hidden||$(id).disabled||inspected===null||!visibleRows().some(row=>row.id===inspected))throw Error("History item no longer available");
- const reviewed=inspected;
- try{await invoke("history_copy",{id:reviewed,mode});$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
- catch(e){closeDetail();revision=null;throw e;}
+ const reviewed=inspected,epoch=detailEpoch;
+ try{await invoke("history_copy",{id:reviewed,mode});if(epoch===detailEpoch&&!document.hidden)$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
+ catch(e){if(epoch===detailEpoch&&!document.hidden){closeDetail();revision=null;throw e;}}
 }));
 async function run(work){if(busy||document.hidden)return;busy=true;dataEpoch++;const epoch=dataEpoch;try{await work();}catch(e){if(epoch===dataEpoch&&!document.hidden)$("status").textContent=String(e);}finally{busy=false;}}
 function visibleRows(){
@@ -209,7 +209,7 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
 // On return, normal revision polling recovers even if a prior read is busy.
 document.addEventListener("visibilitychange",()=>{
  if(document.hidden){
-  dataEpoch++;invalidateRows();$("enabled").disabled=true;
+  dataEpoch++;fullQuery=null;$("search").value="";invalidateRows();$("enabled").disabled=true;
   $("status").textContent="History hidden";
   $("capture-state").textContent="Clipboard capture status unavailable";
   void hideNative();

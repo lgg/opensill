@@ -444,8 +444,9 @@ async function historySmoke(page){
  await intervals[0]();await settle();
  const prior=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect");
  await prior.click();await settle();ensure(!nodes.get("detail").hidden,"visibility test detail unavailable");
- document.hidden=true;document.events.visibilitychange();await settle();
+ nodes.get("search").value="private row";document.hidden=true;document.events.visibilitychange();await settle();
  ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","hidden history retained private rows or detail");
+ ensure(nodes.get("search").value===""&&nodes.get("formats").textContent==="","hidden history retained private search or formats");
  const beforeHidden=calls.length;await prior.click();await settle();ensure(calls.length===beforeHidden,"hidden detached history row dispatched IPC");
  document.hidden=false;document.events.visibilitychange();await settle();
  ensure(nodes.get("entries").children.length===1&&!nodes.get("enabled").disabled,"visible history did not recover");

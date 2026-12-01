@@ -466,7 +466,7 @@ async fn history_search(app:tauri::AppHandle,window:tauri::WebviewWindow,state:t
     let h=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         require_current_window(&app,&window)?;
-        let entries=h.search(&query)?;require_current_window(&app,&window)?;Ok(entries)
+        let entries=h.search_checked(&query,||require_utility(&app,&window,"utility-history"))?;require_utility(&app,&window,"utility-history")?;Ok(entries)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
