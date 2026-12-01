@@ -573,6 +573,7 @@ async function historySmoke(page){
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
+  if(cmd==="history_revision")return "1";
   if(cmd==="history_available")return true;
   if(cmd==="history_enabled")return true;
   if(cmd==="history_entries")throw Error("database inaccessible");
@@ -596,6 +597,9 @@ async function historySmoke(page){
  ensure(unavailable.nodes.get("enabled").disabled&&unavailable.nodes.get("save-limits").disabled,"unavailable store left mutation controls active");
  ensure(!unavailableCalls.some(c=>c.cmd==="history_entries"||c.cmd==="history_policy"),"unavailable store was queried");
  await unavailable.nodes.get("native-load").click();await settle();
+ ensure(!unavailableCalls.some(c=>c.cmd==="native_history_entries"),"collapsed Windows history started a native read");
+ unavailable.nodes.get("native-section").open=true;
+ await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
  const nativeCopy=unavailable.nodes.get("native-items").children[0].children[1];
  await unavailable.nodes.get("native-hide").click();await settle();
@@ -615,7 +619,9 @@ async function historySmoke(page){
  unavailable.document.hidden=true;unavailable.document.events.visibilitychange();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===0&&unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="4"),"hidden history did not revoke Windows preview");
  unavailable.document.hidden=false;unavailable.document.events.visibilitychange();await settle();await unavailable.nodes.get("native-load").click();await settle();
- unavailable.nodes.get("native-section").open=false;await unavailable.nodes.get("native-section").events.toggle();await settle();
+ unavailable.nodes.get("native-section").open=false;await unavailable.nodes.get("native-items").children[0].children[1].click();await settle();
+ ensure(unavailableCalls.filter(c=>c.cmd==="native_history_restore").length===1,"collapsed section restored clipboard before toggle event");
+ await unavailable.nodes.get("native-section").events.toggle();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===0&&unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="5"),"collapsed Windows history retained native preview");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
  let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
@@ -639,6 +645,9 @@ async function historySmoke(page){
  recovery.nodes.get("max-items").value="40";
  await recoveryIntervals[0]();await settle();
  ensure(String(recovery.nodes.get("max-items").value)==="40","ordinary poll overwrote unsaved limits");
+ availableFails=true;await recovery.nodes.get("refresh").click();await settle();
+ availableFails=false;await recoveryIntervals[0]();await settle();
+ ensure(String(recovery.nodes.get("max-items").value)==="40"&&!recovery.nodes.get("save-limits").disabled,"temporary history failure discarded unchanged retention draft");
  await recovery.nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
  ensure(!recovery.nodes.get("detail").hidden,"retention test detail not loaded");
  holdSave=true;const saving=recovery.nodes.get("retention").events.submit({preventDefault(){}});await settle();

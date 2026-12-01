@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let entries=[],busy=false,polling=false,recordingBusy=false,recordingKnown=false,storageAvailable=false,policyKnown=false,inspected=null,revision=null,fullQuery=null,detailEpoch=0,dataEpoch=0,rowEpoch=0;
-let retentionDays=null,visibleLimit=50;
+let retentionDays=null,visibleLimit=50,lastPolicy=null;
 const PAGE_SIZE=50;
 function unexpired(row){
  return retentionDays===null||row.copied_at>=Math.floor(Date.now()/1000)-retentionDays*86400;
@@ -104,9 +104,11 @@ async function loadState(epoch=dataEpoch){
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
   const rev=await invoke("history_revision");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
+  if(typeof rev!=="string"||!rev)throw Error("Invalid history revision");
   const available=await invoke("history_available");
   if(epoch!==dataEpoch||queryAtStart!==fullQuery||document.hidden)return;
-  setStorageControls(available===true);
+  if(typeof available!=="boolean")throw Error("Invalid history storage state");
+  setStorageControls(available);
   if(!storageAvailable){
     recordingKnown=false;$("enabled").checked=false;$("enabled").disabled=true;
     entries=[];closeDetail();render();revision=rev;
@@ -137,6 +139,7 @@ async function refreshIfChanged(){
   try{
     const next=await invoke("history_revision");
     if(epoch!==dataEpoch||busy||document.hidden)return;
+    if(typeof next!=="string"||!next)throw Error("Invalid history revision");
     if(next!==revision)await load(epoch);else await updateCapture(epoch);
   }catch(e){if(epoch===dataEpoch&&!busy&&!document.hidden){historyReadFailed();$("status").textContent=String(e);}}
   finally{
@@ -192,16 +195,16 @@ $("native-hide").addEventListener("click",hideNative);
 $("native-section").addEventListener("toggle",()=>{if(!$("native-section").open)void hideNative();});
 $("native-load").addEventListener("click",()=>run(async()=>{
     const hiding=hideNative(),epoch=nativeEpoch;await hiding;
-    if(epoch!==nativeEpoch||document.hidden)return;
+    if(epoch!==nativeEpoch||document.hidden||!$("native-section").open)return;
     const view=await invoke("native_history_entries");
-    if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.some(item=>typeof item?.id!=="string"||!item.id||typeof item.preview!=="string")||new Set(view.items.map(item=>item.id)).size!==view.items.length){
+    if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.length>100||view.items.some(item=>typeof item?.id!=="string"||!item.id||item.id.length>1024||typeof item.preview!=="string"||Array.from(item.preview).length>181)||new Set(view.items.map(item=>item.id)).size!==view.items.length){
         if(typeof view?.token==="string"&&view.token)await revokeNative(view.token);
         throw Error("Invalid Windows history preview");
     }
-    if(epoch!==nativeEpoch||document.hidden){await revokeNative(view.token);return;}
+    if(epoch!==nativeEpoch||document.hidden||!$("native-section").open){await revokeNative(view.token);return;}
     nativeToken=view.token;
     for(const item of view.items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
-        if(document.hidden||epoch!==nativeEpoch||nativeToken!==view.token)throw Error("Windows history preview changed; load it again");
+        if(document.hidden||!$("native-section").open||epoch!==nativeEpoch||nativeToken!==view.token)throw Error("Windows history preview changed; load it again");
         try{await invoke("native_history_restore",{id:item.id,token:view.token});if(epoch===nativeEpoch)$("status").textContent="Restored Windows history item";}
         catch(e){if(epoch===nativeEpoch)await hideNative();throw e;}
     }));li.append(span,b);$("native-items").append(li);}
@@ -211,14 +214,18 @@ $("native-load").addEventListener("click",()=>run(async()=>{
 function validPolicy(p){
  return Number.isInteger(p?.max_items)&&p.max_items>=10&&p.max_items<=500&&Number.isInteger(p.retention_days)&&p.retention_days>=1&&p.retention_days<=30&&Number.isInteger(p.max_megabytes)&&p.max_megabytes>=8&&p.max_megabytes<=128;
 }
-async function loadPolicy(epoch=dataEpoch){
+async function loadPolicy(epoch=dataEpoch,replaceDraft=false){
  if(!storageAvailable)return;
  policyKnown=false;setStorageControls(true);
  const p=await invoke("history_policy");
  if(epoch!==dataEpoch||!storageAvailable||document.hidden)return;
  if(!validPolicy(p))throw Error("Invalid history retention settings");
- $("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;
- retentionDays=p.retention_days;policyKnown=true;setStorageControls(true);expireDisplayed();
+ // Recovering from a temporary read failure must not discard a draft
+ // when the stored limits are unchanged. A confirmed save (including a
+ // partial failure) or a genuinely changed policy remains authoritative.
+ const same=lastPolicy&&["max_items","retention_days","max_megabytes"].every(k=>lastPolicy[k]===p[k]);
+ if(replaceDraft||!same){$("max-items").value=p.max_items;$("retention-days").value=p.retention_days;$("max-megabytes").value=p.max_megabytes;}
+ lastPolicy={...p};retentionDays=p.retention_days;policyKnown=true;setStorageControls(true);expireDisplayed();
 }
 $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!storageAvailable||!policyKnown)return;
@@ -231,9 +238,9 @@ $("retention").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  // a partial persistence failure. A successful read must repopulate it.
  policyKnown=false;setStorageControls(true);invalidateRows();
  try{await invoke("save_history_policy",{policy});}
- catch(e){if(epoch===dataEpoch&&!document.hidden){try{await loadPolicy(epoch);}catch(_){}}throw e;}
+ catch(e){if(epoch===dataEpoch&&!document.hidden){try{await loadPolicy(epoch,true);}catch(_){}}throw e;}
  if(epoch!==dataEpoch||document.hidden)return;
- await loadPolicy(epoch);await load(epoch);if(epoch===dataEpoch&&!document.hidden)$("status").textContent="Retention settings saved";
+ await loadPolicy(epoch,true);await load(epoch);if(epoch===dataEpoch&&!document.hidden)$("status").textContent="Retention settings saved";
 });});
 
 
