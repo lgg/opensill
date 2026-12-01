@@ -260,3 +260,17 @@ Baseline `e8d4f1c`, source/test head `9f3ee56`. Windows history restore is bound
 ## Countdown, modal review revocation and native selected-file dispatch — 2026-12-01
 
 Baseline `191fd30`, source/test head `f158a57`. Countdown starts/stops use the observed native generation, and detached pinned-app controls cannot dispatch. Custom actions revalidate the exact enabled rule, capture policy/generation and source profile after native approval; pending terminal approval checks directory settings and shutdown. AI request IDs are single-use per editor lifetime, and custom AI seeds recheck their rule after draft-replacement consent. Selected-file operations dispatch by native view token and row index rather than webview-supplied path strings; reload invalidates all prior rows, and unsupported/unrepresentable paths are omitted. All 368 mock UI assertions and five checker self-checks passed; five new Rust regression tests written, not executed. Native compilation and Windows hardware acceptance remain outstanding; no CI or runner used.
+
+
+## Native review and utility hardening — 2026-12-01
+
+Baseline `c5856fe`; source/test head `97ed358`.
+
+- Pinned applications: launch checks a native token covering the exact ID, name and executable. Add, reorder and delete compare the entire reviewed list inside the settings writer. Stale rows cannot dispatch.
+- Audio: cancelled pointer gestures and blur cannot retarget volume changes to a replacement endpoint; keyboard control remains available.
+- AI: credential and provider operations validate the native editor generation and lifecycle. Missing editor seed disables credential/provider actions.
+- Custom actions and plugins: Windows executable paths must be unambiguous drive-absolute .exe paths at authoring, import/export, activation and dispatch. Invalid legacy entries remain loadable for repair but cannot be activated or matched. The builder displays action-specific fields and rejects obsolete rows.
+- Clipboard/QR: private history and QR IPC is restricted to the corresponding native utility label; history restoration checks lifecycle and window visibility. Opening these utilities checks the current panel's enabled widget.
+- Shortening: exact native built-in context and provider are checked, rather than accepting arbitrary webview text. Consent, source capture generation, policy and current Links group are checked before outbound dispatch and before publishing the response. Publication occurs inside the same native operation and retains the compare-and-write clipboard baseline; otherwise the result opens for manual copy. Already-sent requests cannot be recalled.
+
+Verification: 382 mock UI assertions passed (panel 67, races 41, desktop 41, paths 17, AI 36, actions 29, history 66, settings 31, files 36, result 13, QR 5), plus five checker self-checks. The final source contract matched all 109 annotated/registered Rust handlers and 44 literal panel IPC calls; targeted negative controls caught the stale pin, cancelled gesture, editor identity and detached custom-action regressions against preceding JS. Six new Rust regression tests written, not executed. Native compilation/dependency resolution and Windows 10 hardware acceptance are still unverified: the environment has no Cargo/rustc and the local Git transport cannot resolve GitHub. All repository changes were saved via the GitHub connector; no GitHub Actions, workflow creation or runner usage. MVP acceptance remains open.
