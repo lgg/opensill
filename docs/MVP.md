@@ -29,3 +29,5 @@ Source status and reproducible acceptance steps: [IMPLEMENTATION-STATUS.md](IMPL
 Startup privacy: clipboard and selected-text capture can be independently disabled for subsequent launches in Settings. Runtime pause/resume remains separate. OCR supports the installed Windows recognizer languages and the default profile-language selection, with no automatic language-pack installation.
 
 File-processing cancellation is cooperative: retain completed individual files and recognized text, do not publish unfinished PDFs, and do not claim that running native codecs or folder dialogs can be forcibly interrupted. Clipboard history copy offers original formats, exact plain text, or file paths as text.
+
+Call timer actions are generation-bound across panels. Identified speaker/microphone controls apply explicit desired state and endpoint-bound relative volume steps. AI cancellation prevents pending disclosure when observed before send and discards obsolete responses; it cannot recall data already sent to a provider. The credential status indicator never returns the stored secret.
