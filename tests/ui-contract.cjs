@@ -27,6 +27,36 @@ function contract(main,pages,builtins){
  }
  return {pages:Object.keys(pages).length,commands,ids,handlers:handlers.size};
 }
+// The privileged local WebViews must not acquire remote or inline executable assets.
+// This checks the repository's static HTML conventions, not arbitrary HTML parsing.
+function assetContract(pages,assets){
+ let references=0;
+ for(const [name,{html}] of Object.entries(pages)){
+  const scripts=[...html.matchAll(/<script\b([^>]*)>([^]*?)<\/script\s*>/gi)];
+  ensure(scripts.length===1,name+": expected exactly one local script");
+  ensure(!/<style\b|\s+on[a-z]+\s*=|\s+style\s*=/i.test(html),name+": inline styles or event handler");
+  for(const [,attrs,body] of scripts){
+   const src=attrs.match(/\bsrc\s*=\s*"([^"]+)"/i)?.[1];
+   ensure(src===name+".js"&&assets.has(src)&&!body.trim(),name+": unexpected or inline script");references++;
+  }
+  const styles=[...html.matchAll(/<link\b([^>]*)>/gi)];
+  ensure(styles.length===1,name+": expected exactly one stylesheet");
+  for(const [,attrs] of styles){
+   const href=attrs.match(/\bhref\s*=\s*"([^"]+)"/i)?.[1];
+   ensure(/\brel\s*=\s*"stylesheet"/i.test(attrs)&&/^[a-z0-9-]+\.css$/.test(href||"")&&assets.has(href),name+": invalid stylesheet");references++;
+  }
+ }
+ return {pages:Object.keys(pages).length,references};
+}
+function assetContractSelfTest(){
+ const good='<link rel="stylesheet" href="style.css"><script src="app.js" defer></script>';
+ const assets=new Set(["style.css","app.js"]);
+ ensure(assetContract({app:{html:good}},assets).references===2,"valid local assets rejected");
+ for(const html of [good.replace("app.js","https://example.org/a.js"),good.replace("style.css","//remote/style.css"),good.replace("</script>","alert(1)</script>"),good.replace("style.css","missing.css"),good+'<button onclick="doSomething()">X</button>',good+'<style>body{color:red}</style>',good+'<script src="app.js"></script>']){
+  let failed=false;try{assetContract({app:{html}},assets);}catch(_){failed=true;}ensure(failed,"invalid static assets accepted");
+ }
+ return 8;
+}
 // Supplementary source contract; limited to ordinary annotated Rust signatures
 // and literal IPC objects. This is not a Rust type checker.
 function rustParams(signature){
@@ -1222,7 +1252,7 @@ async function qrSmoke(page){
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
  return tally.count();
 }
-module.exports={contract,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
+module.exports={contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -1231,5 +1261,5 @@ if(typeof require==="function"&&require.main===module){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
  const sources=Object.fromEntries(fs.readdirSync(path.join(root,"src-tauri/src")).filter(p=>p.endsWith(".rs")).map(p=>[p.slice(0,-3),read("src-tauri/src/"+p)]));
- (async()=>{console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log("Local assets:",assetContract(pages,new Set(fs.readdirSync(path.join(root,"ui")))));console.log("Local asset self-checks:",assetContractSelfTest());console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
 }
