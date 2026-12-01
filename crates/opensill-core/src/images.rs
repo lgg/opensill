@@ -103,9 +103,26 @@ pub fn encode(img:&DynamicImage,format:&str,quality:u8)->Result<Vec<u8>,String>{
     let mut bytes=BoundedOutput::new(MAX_ENCODED);
     match format{
         "jpg"=>image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes,quality).encode_image(&opaque_rgb(img)).map_err(|e|e.to_string())?,
-        "png"=>img.write_to(&mut bytes,ImageFormat::Png).map_err(|e|e.to_string())?,
-        "webp"=>img.write_to(&mut bytes,ImageFormat::WebP).map_err(|e|e.to_string())?,
-        "bmp"=>img.write_to(&mut bytes,ImageFormat::Bmp).map_err(|e|e.to_string())?,
+        "png"=>{
+            // PNG supports integer samples up to 16 bits, not floating
+            // point TIFF samples. Keep integer precision whenever possible.
+            match img{
+                DynamicImage::ImageRgb32F(_)=>DynamicImage::ImageRgb16(img.to_rgb16()).write_to(&mut bytes,ImageFormat::Png),
+                DynamicImage::ImageRgba32F(_)=>DynamicImage::ImageRgba16(img.to_rgba16()).write_to(&mut bytes,ImageFormat::Png),
+                _=>img.write_to(&mut bytes,ImageFormat::Png),
+            }.map_err(|e|e.to_string())?;
+        }
+        "webp"|"bmp"=>{
+            let codec=if format=="webp"{ImageFormat::WebP}else{ImageFormat::Bmp};
+            // WebP and BMP encoders expect 8-bit RGB(A) samples. Normalize
+            // high bit-depth/float/grayscale inputs rather than failing a
+            // supported conversion. Avoid a full clone for RGB8/RGBA8.
+            match img{
+                DynamicImage::ImageRgb8(_)|DynamicImage::ImageRgba8(_)=>img.write_to(&mut bytes,codec),
+                _ if img.color().has_alpha()=>DynamicImage::ImageRgba8(img.to_rgba8()).write_to(&mut bytes,codec),
+                _=>DynamicImage::ImageRgb8(img.to_rgb8()).write_to(&mut bytes,codec),
+            }.map_err(|e|e.to_string())?;
+        }
         _=>return Err("Unsupported format".into()),
     }
     Ok(bytes.into_inner())
@@ -164,6 +181,23 @@ pub fn pdf_iter<T:std::borrow::Borrow<DynamicImage>>(count:usize,images:impl Int
 mod tests{
     use super::*;
     #[test]fn resize_preserves_aspect(){let i=DynamicImage::new_rgb8(100,50);let r=resize(i,20,20).unwrap();assert_eq!(r.dimensions(),(20,10));}
+    #[test]fn converts_high_bit_depth_and_grayscale_to_compatible_formats(){
+        let rgba=DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(2,2,image::Rgba([65535u16,0,32768,32768])));
+        let gray=DynamicImage::ImageLuma16(image::ImageBuffer::from_pixel(2,2,image::Luma([32768u16])));
+        for source in [&rgba,&gray]{
+            for format in ["webp","bmp"]{
+                let decoded=image::load_from_memory(&encode(source,format,100).unwrap()).unwrap();
+                assert_eq!(decoded.dimensions(),(2,2));
+                assert_eq!(decoded.to_rgb8().get_pixel(0,0),source.to_rgb8().get_pixel(0,0),"{format}");
+            }
+            let decoded=image::load_from_memory(&encode(source,"png",100).unwrap()).unwrap();
+            assert_eq!(decoded.color(),source.color());
+            assert_eq!(decoded.to_rgba16(),source.to_rgba16());
+        }
+        let float=DynamicImage::ImageRgb32F(image::ImageBuffer::from_pixel(2,2,image::Rgb([1.0f32,0.0,0.5])));
+        let decoded=image::load_from_memory(&encode(&float,"png",100).unwrap()).unwrap();
+        assert_eq!(decoded.to_rgb16(),float.to_rgb16());
+    }
     #[test]fn codec_roundtrip(){let i=DynamicImage::new_rgb8(16,8);for f in ["jpg","png","webp","bmp"]{let b=encode(&i,f,80).unwrap();assert_eq!(image::load_from_memory(&b).unwrap().dimensions(),(16,8));}assert!(encode(&i,"exe",80).is_err());}
     #[test]fn pdf_cross_reference(){let b=pdf(&[DynamicImage::new_rgb8(20,10)],80).unwrap();assert!(b.starts_with(b"%PDF-1.4"));let s=String::from_utf8_lossy(&b);assert!(s.contains("/Count 1"));assert!(s.ends_with("%%EOF\n"));}
 }
