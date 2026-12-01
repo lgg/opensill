@@ -34,6 +34,7 @@ mod shell_open;
 mod diagnostics;
 mod utility;
 mod local_path;
+mod net_response;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use opensill_core::{safe_http_url, translation_url, transform};
@@ -706,7 +707,7 @@ async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monit
     let (text,url)=shortener::request(selected,&input)?;
     let lease=app.state::<ActionResult>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
-        use std::{io::Read,time::Duration};
+        use std::time::Duration;
         let _lease=lease;
         let check=||review.check(&app,&window);
         check()?;
@@ -716,8 +717,7 @@ async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monit
         check()?;
         let response=client.get(url).send().map_err(|_|"Shortening service unavailable")?;
         if !response.status().is_success(){return Err(format!("Shortening service HTTP {}",response.status().as_u16()));}
-        let mut bytes=Vec::new();response.take(4097).read_to_end(&mut bytes).map_err(|_|"Cannot read response")?;
-        if bytes.len()>4096{return Err("Response too large".into());}
+        let bytes=net_response::read_checked(response,4096,&check)?;
         let value=String::from_utf8(bytes).map_err(|_|"Invalid service response")?;
         let result=shortener::response(selected,&value)?;
         check()?;
@@ -739,7 +739,7 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !confirm_native(&app,control.name,&question)?{return Ok(false);}
         let prefs=app.state::<settings::Preferences>().shared().0;
-        if app.state::<displays::DisplayState>().topology_generation()!=topology||app.get_webview_window(window.label()).is_none()||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls or display changed; no shortcut sent".into());}
+        if app.state::<displays::DisplayState>().topology_generation()!=topology||!current_window(&app,&window)||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls or display changed; no shortcut sent".into());}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
         input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
         Ok(true)

@@ -188,7 +188,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     publish_reviewed_text(&app,&window,monitor,result,clipboard_version,&review).map(|_|())
                 }
                 Action::Http{url,method}=>{
-                    use std::{io::Read,time::Duration};
+                    use std::time::Duration;
                     let mut url=actions::http_url(&url)?;
                     if !actions::payload_fits(&text,&files,64*1024){return Err("HTTP action input too large or contains NUL".into());}
                     // Review the canonical configured endpoint, including
@@ -206,8 +206,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     review.check(&app,&window)?;
                     let res=request.send().map_err(|_|"HTTP action failed")?;
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
-                    let mut data=Vec::new();res.take(256*1024+1).read_to_end(&mut data).map_err(|_|"HTTP read failed")?;
-                    if data.len()>256*1024{return Err("Response too large".into());}
+                    let data=crate::net_response::read_checked(res,256*1024,||review.check(&app,&window))?;
                     review.check(&app,&window)?;
                     show_result(&app,monitor,decode_http_text(data)?)
                 }

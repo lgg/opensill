@@ -1,7 +1,7 @@
 //! Explicit user-triggered requests; credentials never returned to the UI.
 use opensill_core::ai::{self,AiConfig,Provider};
 use serde::Serialize;
-use std::{io::Read,sync::Mutex,time::Duration};
+use std::{sync::Mutex,time::Duration};
 use tauri::{AppHandle,Manager};
 #[derive(Default)]
 pub struct AiState(Mutex<Editor>,crate::utility::Busy);
@@ -246,8 +246,7 @@ fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,t
         let res=request.send().map_err(|e|if e.is_timeout(){"AI request timed out"}else{"AI connection failed"})?;
         current()?;
         if !res.status().is_success(){return Err(format!("AI provider HTTP {}",res.status().as_u16()));}
-        let mut bytes=Vec::new();res.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|"AI response read failed")?;
-        if bytes.len()>1024*1024{return Err("AI response exceeds limit".into());}
+        let bytes=crate::net_response::read_checked(res,1024*1024,&current)?;
         current()?;
         let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid AI response")?;
         ai::response(provider,&value)
@@ -256,7 +255,7 @@ fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,t
 #[cfg(test)]
 mod http_tests{
     use super::*;
-    use std::{io::{BufRead,BufReader,Write},net::TcpListener};
+    use std::{io::{BufRead,BufReader,Read,Write},net::TcpListener};
     fn mock(status:u16,body:&'static str,headers:&'static str)->(url::Url,std::thread::JoinHandle<String>){
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();let address=listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
