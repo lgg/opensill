@@ -755,7 +755,7 @@ async function pathsSmoke(page){
  const items=Array.from({length:21},(_,i)=>({path:"C:\\photo"+i+".png",directory:false,image:true,document:true}));
  items.push({path:"C:\\Folder",directory:true,image:false,document:false});
  let failReload=false,failGuard=false,holdReload=false,resolveReload;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"){if(failGuard)throw Error("File selection changed");return "Opened";}}}}};
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="selected_paths"){if(failReload)throw Error("load failed");if(holdReload)return new Promise(r=>resolveReload=r);return {items,folder:"C:\\Folder",omitted:3,token:"1"};}if(cmd==="selected_path_action"||cmd==="selected_subset_action"){if(failGuard)throw Error("File selection changed");return "Opened";}}}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("items").children.length===22,"selection was truncated silently");
  ensure(nodes.get("status").textContent.includes("3 unavailable"),"omitted paths not shown");
@@ -800,6 +800,13 @@ async function pathsSmoke(page){
  document.hidden=false;document.events.visibilitychange();holdReload=false;
  resolveReload({items:[{path:"stale",directory:false}],folder:"stale",omitted:0,token:"stale"});await pending;await settle();
  ensure(nodes.get("items").children.length===22&&nodes.get("folder-path").textContent!=="stale","late selection restored obsolete paths after reveal");
+ await nodes.get("check-images").click();await settle();ensure(nodes.get("checked-count").textContent==="21 checked"&&nodes.get("images-checked").disabled&&!nodes.get("copy-checked").disabled,"oversized checked image set not bounded");
+ const firstCheck=nodes.get("items").children[0].children[1];firstCheck.checked=false;await firstCheck.events.change();ensure(!nodes.get("images-checked").disabled&&nodes.get("checked-count").textContent==="20 checked","subset could not be reduced to supported batch");
+ await nodes.get("images-checked").click();await settle();let subsetCall=calls.filter(c=>c.cmd==="selected_subset_action").at(-1);ensure(subsetCall.args.indices.length===20&&subsetCall.args.indices[0]===1&&subsetCall.args.indices.at(-1)===20&&subsetCall.args.expectedToken==="1"&&subsetCall.args.action==="images","checked images not bound to native ordered indices");
+ const folderCheck=nodes.get("items").children.at(-1).children[1];folderCheck.checked=true;await folderCheck.events.change();ensure(nodes.get("images-checked").disabled,"folder accepted in image subset");
+ await nodes.get("copy-checked").click();await settle();subsetCall=calls.filter(c=>c.cmd==="selected_subset_action").at(-1);ensure(subsetCall.args.action==="copy"&&subsetCall.args.indices.at(-1)===21&&Object.keys(subsetCall.args).sort().join(",")==="action,expectedToken,indices","subset copy trusted path strings");
+ await nodes.get("clear-checked").click();await settle();firstCheck.checked=true;await firstCheck.events.change();ensure(nodes.get("copy-checked").disabled&&nodes.get("checked-count").textContent==="0 checked","detached checkbox changed new selection");
+ document.hidden=true;document.events.visibilitychange();await nodes.get("copy-checked").click();ensure(nodes.get("checked-count").textContent==="0 checked"&&nodes.get("images-checked").disabled,"hidden subset retained actionable checks");
  return tally.count();
 }
 async function filesSmoke(page){

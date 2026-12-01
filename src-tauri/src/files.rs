@@ -711,6 +711,21 @@ impl PathContext{
         index.and_then(|i|self.items.get(i)).ok_or("Selected file unavailable".into())
     }
     fn folder(&self)->Result<&str,String>{self.folder.as_deref().ok_or("No local folder selected".into())}
+    fn subset(&self,indices:&[usize])->Result<Vec<&PathItem>,String>{
+        if indices.is_empty()||indices.len()>100{return Err("Choose 1–100 displayed paths".into());}
+        let mut seen=std::collections::HashSet::new();
+        indices.iter().map(|&i|{
+            if !seen.insert(i){return Err("Duplicate path index".into());}
+            self.item(Some(i))
+        }).collect()
+    }
+    fn subset_images(&self,indices:&[usize])->Result<Vec<PathBuf>,String>{
+        if indices.len()>20{return Err("Choose 1–20 images".into());}
+        self.subset(indices)?.into_iter().map(|item|{
+            if !item.image{return Err("Selected item is not an image".into());}
+            Ok(PathBuf::from(&item.path))
+        }).collect()
+    }
     fn image_paths(&self,index:Option<usize>)->Result<Vec<PathBuf>,String>{
         let paths:Vec<_>=match index{
             Some(_)=>{let item=self.item(index)?;if !item.image{return Err("Selected item is not an image".into());}vec![PathBuf::from(&item.path)]},
@@ -778,6 +793,38 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
                 Ok("Opened".into())
             }
             _=>Err("Unknown selected file action".into()),
+        }
+    }).await.map_err(|e|e.to_string())?
+}
+/// An explicit subset is represented by indices into the same native view,
+/// not by WebView-supplied filesystem paths.
+#[tauri::command]
+pub async fn selected_subset_action(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,indices:Vec<usize>,action:String)->Result<String,String>{
+    crate::require_utility(&app,&window,"utility-paths")?;
+    let monitor=crate::utility::anchor(&app,Some(&window));
+    let state=app.state::<SelectedPaths>();
+    let lease=state.1.acquire()?;let view=state.view(&expected_token)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let state=app.state::<SelectedPaths>();
+        let current=||{crate::require_utility(&app,&window,"utility-paths")?;state.check(&expected_token)};
+        current()?;
+        match action.as_str(){
+            "copy"=>{
+                let text=view.subset(&indices)?.iter().map(|item|item.path.as_str()).collect::<Vec<_>>().join("\n");
+                current()?;crate::clipboard_write::text_checked(text,||current().is_err())?;Ok("Checked paths copied".into())
+            }
+            "images"=>{
+                let paths=view.subset_images(&indices)?;
+                let _image_lease=app.state::<Files>().1.acquire()?;
+                let revision=app.state::<Files>().revision()?;
+                if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
+                current()?;
+                app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
+                if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
+                Ok("Image tools opened".into())
+            }
+            _=>Err("Unknown checked file action".into())
         }
     }).await.map_err(|e|e.to_string())?
 }
@@ -879,6 +926,17 @@ mod revision_tests{
         assert!(state.0.lock().unwrap().paths.is_empty());
         let next=state.revision().unwrap();
         assert!(state.replace_at(FileBatch::local(vec!["new.png".into()]),Some(next)).is_ok());
+    }
+    #[test]fn subset_preserves_explicit_order_and_rejects_duplicate_out_of_range_or_mixed_images(){
+        let view=PathContext{items:vec![
+            PathItem{path:"a.png".into(),name:"a".into(),directory:false,image:true,document:true},
+            PathItem{path:"folder".into(),name:"folder".into(),directory:true,image:false,document:false},
+            PathItem{path:"b.png".into(),name:"b".into(),directory:false,image:true,document:true},
+        ],folder:None,omitted:0,token:"1".into()};
+        assert_eq!(view.subset_images(&[2,0]).unwrap(),vec![PathBuf::from("b.png"),PathBuf::from("a.png")]);
+        assert_eq!(view.subset(&[1,0]).unwrap()[0].path,"folder");
+        for bad in [&[][..],&[0,0][..],&[3][..],&[usize::MAX][..]]{assert!(view.subset(bad).is_err());}
+        assert!(view.subset_images(&[1,0]).is_err());assert!(view.subset_images(&[0;21]).is_err());
     }
     #[test]fn reload_revokes_old_displayed_paths_and_rejects_late_view(){
         let state=SelectedPaths::default();
