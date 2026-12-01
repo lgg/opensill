@@ -702,7 +702,8 @@ async function filesSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.expectedToken==="2"&&!conversion.args.resizeEnabled&&conversion.args.width===0&&conversion.args.quality===100,"format-only conversion sent resize or wrong token");
- await nodes.get("output").children[0].children[1].click();await settle();
+ const oldOutput=nodes.get("output").children[0].children[1];
+ await oldOutput.click();await settle();
  ensure(calls.some(c=>c.cmd==="reveal_path"&&c.args.text==="output.png"),"output reveal missing");
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
@@ -710,6 +711,9 @@ async function filesSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.resizeEnabled&&conversion.args.width===640&&conversion.args.height===480&&conversion.args.quality===70,"resize and compression settings lost");
+ const revealCount=calls.filter(c=>c.cmd==="reveal_path").length;
+ await oldOutput.click();await settle();
+ ensure(calls.filter(c=>c.cmd==="reveal_path").length===revealCount,"obsolete output control remained actionable");
  failChoose=true;await nodes.get("choose").click();await settle();
  ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("status").textContent.includes("Picker response lost"),"failed picker acknowledgement retained stale OCR");
  failChoose=false;await nodes.get("ocr").click();await settle();

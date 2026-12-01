@@ -43,9 +43,22 @@ pub fn cancel_image_operation(window:tauri::WebviewWindow,state:tauri::State<'_,
 }
 impl Files{
     pub fn clear(&self){
-        let mut batch=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        let revision=batch.revision.wrapping_add(1);
-        *batch=FileBatch{revision,..Default::default()};
+        let previous={
+            let mut batch=self.0.lock().unwrap_or_else(|e|e.into_inner());
+            let revision=batch.revision.wrapping_add(1);
+            std::mem::replace(&mut *batch,FileBatch{revision,..Default::default()})
+        };
+        // A clipboard image may live in a temporary directory on a slow
+        // volume. Do not remove it in the native window-destroy callback.
+        if previous._temp.is_some(){tauri::async_runtime::spawn_blocking(move||drop(previous));}
+    }
+    fn reload(&self)->Result<ImageSelection,String>{
+        let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        // A WebView reload restarts the JS operation counter. Rotate the
+        // native revision even if the selected paths did not change.
+        batch.revision=batch.revision.wrapping_add(1);
+        batch.ocr_result=None;
+        Ok(batch.selection())
     }
     fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Files unavailable")?.revision)}
     fn replace(&self,value:FileBatch)->Result<ImageSelection,String>{self.replace_at(value,None)}
@@ -53,7 +66,9 @@ impl Files{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
         if expected.is_some_and(|r|r!=batch.revision){return Err("Image window closed or selection changed; reopen and choose again".into());}
         value.revision=batch.revision.wrapping_add(1);
-        let selection=value.selection();*batch=value;Ok(selection)
+        let selection=value.selection();
+        let old=std::mem::replace(&mut *batch,value);
+        drop(batch);drop(old);Ok(selection)
     }
     fn edit(&self,expected:&str,index:usize,operation:&str)->Result<ImageSelection,String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
@@ -66,8 +81,9 @@ impl Files{
             _=>return Err("Invalid image edit".into()),
         }
         batch.revision=batch.revision.wrapping_add(1);batch.ocr_result=None;
-        if batch.paths.is_empty(){batch._temp=None;}
-        Ok(batch.selection())
+        let released=if batch.paths.is_empty(){batch._temp.take()}else{None};
+        let selection=batch.selection();
+        drop(batch);drop(released);Ok(selection)
     }
     fn begin_ocr(&self,expected:&str)->Result<(FileBatch,String),String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
@@ -106,7 +122,8 @@ pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
 fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
-pub async fn choose_images(app:AppHandle)->Result<Option<ImageSelection>,String>{
+pub async fn choose_images(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<ImageSelection>,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can choose its batch".into());}
     let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     tauri::async_runtime::spawn_blocking(move||{
@@ -118,12 +135,18 @@ pub async fn choose_images(app:AppHandle)->Result<Option<ImageSelection>,String>
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn image_files(state:tauri::State<'_,Files>)->Result<ImageSelection,String>{Ok(state.0.lock().map_err(|_|"Files unavailable")?.selection())}
+pub fn image_files(window:tauri::WebviewWindow,state:tauri::State<'_,Files>)->Result<ImageSelection,String>{
+    if window.label()!="utility-files"{return Err("Only the image window can reload its batch".into());}
+    state.reload()
+}
 #[tauri::command]
-pub fn edit_image_batch(window:tauri::WebviewWindow,state:tauri::State<'_,Files>,expected_token:String,index:usize,operation:String)->Result<ImageSelection,String>{
+pub async fn edit_image_batch(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize,operation:String)->Result<ImageSelection,String>{
     if window.label()!="utility-files"{return Err("Only the image window can edit the batch".into());}
-    let _lease=state.1.acquire()?;
-    state.edit(&expected_token,index,&operation)
+    let lease=app.state::<Files>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        app.state::<Files>().edit(&expected_token,index,&operation)
+    }).await.map_err(|e|e.to_string())?
 }
 #[derive(Serialize)]
 pub struct FileFailure{file:String,error:String}
@@ -707,6 +730,23 @@ mod batch_edit_tests{
 #[cfg(test)]
 mod cancellation_tests{
     use super::*;
+    #[test]fn reload_preserves_paths_but_revokes_old_operations_and_ocr(){
+        let state=Files::default();
+        let old=state.replace(FileBatch::local(vec!["a.png".into()])).unwrap();
+        let (_,ocr)=state.begin_ocr(&old.token).unwrap();state.publish_ocr(&ocr,"old").unwrap();
+        let old_job=format!("{}:1",old.token);
+        let first=state.2.begin(&old.token,&old_job).unwrap();
+        let next=state.reload().unwrap();
+        assert_ne!(old.token,next.token);
+        assert!(state.checked(&old.token).is_err());
+        assert_eq!(state.checked(&next.token).unwrap().paths,vec![PathBuf::from("a.png")]);
+        assert!(state.checked_ocr(&ocr).unwrap().is_none());
+        assert!(state.publish_ocr(&ocr,"late").is_err());
+        drop(first);
+        let next_job=format!("{}:1",next.token);
+        let second=state.2.begin(&next.token,&next_job).unwrap();
+        assert!(!state.2.cancel(&old_job));assert!(!second.cancelled());
+    }
     #[test]fn delayed_cancel_does_not_affect_a_new_operation(){
         let state=Operations::default();
         assert!(state.begin("1","2:1").is_err());

@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null;
+let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null,outputEpoch=0;
 async function job(work){
  const id=expected()+":"+(++jobCounter);
  activeJob=id;$("cancel-operation").disabled=false;
@@ -50,9 +50,10 @@ $("resize-enabled").addEventListener("change",updateOptions);
 $("format").addEventListener("change",updateOptions);
 updateOptions();
 $("copy-ocr").disabled=true;
+function clearOutput(){outputEpoch++;list("output",[]);}
 function resetSelection(){
  token=null;hasImages=false;
- list("files",[]);list("output",[]);resetOcr();
+ list("files",[]);clearOutput();resetOcr();
 }
 function applySelection(selection){
  token=selection.token;hasImages=selection.files.length>0;
@@ -68,7 +69,7 @@ function applySelection(selection){
     catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
    }));li.append(b);
   }return li;
- }));list("output",[]);resetOcr();
+ }));clearOutput();resetOcr();
  $("status").textContent=selection.files.length+" images selected";
 }
 function expected(){if(!hasImages||token===null)throw Error("Choose or reload images first");return token;}
@@ -80,12 +81,16 @@ $("choose").addEventListener("click",()=>run(async()=>{
  catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
  if(picked===null){$("status").textContent="Cancelled";return;}applySelection(picked);
 }));
-$("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{$("status").textContent="Processing locally…";list("output",[]);const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);$("status").textContent=(out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed";});});
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{$("status").textContent="Processing locally…";clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);$("status").textContent=(out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed";});});
 function showOutput(out){
+ const epoch=++outputEpoch,reviewed=token;
  const rows=out.saved.map(path=>{
   const li=document.createElement("li"),label=document.createElement("span"),b=document.createElement("button");
   label.textContent=path;b.type="button";b.textContent="Reveal";
-  b.addEventListener("click",()=>run(()=>invoke("reveal_path",{text:path})));
+  b.addEventListener("click",()=>run(()=>{
+   if(epoch!==outputEpoch||reviewed!==token)throw Error("Output list changed; choose a current result");
+   return invoke("reveal_path",{text:path});
+  }));
   li.append(label,b);return li;
  });
  for(const failure of out.failed){const li=document.createElement("li");li.textContent="Failed: "+failure.file+" — "+failure.error;rows.push(li);}
