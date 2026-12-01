@@ -38,18 +38,30 @@ function renderCalendar(focusDay=false){
  const blanks=(visibleMonth.getDay()+6)%7;
  for(let i=0;i<blanks;i++){const blank=document.createElement("span");blank.setAttribute("aria-hidden","true");root.append(blank);}
  const y=visibleMonth.getFullYear(),m=visibleMonth.getMonth(),days=new Date(y,m+1,0,12).getDate();
+ // Exactly one calendar day is in the Tab order, even while browsing a
+ // different month without changing the selected date.
+ const focusDate=selectedDate.getFullYear()===y&&selectedDate.getMonth()===m?selectedDate.getDate():1;
  for(let d=1;d<=days;d++){
   const date=new Date(y,m,d,12),key=dateKey(date),button=document.createElement("button");
-  button.type="button";button.textContent=String(d);button.dataset.date=key;
+  button.type="button";button.textContent=String(d);button.dataset.date=key;button.tabIndex=d===focusDate?0:-1;
   button.setAttribute("aria-label",dayFormatter.format(date));button.setAttribute("aria-pressed",String(key===selected));
   if(key===selected)button.className="calendar-active";
   if(key===today)button.setAttribute("aria-current","date");
   button.addEventListener("click",()=>{if(epoch===calendarEpoch&&!document.hidden)selectDate(date,true);});
   button.addEventListener("keydown",event=>{
     if(epoch!==calendarEpoch||document.hidden)return;
-    const delta={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key];
-    if(delta===undefined)return;event.preventDefault();
-    const next=new Date(y,m,d+delta,12);if(next.getFullYear()>=1900&&next.getFullYear()<=9999)selectDate(next,true);
+    const weekday=(date.getDay()+6)%7;
+    const delta={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7,Home:-weekday,End:6-weekday}[event.key];
+    let next;
+    if(delta!==undefined)next=new Date(y,m,d+delta,12);
+    else if(event.key==="PageUp"||event.key==="PageDown"){
+      const month=m+(event.key==="PageUp"?-1:1)*(event.shiftKey?12:1);
+      const target=new Date(y,month,1,12);
+      const last=new Date(target.getFullYear(),target.getMonth()+1,0,12).getDate();
+      next=new Date(target.getFullYear(),target.getMonth(),Math.min(d,last),12);
+    }else return;
+    event.preventDefault();
+    if(next.getFullYear()>=1900&&next.getFullYear()<=9999)selectDate(next,true);
   });
   root.append(button);if(focusDay&&key===selected)button.focus({preventScroll:true});
  }
