@@ -36,7 +36,16 @@ function render(){
     span.textContent=row.kind+" · "+new Date(row.copied_at*1000).toLocaleString()+"\n"+row.preview;li.append(span);
     const details=document.createElement("button");details.textContent="Inspect";details.addEventListener("click",()=>run(()=>inspect(row.id)));li.append(details);
     for(const [label,cmd] of [["Copy","history_copy"],["Delete","history_remove"]]){
-      const b=document.createElement("button");b.textContent=label;b.addEventListener("click",()=>run(async()=>{await invoke(cmd,{id:row.id});if(cmd==="history_remove"&&inspected===row.id)closeDetail();await load();}));li.append(b);
+      const b=document.createElement("button");b.textContent=label;b.addEventListener("click",()=>run(async()=>{
+        if(!entries.some(item=>item.id===row.id&&unexpired(item)))throw Error("History item no longer available");
+        if(cmd==="history_remove"){
+          // Deletion may commit before its IPC acknowledgement is lost.
+          // Revoke the displayed item until a successful read verifies it.
+          entries=entries.filter(item=>item.id!==row.id);revision=null;
+          if(inspected===row.id)closeDetail();render();
+        }
+        await invoke(cmd,{id:row.id});await load();
+      }));li.append(b);
     }
     $("entries").append(li);
   }
@@ -117,7 +126,7 @@ $("enabled").addEventListener("change",async()=>{
  }
 });
 $("refresh").addEventListener("click",()=>run(async()=>{try{await load();}finally{if(!policyKnown)await loadPolicy();}}));
-$("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;await invoke("history_clear");closeDetail();await load();}));
+$("clear").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete all stored clipboard history?"))return;invalidateRows();await invoke("history_clear");await load();}));
 $("search").addEventListener("input",()=>{
  if(fullQuery!==null){fullQuery=null;revision=null;dataEpoch++;entries=[];render();closeDetail();$("status").textContent="Refreshing history…";run(load);}
  else render();

@@ -1,5 +1,15 @@
 use opensill_core::settings::Settings;
 use std::{io::Write,path::PathBuf,sync::{Arc,Mutex,RwLock}};
+const SETTINGS_LIMIT:usize=256*1024;
+fn encode_settings(value:&Settings)->Result<Vec<u8>,String>{
+    let pretty=serde_json::to_vec_pretty(value).map_err(|e|e.to_string())?;
+    if pretty.len()<=SETTINGS_LIMIT{return Ok(pretty);}
+    // A compact file accepted by init must not become unsavable solely
+    // because pretty printing increases its size.
+    let compact=serde_json::to_vec(value).map_err(|e|e.to_string())?;
+    if compact.len()>SETTINGS_LIMIT{return Err("Settings exceed 256 KiB; remove unused extensions".into());}
+    Ok(compact)
+}
 #[derive(Default)]
 pub struct Preferences{
     state:RwLock<(Arc<Settings>,u64)>,
@@ -38,8 +48,8 @@ impl Preferences{
         *self.path.lock().map_err(|_|"Settings unavailable")?=None;
         if path.try_exists().map_err(|e|e.to_string())?{
             use std::io::Read;
-            let mut bytes=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-            if bytes.len()>256*1024{return Err("Settings file too large".into());}
+            let mut bytes=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(SETTINGS_LIMIT as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            if bytes.len()>SETTINGS_LIMIT{return Err("Settings file too large".into());}
             let value:Settings=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
             value.validate()?;self.publish(value);
         }
@@ -78,8 +88,7 @@ impl Preferences{
         let path=self.path.lock().map_err(|_|"Settings unavailable")?.clone().ok_or("Settings unavailable: check the settings file and restart before saving")?;
         // Never hold the readers' lock during serialization, fsync or atomic replacement.
         let dir=path.parent().ok_or("No settings parent")?;
-        let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
-        if bytes.len()>256*1024{return Err("Settings exceed 256 KB; remove unused extensions".into());}
+        let bytes=encode_settings(&value)?;
         let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
         tmp.write_all(&bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
         tmp.persist(path).map_err(|e|e.to_string())?;
@@ -102,6 +111,34 @@ mod tests{
         let before=std::fs::read(d.path().join("settings.json")).unwrap();
         assert!(p.try_update(|s|{s.translation_language="de".into();Err("stale edit".into())}).is_err());
         assert_eq!(p.shared().1,revision);assert_eq!(std::fs::read(d.path().join("settings.json")).unwrap(),before);
+    }
+    #[test]fn compact_settings_near_limit_can_be_loaded_and_saved(){
+        use opensill_core::actions::{Rule,Trigger,Action};
+        let make=|length:usize|{
+            let mut s=Settings::default();
+            s.actions=(0..80).map(|i|Rule{id:format!("r-{i}"),name:"Copy".into(),enabled:true,
+                trigger:Trigger::Always,action:Action::Copy{template:"x".repeat(length)}}).collect();
+            s
+        };
+        let mut low=1;let mut high=4096;
+        while low<high{
+            let mid=(low+high+1)/2;
+            if serde_json::to_vec(&make(mid)).unwrap().len()<=SETTINGS_LIMIT{low=mid;}else{high=mid-1;}
+        }
+        let value=make(low);value.validate().unwrap();
+        assert!(serde_json::to_vec_pretty(&value).unwrap().len()>SETTINGS_LIMIT);
+        let compact=serde_json::to_vec(&value).unwrap();
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("settings.json");
+        std::fs::write(&path,&compact).unwrap();
+        let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let revision=p.shared().1;
+        p.update(|s|s.translation_language="de".into()).unwrap();
+        assert_ne!(p.shared().1,revision);
+        let q=Preferences::default();q.init(d.path().into()).unwrap();
+        assert_eq!(q.get(),p.get());assert_eq!(q.get().translation_language,"de");
+        let before=std::fs::read(&path).unwrap();let revision=p.shared().1;
+        assert!(p.save(make(4096)).is_err());
+        assert_eq!(std::fs::read(path).unwrap(),before);assert_eq!(p.shared().1,revision);
     }
     #[test]fn rejected_update_does_not_publish(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();

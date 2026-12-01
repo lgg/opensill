@@ -241,7 +241,7 @@ async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000*1000;
  class TestDate extends Date{static now(){return clock;}}
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
    if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
@@ -250,6 +250,7 @@ async function historySmoke(page){
    if(cmd==="set_history_enabled"){enabled=args.enabled;hold=false;revision="5";}
    if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
+   if(cmd==="history_remove"||cmd==="history_clear")return new Promise((_resolve,reject)=>finishDelete=reject);
    if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};}
  }}},confirm:()=>true};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
@@ -304,6 +305,21 @@ async function historySmoke(page){
  nodes.get("enabled").checked=false;await nodes.get("enabled").events.change();await settle();
  ensure(calls.filter(c=>c.cmd==="set_history_enabled").at(-1).args.enabled===false,"opt-out failed during IPC read failure");
  failRevision=false;
+ await intervals[0]();await settle();
+ await nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ const remove=nodes.get("entries").children[0].children.find(b=>b.textContent==="Delete").click();await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","pending deletion exposed stale detail");
+ finishDelete(Error("delete acknowledgement lost"));await remove;await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("status").textContent.includes("acknowledgement lost"),"failed deletion restored unverified data");
+ await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===1,"same-revision deletion recovery did not reload");
+ await nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect").click();await settle();
+ const clearing=nodes.get("clear").click();await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","pending clear exposed old history");
+ rows=[];finishDelete(Error("clear acknowledgement lost"));await clearing;await settle();
+ ensure(nodes.get("entries").children.length===0&&nodes.get("status").textContent.includes("acknowledgement lost"),"failed clear exposed unverified history");
+ await intervals[0]();await settle();
+ ensure(nodes.get("entries").children.length===0,"clear recovery restored deleted records");
  const broken=mockDom(page.html),brokenCalls=[];
  const brokenWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{brokenCalls.push({cmd,args});
   if(cmd==="clipboard_enabled")throw Error("capture state inaccessible");
