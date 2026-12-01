@@ -65,7 +65,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     let monitor=crate::utility::anchor(&app,Some(&window));
     let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
     let text=context.snapshot.text;
-    let files=context.snapshot.files;
+    let files=actions::effective_paths(&text,context.snapshot.kind,&context.snapshot.files).into_owned();
     let executable=context.executable;
     let target_token=context.target_token;
     if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}

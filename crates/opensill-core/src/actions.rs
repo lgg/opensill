@@ -22,6 +22,26 @@ pub fn compile_pattern(pattern:&str)->Result<Regex,String>{
     RegexBuilder::new(pattern).size_limit(256*1024).dfa_size_limit(128*1024).build().map_err(|e|e.to_string())
 }
 pub struct Context<'a>{pub text:&'a str,pub kind:ContextKind,pub executable:&'a str}
+/// A selected or copied path represented as text is a first-class path
+/// input, not a claim that the file exists. Explicit clipboard file lists
+/// take precedence; never combine two different selections.
+pub fn effective_paths<'a>(text:&str,kind:ContextKind,files:&'a [String])->std::borrow::Cow<'a,[String]>{
+    if !files.is_empty(){return std::borrow::Cow::Borrowed(files);}
+    if kind==ContextKind::Path&&crate::classify(text)==ContextKind::Path{
+        let path=crate::unquote_path(text);
+        if !path.is_empty()&&!path.chars().any(char::is_control){
+            return std::borrow::Cow::Owned(vec![path.to_owned()]);
+        }
+    }
+    std::borrow::Cow::Borrowed(files)
+}
+fn requires_single_path(action:&Action)->bool{
+    match action{
+        Action::Url{template}|Action::Copy{template}=>template.contains("{file}"),
+        Action::Program{args,..}=>args.iter().any(|arg|arg.contains("{file}")),
+        _=>false,
+    }
+}
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=64&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))}
 impl Rule{
     pub fn validate(&self)->Result<(),String>{
@@ -35,7 +55,7 @@ impl Rule{
         match &self.action{
             Action::Url{template}=>{validate_url_template(template)?;},
             Action::Program{executable,args}=>{if executable.is_empty()||executable.len()>1024||executable.chars().any(char::is_control)||["{selection}","{file}","{files}"].iter().any(|t|executable.contains(*t))||args.len()>32||args.iter().any(|a|a.len()>4096||a.contains('\0')){return Err("Invalid program or argument list".into());}},
-            Action::PowerShell{template}=>{if ["{selection}","{files}","{file}"].iter().any(|t|template.contains(*t))||template.trim().is_empty()||template.len()>500||template.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
+            Action::PowerShell{template}=>{if ["{selection}","{files}","{file}"].iter().any(|t|template.contains(*t))||template.len()>500||!crate::reviewable_command(template){return Err("PowerShell templates must be fixed scripts of up to 500 bytes; use Program arguments for dynamic text".into());}},
             Action::Http{url,..}=>{if url.len()>4096{return Err("HTTP URL too long".into());}http_url(url)?;},
             Action::Shortcut{chord}=>{parse_chord(chord)?;},
             Action::Rpc{executable,args,method}=>{if executable.is_empty()||executable.len()>1024||executable.chars().any(char::is_control)||args.len()>16||args.iter().any(|a|a.len()>1024||a.contains('\0'))||!valid_id(method){return Err("Invalid RPC action".into());}},
@@ -49,11 +69,13 @@ impl Rule{
     pub fn matches_compiled(&self,c:&Context<'_>,compiled:Option<&Regex>)->bool{self.matches_files(c,compiled,&[])}
     pub fn matches_files(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String])->bool{
         if !self.enabled{return false;}
+        let paths=effective_paths(c.text,c.kind,files);
+        if requires_single_path(&self.action)&&paths.len()!=1{return false;}
         match &self.trigger{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
             Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
             Trigger::Application{executable}=>!c.executable.is_empty()&&executable.eq_ignore_ascii_case(c.executable),
-            Trigger::FileExtension{extension}=>if files.is_empty(){c.kind==ContextKind::Path&&crate::builtins::has_extension(c.text,&[extension.as_str()])}else{files.iter().any(|path|crate::builtins::has_extension(path,&[extension.as_str()]))}
+            Trigger::FileExtension{extension}=>paths.iter().any(|path|crate::builtins::has_extension(path,&[extension.as_str()]))
         }
     }
 }
@@ -221,5 +243,42 @@ mod authority_tests{
         }
         let rendered=render_url("https://example.org/search?q={selection}","//evil.test/@").unwrap();
         assert_eq!(url::Url::parse(&rendered).unwrap().host_str(),Some("example.org"));
+    }
+}
+
+#[cfg(test)]
+mod selected_path_tests{
+    use super::*;
+    #[test]fn selected_path_and_file_list_have_unambiguous_precedence(){
+        let text=r#""C:\My File.PNG""#;
+        let paths=effective_paths(text,crate::classify(text),&[]);
+        assert_eq!(paths.as_ref(),&[r"C:\My File.PNG".to_owned()]);
+        let copied=vec!["C:/a.txt".into(),"C:/b.txt".into()];
+        assert_eq!(effective_paths(text,ContextKind::Path,&copied).as_ref(),copied.as_slice());
+        assert!(effective_paths("ordinary text",ContextKind::Text,&[]).is_empty());
+        assert!(effective_paths("https://example.org/a.png",ContextKind::Path,&[]).is_empty());
+        assert!(effective_paths("C:/a.txt\nC:/b.txt",ContextKind::Path,&[]).is_empty());
+    }
+    #[test]fn single_path_actions_do_not_offer_an_impossible_template(){
+        let rule=Rule{id:"r".into(),name:"Copy path".into(),enabled:true,trigger:Trigger::Always,action:Action::Copy{template:"{file}".into()}};
+        let empty=Context{text:"",kind:ContextKind::Empty,executable:""};
+        assert!(!rule.matches_files(&empty,None,&[]));
+        assert!(rule.matches_files(&empty,None,&["C:/a".into()]));
+        assert!(!rule.matches_files(&empty,None,&["C:/a".into(),"C:/b".into()]));
+        let selected=Context{text:r#""C:\a.png""#,kind:ContextKind::Path,executable:""};
+        assert!(rule.matches(&selected));
+        let paths=effective_paths(selected.text,selected.kind,&[]);
+        assert_eq!(expand("{file}",selected.text,&paths,100).unwrap(),r"C:\a.png");
+        let filtered=Rule{trigger:Trigger::FileExtension{extension:"png".into()},..rule};
+        assert!(filtered.matches(&selected));
+        assert!(!filtered.matches_files(&selected,None,&["C:/a.txt".into()]));
+    }
+    #[test]fn fixed_script_uses_the_same_review_policy_as_terminal(){
+        let mut rule=Rule{id:"r".into(),name:"Script".into(),enabled:true,trigger:Trigger::Always,action:Action::PowerShell{template:"Get-Date\u{202e}".into()}};
+        assert!(rule.validate().is_err());
+        rule.action=Action::PowerShell{template:"Get-Date\rGet-Location".into()};
+        assert!(rule.validate().is_err());
+        rule.action=Action::PowerShell{template:"Get-Date\r\nGet-Location".into()};
+        assert!(rule.validate().is_ok());
     }
 }
