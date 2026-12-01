@@ -36,6 +36,7 @@ impl Preferences{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
         let mut value=self.get();
         if extensions_token(&value)!=expected{return Err("Extensions changed elsewhere. Reload before saving.".into());}
+        opensill_core::actions::validate_active_catalog(&actions,&plugins)?;
         value.actions=actions;value.plugins=plugins;
         let token=extensions_token(&value);self.persist(value)?;Ok(token)
     }

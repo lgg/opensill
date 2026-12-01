@@ -264,6 +264,7 @@ async function actionSmoke(page){
  let validated=calls.filter(c=>c.cmd==="validate_rule").at(-1).args.rule;
  ensure(validated.trigger.type==="source"&&validated.trigger.source==="clipboard","source trigger not serialized");
  const sourceRow=nodes.get("rules").children.find(li=>li.children[0].textContent.includes("Source action"));
+ const obsoleteRemove=sourceRow.children.find(b=>b.textContent==="Remove");
  await sourceRow.children.find(b=>b.textContent==="Edit").click();
  ensure(nodes.get("trigger").value==="source"&&nodes.get("source-condition").value==="clipboard","source trigger edit did not restore value");
  nodes.get("trigger").value="has_image";await nodes.get("trigger").events.change();
@@ -275,6 +276,14 @@ async function actionSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  validated=calls.filter(c=>c.cmd==="validate_rule").at(-1).args.rule;
  ensure(validated.trigger.type==="has_paths"&&Object.keys(validated.trigger).length===1,"file presence trigger not serialized");
+ const before=nodes.get("rules").children.length;await obsoleteRemove.click();
+ ensure(nodes.get("rules").children.length===before,"detached extension row removed a current rule");
+ nodes.get("action").value="rpc";await nodes.get("action").events.change();
+ ensure(!nodes.get("rpcmethod").disabled&&!nodes.get("args").disabled&&nodes.get("method").disabled&&nodes.get("template-label").textContent.includes(".exe"),"RPC builder exposed wrong controls");
+ nodes.get("action").value="http";await nodes.get("action").events.change();
+ ensure(!nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled&&nodes.get("action-help").textContent.includes("POST"),"HTTP builder exposed wrong controls");
+ nodes.get("action").value="copy";await nodes.get("action").events.change();
+ ensure(nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled,"copy builder exposed unrelated controls");
  return tally.count();
 }
 async function historySmoke(page){

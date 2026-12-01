@@ -54,14 +54,30 @@ pub fn payload_fits(text:&str,paths:&[String],limit:usize)->bool{
     text.len()<=limit&&!text.contains('\0')&&paths.len()<=100
         &&paths.iter().try_fold(0usize,|sum,path|if path.contains('\0'){None}else{sum.checked_add(path.len())}).is_some_and(|sum|sum<=limit)
 }
+/// Lexical Windows MVP validation only; native dispatch still checks the
+/// existing drive, canonical executable and directory immediately before use.
+/// Keep legacy settings structurally loadable so unusable rules can be edited.
+fn executable_syntax(value:&str)->bool{
+    let b=value.as_bytes();
+    if b.len()<7||b.len()>1024||!b[0].is_ascii_alphabetic()||b[1]!=b':'||!matches!(b[2],b'\\'|b'/')||
+        !value.to_ascii_lowercase().ends_with(".exe")||value.chars().any(|c|c.is_control()||crate::hidden_review_char(c))||
+        ["{selection}","{file}","{files}"].iter().any(|token|value.contains(*token)){return false;}
+    value[3..].split(['\\','/']).all(|name|{
+        if name.is_empty()||name.ends_with([' ','.'])||name.chars().any(|c|matches!(c,':'|'<'|'>'|'"'|'|'|'?'|'*')){return false;}
+        let stem=name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+        !matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")&&
+            !["COM","LPT"].iter().any(|prefix|stem.strip_prefix(*prefix).is_some_and(|suffix|matches!(suffix,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")))
+    })
+}
 fn input_available(action:&Action,text:&str,paths:&[String])->bool{
     if requires_single_path(action)&&paths.len()!=1{return false;}
     match action{
         Action::Ai{instruction}=>!text.trim().is_empty()&&!instruction.trim().is_empty()&&payload_fits(text,&[],64*1024),
-        Action::Http{..}|Action::Rpc{..}=>payload_fits(text,paths,64*1024),
+        Action::Http{..}=>payload_fits(text,paths,64*1024),
+        Action::Rpc{executable,..}=>executable_syntax(executable)&&payload_fits(text,paths,64*1024),
         Action::Url{..}=>payload_fits(text,paths,8000),
         Action::Copy{..}=>payload_fits(text,paths,64*1024),
-        Action::Program{args,..} if !args.is_empty()=>payload_fits(text,paths,64*1024),
+        Action::Program{executable,args}=>executable_syntax(executable)&&(args.is_empty()||payload_fits(text,paths,64*1024)),
         _=>true,
     }
 }
@@ -84,6 +100,13 @@ impl Rule{
             Action::Rpc{executable,args,method}=>{if executable.is_empty()||executable.len()>1024||executable.chars().any(char::is_control)||args.len()>16||args.iter().any(|a|a.len()>1024||a.contains('\0'))||!valid_id(method){return Err("Invalid RPC action".into());}},
             Action::Copy{template}|Action::Ai{instruction:template}=>if template.is_empty()||template.len()>4096||template.contains('\0'){return Err("Invalid template".into());},
         } Ok(())
+    }
+    pub fn validate_authoring(&self)->Result<(),String>{
+        self.validate()?;
+        match &self.action{
+            Action::Program{executable,..}|Action::Rpc{executable,..} if !executable_syntax(executable)=>Err("Choose an unambiguous absolute Windows .exe path, not a command, UNC path or device".into()),
+            _=>Ok(())
+        }
     }
     pub fn matches(&self,c:&Context<'_>)->bool{
         let compiled=match &self.trigger{Trigger::TextRegex{pattern}=>compile_pattern(pattern).ok(),_=>None};
@@ -114,6 +137,18 @@ impl Manifest{
         if self.schema!=1||!valid_id(&self.id)||self.name.trim().is_empty()||self.name.len()>100||self.name.chars().any(char::is_control)||self.version.trim().is_empty()||self.version.len()>40||self.version.chars().any(char::is_control)||self.actions.len()>40{return Err("Unsupported manifest".into());}
         let mut ids=std::collections::HashSet::new();for r in &self.actions{r.validate()?;if !ids.insert(&r.id){return Err("Duplicate action ID".into());}}Ok(())
     }
+    pub fn validate_authoring(&self)->Result<(),String>{
+        self.validate()?;
+        for rule in &self.actions{rule.validate_authoring().map_err(|e|format!("Action {}: {e}",rule.id))?;}Ok(())
+    }
+}
+/// Check activation without preventing unrelated settings changes or removal
+/// of legacy invalid entries. A disabled entry can remain until corrected.
+pub fn validate_active_catalog(rules:&[Rule],plugins:&[Manifest])->Result<(),String>{
+    for rule in rules.iter().chain(plugins.iter().filter(|p|p.enabled).flat_map(|p|p.actions.iter())).filter(|r|r.enabled){
+        rule.validate_authoring().map_err(|e|format!("Action {}: {e}",rule.id))?;
+    }
+    Ok(())
 }
 // WHATWG URL parsing collapses literal and percent-encoded dot segments.
 // In a URL template that can silently change the intended endpoint path.
@@ -386,5 +421,29 @@ mod action_input_budget_tests{
         assert!(matches(Action::Program{executable:"C:/app.exe".into(),args:vec![]},"",&paths));
         assert!(!matches(Action::Program{executable:"C:/app.exe".into(),args:vec!["{files}".into()]},"",&paths));
         assert!(!payload_fits("",&["a\0b".into()],64*1024));
+    }
+}
+
+#[cfg(test)]
+mod executable_authoring_tests{
+    use super::*;
+    fn rule(executable:&str)->Rule{Rule{id:"r".into(),name:"R".into(),enabled:true,trigger:Trigger::Always,action:Action::Program{executable:executable.into(),args:vec![]}}}
+    #[test]fn rejects_unlaunchable_windows_paths_in_authoring_and_context(){
+        let context=Context{text:"",kind:ContextKind::Empty,executable:""};
+        for bad in ["tool.exe","C:tool.exe","//server/share/tool.exe",r"\\server\share\tool.exe",r"\\?\C:\tool.exe","C:/dir/../tool.exe","C:/NUL.exe","C:/tool.exe:stream","C:/tool.cmd","C:/bad?/tool.exe","C:/a /tool.exe","C:/{selection}.exe","C:/a\u{202e}.exe"]{
+            let r=rule(bad);assert!(r.validate_authoring().is_err(),"{bad}");assert!(!r.matches(&context),"{bad}");
+        }
+        for good in [r"C:\Program Files\Tool.exe","D:/Tools/Editor.EXE","C:/отчёт.exe"]{let r=rule(good);assert!(r.validate_authoring().is_ok(),"{good}");assert!(r.matches(&context));}
+        let mut rpc=rule("C:/tool.exe");rpc.action=Action::Rpc{executable:"tool.exe".into(),args:vec![],method:"transform".into()};
+        assert!(rpc.validate_authoring().is_err());assert!(!rpc.matches(&context));
+    }
+    #[test]fn old_invalid_rule_stays_loadable_but_cannot_be_activated(){
+        let mut r=rule("tool.exe");assert!(r.validate().is_ok());
+        assert!(validate_active_catalog(&[r.clone()],&[]).is_err());
+        r.enabled=false;assert!(validate_active_catalog(&[r.clone()],&[]).is_ok());
+        let mut plugin=Manifest{schema:1,id:"p".into(),name:"P".into(),version:"1".into(),enabled:false,actions:vec![rule("tool.exe")]};
+        assert!(plugin.validate().is_ok());assert!(plugin.validate_authoring().is_err());
+        assert!(validate_active_catalog(&[],&[plugin.clone()]).is_ok());
+        plugin.enabled=true;assert!(validate_active_catalog(&[],&[plugin]).is_err());
     }
 }

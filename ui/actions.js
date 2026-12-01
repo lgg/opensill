@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 const triggerHelp={always:"Show for every available context.",text_regex:"Match selected or copied text with a Rust regular expression.",application:"Match an executable basename, such as chrome.exe.",file_extension:"Match a path extension without the dot, such as png.",kind:"Use empty, text, url, path or json.",has_paths:"Match copied file lists or one selected/copied path.",has_image:"Match clipboard images. Only the availability flag is exposed; actions do not receive raw image bytes.",source:"Match non-empty selected text or current clipboard content."};
 function updateTrigger(){
@@ -10,24 +10,43 @@ function updateTrigger(){
  $("trigger-help").textContent=triggerHelp[type]||"Choose a trigger.";
 }
 $("trigger").addEventListener("change",()=>{updateTrigger();if(!busy)draftDirty=true;});
+const actionHelp={
+ url:["URL template","Use a fixed HTTP(S) host. Input placeholders are URL-encoded."],
+ copy:["Text template","Copy literal text or expand the selected text and paths."],
+ program:["Absolute .exe path","Choose a local Windows executable. Arguments are separate JSON strings, not shell code."],
+ power_shell:["Fixed PowerShell command","No input placeholders. The exact command requires native confirmation."],
+ ai:["AI instruction","Opens the external AI editor; no request is sent until separately confirmed."],
+ http:["HTTP endpoint","HTTPS or loopback only. GET sends input in the URL; POST sends JSON. Requires confirmation."],
+ shortcut:["Keyboard shortcut","For example Ctrl+Alt+M. Dispatch requires confirmation and the original target window."],
+ rpc:["Absolute .exe path","Trusted local JSON-RPC executable, not a sandbox. Arguments are literal strings; selection and paths are sent in the request."]
+};
+function updateAction(){
+ const type=$("action").value,help=actionHelp[type]||["Action value","Choose an action type."];
+ $("template-label").textContent=help[0];$("action-help").textContent=help[1];
+ for(const [id,visible] of [["method",type==="http"],["rpcmethod",type==="rpc"],["args",type==="program"||type==="rpc"]]){
+  $(id+"-label").hidden=!visible;$(id).disabled=!visible;
+ }
+}
+$("action").addEventListener("change",()=>{updateAction();if(!busy)draftDirty=true;});
 async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded;$("reload-extensions").disabled=false;}}
-function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy&&loaded)return fn();});return b;}
+function button(text,fn){const b=document.createElement("button"),epoch=rowEpoch;b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy&&loaded&&epoch===rowEpoch&&!document.hidden)return fn();});return b;}
 function row(label,enabled,toggle,remove,extra){
  const li=document.createElement("li"),span=document.createElement("span");
  span.textContent=label+(enabled===false?" (disabled)":"");li.append(span,button(enabled===false?"Enable":"Disable",toggle),...extra,button("Remove",remove));return li;
 }
 function render(){
+ rowEpoch++;
  $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
  $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
 function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
-function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();}
+function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();updateAction();}
 for(const event of ["input","change"])$("form").addEventListener(event,()=>{if(!busy)draftDirty=true;});
 function edit(r){
  if(hasDraft()&&!window.confirm("Discard current action draft?"))return;
  editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";$("source-condition").value=r.trigger.source||"selection";updateTrigger();
  const a=r.action;$("action").value=a.type;$("template").value=a.template??a.executable??a.instruction??a.url??a.chord??"";
- $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";
+ $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";updateAction();
  $("submit").textContent="Apply edit";$("cancel-edit").textContent="Cancel edit";
 }
 $("cancel-edit").addEventListener("click",()=>{if(!busy)reset();});

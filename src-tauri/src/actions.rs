@@ -123,7 +123,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     let target_token=context.target_token;
     if text.len()>256*1024||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Err("Action input too large".into());}
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
-    r.validate()?;
+    r.validate_authoring()?;
     let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
     if !r.matches_with_facts(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files,facts){return Err("Context no longer matches".into());}
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
@@ -234,7 +234,7 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
         if !crate::local_path::existing(&path)||!path.is_file(){return Err("Choose a local manifest file".into());}
         if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>MANIFEST_LIMIT as u64{return Err("Manifest too large".into());}
         let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(MANIFEST_LIMIT as u64+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>MANIFEST_LIMIT{return Err("Manifest too large".into());}data};
-        let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate()?;
+        let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate_authoring()?;
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
 }
@@ -258,11 +258,11 @@ pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,
 }
 
 #[tauri::command]
-pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate()}
+pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate_authoring()}
 // Export only a manifest the importer can read. Prefer readable JSON,
 // but preserve round-trip compatibility for large manifests that fit compactly.
 fn encode_manifest(manifest:&Manifest)->Result<Vec<u8>,String>{
-    manifest.validate()?;
+    manifest.validate_authoring()?;
     let pretty=serde_json::to_vec_pretty(manifest).map_err(|e|e.to_string())?;
     if pretty.len()<=MANIFEST_LIMIT{return Ok(pretty);}
     let compact=serde_json::to_vec(manifest).map_err(|e|e.to_string())?;
