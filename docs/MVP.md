@@ -52,3 +52,5 @@ Image encoding explicitly converts high-bit-depth inputs to the destination code
 
 
 QR preview can be reloaded after a failed read or decode. Clipboard-history refresh invalidates obsolete queued recordings. Image processing retains committed previous outputs on failed processing or cancellation without completed results; restoring actionable output controls after an uncertain response requires the exact native output token. Calendar keyboard navigation uses a single tab entry, day/week arrows, Home/End and month/year navigation with PageUp/PageDown and Shift. Panel snapshot validation rejects malformed context and unbound call actions, recovering on a subsequent valid snapshot.
+
+Failed native media queries suppress playback controls and stale metadata independently of speaker controls. Timer elapsed time is monotonic on Windows and is independent of wall-clock changes. Panels, utilities and launch-origin hints validate physical monitor work areas; the settings editor stays usable when display enumeration or DPI is unavailable. Custom action buttons require valid input-dependent action plans before dispatch.
