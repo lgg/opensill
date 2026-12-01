@@ -116,7 +116,11 @@ pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiCon
         crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
         if key.trim().is_empty()||key.len()>4096||key.chars().any(char::is_control){return Err("Invalid key".into());}
-        #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
+        #[cfg(windows)]{
+            let entry=entry(&config)?;
+            crate::require_utility(&app,&window,"utility-ai")?;app.state::<AiState>().check_editor(&editor_token)?;
+            entry.set_password(&key).map_err(|_|"Could not store credential".into())
+        }
         #[cfg(not(windows))]{let _=(config,key);Err("Secure storage not available on this platform yet".into())}
     }).await.map_err(|e|e.to_string())?
 }
@@ -128,7 +132,11 @@ pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiCo
         let _lease=lease;
         crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
-        #[cfg(windows)]{match entry(&config)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}}
+        #[cfg(windows)]{
+            let entry=entry(&config)?;
+            crate::require_utility(&app,&window,"utility-ai")?;app.state::<AiState>().check_editor(&editor_token)?;
+            match entry.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Could not delete credential".into())}
+        }
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
 }
@@ -213,10 +221,9 @@ pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiC
         let _lease=lease;
         crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
-        app.state::<crate::settings::Preferences>().try_update(|s|{
+        app.state::<crate::settings::Preferences>().try_update_checked(|s|{s.save_ai(config);Ok(())},||{
             crate::require_utility(&app,&window,"utility-ai")?;
-            app.state::<AiState>().check_editor(&editor_token)?;
-            s.save_ai(config);Ok(())
+            app.state::<AiState>().check_editor(&editor_token)
         })
     }).await.map_err(|e|e.to_string())?
 }

@@ -341,7 +341,7 @@ async fn save_history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,po
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         require_utility(&app,&window,"utility-history")?;
-        app.state::<settings::Preferences>().update(|s|s.history_policy=policy)?;
+        app.state::<settings::Preferences>().try_update_checked(|s|{s.history_policy=policy;Ok(())},||require_utility(&app,&window,"utility-history"))?;
         app.state::<history::History>().apply_policy(policy).map_err(|e|format!("Retention settings saved, but cleanup failed: {e}. Retry to apply the limits."))
     }).await.map_err(|e|e.to_string())?
 }
@@ -484,10 +484,10 @@ async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:op
         if newly_registered{register_shortcut(&clone,&new)?;}
         let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
             require_utility(&clone,&window,"utility-settings")?;
-            let token=prefs.update_editor(&expected_token,|s|{
+            let token=prefs.update_editor_checked(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
                 s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.clipboard_on_startup=value.clipboard_on_startup;s.selection_on_startup=value.selection_on_startup;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
-            })?;
+            },||require_utility(&clone,&window,"utility-settings"))?;
             if capture_changed{
                 clone.state::<clipboard::ClipboardState>().refresh();
                 clone.state::<selection::SelectionState>().invalidate();
@@ -509,7 +509,7 @@ async fn set_panel_source(app:tauri::AppHandle,window:tauri::WebviewWindow,prefe
     let id=window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_widget(&app,&window,|_|true)?;
-        app.state::<settings::Preferences>().update(|s|s.set_panel_source(&id,prefer_selection))
+        app.state::<settings::Preferences>().try_update_checked(|s|{s.set_panel_source(&id,prefer_selection);Ok(())},||panel_context::require_widget(&app,&window,|_|true))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -544,7 +544,7 @@ async fn save_extensions(app:tauri::AppHandle,window:tauri::WebviewWindow,action
     require_utility(&app,&window,"utility-actions")?;
     tauri::async_runtime::spawn_blocking(move||{
         require_utility(&app,&window,"utility-actions")?;
-        app.state::<settings::Preferences>().update_extensions(&expected_token,actions,plugins)
+        app.state::<settings::Preferences>().update_extensions_checked(&expected_token,actions,plugins,||require_utility(&app,&window,"utility-actions"))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]

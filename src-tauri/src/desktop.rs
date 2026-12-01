@@ -94,28 +94,27 @@ pub async fn add_quick_app(app:AppHandle,window:tauri::WebviewWindow,name:String
         let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
         let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};item.validate()?;
         crate::require_utility(&app,&window,"utility-desktop")?;
-        app.state::<crate::settings::Preferences>().try_update(|s|{
+        app.state::<crate::settings::Preferences>().try_update_checked(|s|{
             check_list(&s.quick_apps,&expected_list)?;
             if let Some(old)=s.quick_apps.iter_mut().find(|a|a.id==item.id){*old=item;}else{s.quick_apps.push(item);}
             Ok(())
-        })
+        },||crate::require_utility(&app,&window,"utility-desktop"))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub async fn remove_quick_app(app:AppHandle,window:tauri::WebviewWindow,id:String,expected_list:String)->Result<(),String>{
     crate::require_utility(&app,&window,"utility-desktop")?;
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{
-        crate::require_utility(&app,&window,"utility-desktop")?;
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update_checked(|s|{
         check_list(&s.quick_apps,&expected_list)?;
         let i=s.quick_apps.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
         s.quick_apps.remove(i);Ok(())
-    })).await.map_err(|e|e.to_string())?
+    },||crate::require_utility(&app,&window,"utility-desktop"))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub async fn move_quick_app(app:AppHandle,window:tauri::WebviewWindow,id:String,direction:i8,expected_list:String)->Result<(),String>{
     crate::require_utility(&app,&window,"utility-desktop")?;
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{crate::require_utility(&app,&window,"utility-desktop")?;check_list(&s.quick_apps,&expected_list)?;move_pin(&mut s.quick_apps,&id,direction)})).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update_checked(|s|{check_list(&s.quick_apps,&expected_list)?;move_pin(&mut s.quick_apps,&id,direction)},||crate::require_utility(&app,&window,"utility-desktop"))).await.map_err(|e|e.to_string())?
 }
 fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}

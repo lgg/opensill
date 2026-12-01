@@ -32,13 +32,18 @@ pub fn extensions_token(s:&Settings)->String{
     format!("{:x}",Sha256::digest(bytes))
 }
 impl Preferences{
+    #[cfg(test)]
     pub fn update_extensions(&self,expected:&str,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>)->Result<String,String>{
+        self.update_extensions_checked(expected,actions,plugins,||Ok(()))
+    }
+    pub fn update_extensions_checked(&self,expected:&str,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>,current:impl Fn()->Result<(),String>)->Result<String,String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        current()?;
         let mut value=self.get();
         if extensions_token(&value)!=expected{return Err("Extensions changed elsewhere. Reload before saving.".into());}
         opensill_core::actions::validate_active_catalog(&actions,&plugins)?;
         value.actions=actions;value.plugins=plugins;
-        let token=extensions_token(&value);self.persist(value)?;Ok(token)
+        let token=extensions_token(&value);self.persist_checked(value,current)?;Ok(token)
     }
     pub fn init(&self,dir:PathBuf)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
@@ -67,14 +72,27 @@ impl Preferences{
     }
     /// Validate mutation preconditions under the same writer lock as persistence.
     pub fn try_update(&self,edit:impl FnOnce(&mut Settings)->Result<(),String>)->Result<(),String>{
-        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
-        let mut value=self.get();edit(&mut value)?;self.persist(value)
+        self.try_update_checked(edit,||Ok(()))
     }
-    pub fn update_editor(&self,expected:&str,edit:impl FnOnce(&mut Settings))->Result<String,String>{
+    /// A deferred UI save must still be authorized after waiting for the
+    /// settings writer, and after flushing the temporary file. After the
+    /// atomic replacement starts, finish publication to keep disk and RAM
+    /// consistent rather than treating a late window close as rollback.
+    pub fn try_update_checked(&self,edit:impl FnOnce(&mut Settings)->Result<(),String>,current:impl Fn()->Result<(),String>)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        current()?;
+        let mut value=self.get();edit(&mut value)?;self.persist_checked(value,current)
+    }
+    #[cfg(test)]
+    pub fn update_editor(&self,expected:&str,edit:impl FnOnce(&mut Settings))->Result<String,String>{
+        self.update_editor_checked(expected,edit,||Ok(()))
+    }
+    pub fn update_editor_checked(&self,expected:&str,edit:impl FnOnce(&mut Settings),current:impl Fn()->Result<(),String>)->Result<String,String>{
+        let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
+        current()?;
         let mut value=self.get();
         if editor_token(&value)!=expected{return Err("Panel settings changed elsewhere. Reload settings before saving.".into());}
-        edit(&mut value);let token=editor_token(&value);self.persist(value)?;Ok(token)
+        edit(&mut value);let token=editor_token(&value);self.persist_checked(value,current)?;Ok(token)
     }
     pub fn save(&self,value:Settings)->Result<(),String>{
         let _writer=self.writer.lock().map_err(|_|"Settings unavailable")?;
@@ -84,14 +102,16 @@ impl Preferences{
         let mut state=self.state.write().unwrap_or_else(|e|e.into_inner());
         state.0=Arc::new(value);state.1=state.1.wrapping_add(1);
     }
-    fn persist(&self,value:Settings)->Result<(),String>{
-        value.validate()?;
+    fn persist(&self,value:Settings)->Result<(),String>{self.persist_checked(value,||Ok(()))}
+    fn persist_checked(&self,value:Settings,current:impl Fn()->Result<(),String>)->Result<(),String>{
+        value.validate()?;current()?;
         let path=self.path.lock().map_err(|_|"Settings unavailable")?.clone().ok_or("Settings unavailable: check the settings file and restart before saving")?;
         // Never hold the readers' lock during serialization, fsync or atomic replacement.
         let dir=path.parent().ok_or("No settings parent")?;
         let bytes=encode_settings(&value)?;
         let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
         tmp.write_all(&bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
+        current()?;
         tmp.persist(path).map_err(|e|e.to_string())?;
         self.publish(value);Ok(())
     }
@@ -140,6 +160,28 @@ mod tests{
         let before=std::fs::read(&path).unwrap();let revision=p.shared().1;
         assert!(p.save(make(4096)).is_err());
         assert_eq!(std::fs::read(path).unwrap(),before);assert_eq!(p.shared().1,revision);
+    }
+    #[test]fn revocation_after_flush_leaves_disk_memory_and_temporary_files_unchanged(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        p.save(p.get()).unwrap();
+        let before=std::fs::read(d.path().join("settings.json")).unwrap();
+        let revision=p.shared().1;let checks=std::cell::Cell::new(0);
+        let result=p.try_update_checked(|s|{s.translation_language="de".into();Ok(())},||{
+            checks.set(checks.get()+1);
+            if checks.get()==3{Err("revoked".into())}else{Ok(())}
+        });
+        assert_eq!(result.unwrap_err(),"revoked");assert_eq!(checks.get(),3);
+        assert_eq!(std::fs::read(d.path().join("settings.json")).unwrap(),before);
+        assert_eq!(p.shared().1,revision);assert_eq!(std::fs::read_dir(d.path()).unwrap().count(),1);
+    }
+    #[test]fn revoked_editor_and_extensions_never_publish(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let value=p.get();let checks=std::cell::Cell::new(0);
+        let current=||{checks.set(checks.get()+1);if checks.get()==3{Err("revoked".into())}else{Ok(())}};
+        assert_eq!(p.update_editor_checked(&editor_token(&value),|s|s.translation_language="de".into(),&current).unwrap_err(),"revoked");
+        checks.set(0);
+        assert_eq!(p.update_extensions_checked(&extensions_token(&value),vec![],vec![],&current).unwrap_err(),"revoked");
+        assert_eq!(p.get(),value);assert!(!d.path().join("settings.json").exists());
     }
     #[test]fn rejected_update_does_not_publish(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
