@@ -170,3 +170,8 @@ Baseline `8b8bcb7`, source head `8e092f7`. Fail closed when clipboard sequence i
 ## History budget and utility lifecycle checkpoint — 2026-12-01
 
 Baseline `9d9055a`, source head `fb29227`. Reject individually oversized history records before insertion and prune them before cumulative limits; the old and corrected SQL behavior was reproduced in local SQLite. Clean up failed utility windows and unpublished AI/QR/result payloads. Retain recovery access after implicit last-window closure and transient monitor enumeration failures. 202 mock UI checks and five checker self-tests passed; 97 registered Rust handlers and 109 literal argument lists matched. Three new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Initial retention recovery and media/polling checkpoint — 2026-12-01
+
+Baseline `a1ef687`, source head `25c76a2`. Explicit history deletion no longer requires successful initial automatic retention; ordinary reads still enforce it. Reject changed media session targets, isolate background widget errors from action status, and count history write failures. Independent SQLite check passed; 204 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. Two new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
