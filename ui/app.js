@@ -18,10 +18,17 @@ function validMetrics(m){return m&&Number.isFinite(m.cpu)&&m.cpu>=0&&m.cpu<=100&
 function validCountdown(c){return c&&(c.remaining===null||Number.isSafeInteger(c.remaining)&&c.remaining>=0)&&typeof c.expired==="boolean"&&(c.paused===undefined||typeof c.paused==="boolean")&&!(c.expired&&c.remaining!==null)&&!(c.paused&&!(c.remaining>0))?c:null;}
 function validContext(ctx,stamp){
  const snapshot=ctx?.snapshot;
- return typeof stamp==="string"&&stamp&&snapshot&&typeof snapshot.kind==="string"&&typeof ctx.executable==="string"&&
+ const optionalString=v=>v===null||typeof v==="string"&&v.length>0;
+ return typeof stamp==="string"&&stamp&&snapshot&&["empty","text","url","path","json"].includes(snapshot.kind)&&
+  typeof snapshot.status==="string"&&["clipboard","selection"].includes(snapshot.source)&&
+  (snapshot.sequence===null||Number.isInteger(snapshot.sequence)&&snapshot.sequence>0&&snapshot.sequence<=0xffffffff)&&
+  (snapshot.source!=="selection"||snapshot.sequence===null)&&
+  (snapshot.preview===null||typeof snapshot.preview==="string"&&Array.from(snapshot.preview).length<=101)&&
+  typeof ctx.executable==="string"&&optionalString(ctx.target_token)&&optionalString(ctx.call_control)&&
+  (ctx.call_control===null||ctx.target_token!==null&&ctx.executable.length>0)&&
   Array.isArray(ctx.actions)&&ctx.actions.length<=250&&ctx.actions.every(a=>typeof a?.name==="string"&&typeof a.key==="string"&&a.key)&&
   Array.isArray(ctx.builtins)&&ctx.builtins.every(a=>typeof a?.id==="string"&&typeof a.label==="string"&&typeof a.value==="string")&&
-  (ctx.quick_apps===undefined||Array.isArray(ctx.quick_apps)&&ctx.quick_apps.length<=30&&ctx.quick_apps.every(a=>typeof a?.name==="string"&&typeof a.id==="string"&&typeof a.review_token==="string"&&a.review_token));
+  Array.isArray(ctx.quick_apps)&&ctx.quick_apps.length<=30&&ctx.quick_apps.every(a=>typeof a?.name==="string"&&typeof a.id==="string"&&typeof a.review_token==="string"&&a.review_token);
 }
 const stateControls=["capture","selection","source","microphone","timer"];
 for(const id of stateControls)$(id).disabled=true;
@@ -190,7 +197,7 @@ async function poll(){
       // breakpoint has not yet been applied by WebView2.
       unavailable(true);contextStatus("Panel collapsed or unavailable");actionStatus("");for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
     }
-    if(!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context?!validContext(data.context,data.context_stamp):!signature||data.context_stamp!==signature))throw Error("Invalid panel snapshot");
+    if(data.interactive!==true||!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context===null?!signature||data.context_stamp!==signature:!validContext(data.context,data.context_stamp)))throw Error("Invalid panel snapshot");
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
      if(data.context){

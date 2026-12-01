@@ -179,9 +179,9 @@ async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
 async function panelSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
- const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
+ const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123,preview:null};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
- const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -207,7 +207,7 @@ async function panelSmoke(page){
  ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"unknown clipboard version allowed automatic write");
  responses.validate_panel_context={sequence:123,owner:"ab"};
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
- responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused"},builtins:[]},clipboard_enabled:false};
+ responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused",source:"clipboard",sequence:null,preview:null},builtins:[]},clipboard_enabled:false};
  await api.poll();ensure(nodes.get("capture").textContent==="Resume clipboard","pause status not synchronized");
  const before=nodes.get("actions").children;
  responses.panel_context={...responses.panel_context,context:null};
@@ -1218,7 +1218,7 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
@@ -1315,7 +1315,7 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Volume +"||b.textContent==="Speaker mute"),"disabled call and music widgets retained audio actions");
  context.profile.show_call=true;context.profile.show_media=true;
  context.profile.show_preview=true;context.context_stamp="selection";
- context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",files:[]};
+ context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",sequence:null,files:[]};
  context.context.builtins=[{id:"copy",label:"Copy",value:""}];
  await api.poll();ensure(nodes.get("preview").textContent==="private selection"&&nodes.get("actions").children.length===1,"selection preview missing or raw data exposed");
  hold=true;const oldSelection=api.poll();await settle();
@@ -1323,7 +1323,7 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent===""&&nodes.get("actions").children.length===0,"blur retained selection or actions during pending IPC");
  pending(context);await oldSelection;
  ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"late pre-blur poll restored private selection");
- hold=false;context.context_stamp="new";context.context.snapshot={preview:"new context",kind:"text",status:"ready",files:[]};
+ hold=false;context.context_stamp="new";context.context.snapshot={preview:"new context",kind:"text",status:"ready",source:"clipboard",sequence:123,files:[]};
  await api.poll();ensure(nodes.get("preview").textContent==="new context","post-blur polling did not recover");
  holdValidation=true;
  const copyCount=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="copy").length;
@@ -1343,9 +1343,9 @@ async function panelRaceSmoke(page){
  ensure(calls.length===totalCalls,"detached pre-collapse controls dispatched IPC");
  context.interactive=true;await api.poll();
  ensure(nodes.get("preview").textContent==="new context"&&!nodes.get("settings").disabled&&nodes.get("actions").children.length===1,"expanded panel did not restore fresh context");
- context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null};
+ context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null,source:"clipboard",sequence:123};
  await api.poll();ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent==="","panel rendered raw data without native preview");
- context.context_stamp="visibility";context.context.snapshot={preview:"visible private text",kind:"text",status:"ready",source:"selection",files:[]};
+ context.context_stamp="visibility";context.context.snapshot={preview:"visible private text",kind:"text",status:"ready",source:"selection",sequence:null,files:[]};
  await api.poll();ensure(nodes.get("preview").textContent==="visible private text","visibility fixture not rendered");
  hold=true;const pendingVisible=api.poll();await settle();
  document.hidden=true;document.events.visibilitychange();
@@ -1383,6 +1383,15 @@ async function panelRaceSmoke(page){
  context.context=null;context.context_stamp="unmatched";await api.poll();
  ensure(nodes.get("actions").children.length===0&&nodes.get("capture").disabled,"changed context stamp without payload retained old controls");
  context.context=savedContext;await api.poll();ensure(nodes.get("actions").children.length===1,"panel did not recover from inconsistent snapshot");
+ for(const bad of [{source:"unknown"},{kind:"unknown"},{sequence:12},{preview:"x".repeat(102)},{preview:undefined}]){
+   context.context={...savedContext,snapshot:{...savedContext.snapshot,...bad}};
+   await api.poll();ensure(nodes.get("actions").children.length===0&&nodes.get("capture").disabled&&nodes.get("preview").hidden,"invalid snapshot retained actionable or private state");
+   context.context=savedContext;await api.poll();ensure(nodes.get("actions").children.length===1,"valid snapshot failed to recover");
+ }
+ context.context={...savedContext,call_control:"End call",target_token:null};await api.poll();
+ ensure(nodes.get("capture").disabled&&!nodes.get("widgets").children.some(b=>b.textContent==="End call"),"unbound call control accepted");
+ context.context=savedContext;context.interactive=undefined;await api.poll();ensure(nodes.get("capture").disabled,"missing native interactivity accepted");
+ context.interactive=true;await api.poll();ensure(nodes.get("actions").children.length===1,"valid native interactivity did not recover");
  return tally.count();
 }
 async function aiSmoke(page){
