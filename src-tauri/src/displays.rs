@@ -354,7 +354,7 @@ fn physical_topology_changed(old:&[DisplayInfo],new:&[DisplayInfo])->bool{
 fn invalidate(displays:&mut [DisplayInfo]){
     for d in displays{d.focused=false;d.panel_status="monitor inventory unavailable".into();}
 }
-fn checked_work_area(full:Rect,work:Rect)->Option<Rect>{
+pub(crate) fn checked_work_area(full:Rect,work:Rect)->Option<Rect>{
     (work.width>0&&work.height>0&&work.x>=full.x&&work.y>=full.y
         &&i64::from(work.x)+i64::from(work.width)<=i64::from(full.x)+i64::from(full.width)
         &&i64::from(work.y)+i64::from(work.height)<=i64::from(full.y)+i64::from(full.height)).then_some(work)

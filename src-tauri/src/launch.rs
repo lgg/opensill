@@ -18,8 +18,7 @@ pub fn position(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>)->O
         app.monitor_from_point(f64::from(p.x)+f64::from(s.width)/2.,
             f64::from(p.y)+f64::from(s.height)/2.).ok().flatten()
     }).or_else(||crate::utility::anchor(app,None))?;
-    let a=monitor.work_area();
-    origin(Rect{x:a.position.x,y:a.position.y,width:a.size.width,height:a.size.height})
+    origin(crate::utility::checked_monitor_work(&monitor).ok()?)
 }
 
 pub fn powershell(cwd:Option<&Path>,args:&[&str],position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{

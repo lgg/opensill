@@ -51,8 +51,9 @@ function showModeHelp(){const mode=$("mode").value;$("mode-help").textContent=mo
 function validDisplay(d){
  if(!profileId(d?.id)||typeof d.name!=="string"||!["width","height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)||!["x","y","work_x","work_y"].every(k=>Number.isSafeInteger(d[k]))||typeof d.panel_status!=="string"||typeof d.focused!=="boolean")return false;
  const noWork=d.work_width===0&&d.work_height===0;
- if(noWork)return ["invalid work area","disabled","monitor inventory unavailable"].includes(d.panel_status);
- return Number.isFinite(d.scale)&&d.scale>0&&["work_width","work_height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)&&d.work_x>=d.x&&d.work_y>=d.y&&d.work_x+d.work_width<=d.x+d.width&&d.work_y+d.work_height<=d.y+d.height;
+ const unavailable=["invalid work area","disabled","monitor inventory unavailable"].includes(d.panel_status);
+ if(noWork)return unavailable;
+ return (unavailable||Number.isFinite(d.scale)&&d.scale>0)&&["work_width","work_height"].every(k=>Number.isSafeInteger(d[k])&&d[k]>0)&&d.work_x>=d.x&&d.work_y>=d.y&&d.work_x+d.work_width<=d.x+d.width&&d.work_y+d.work_height<=d.y+d.height;
 }
 function renderDisplays(ids){
  if(!Array.isArray(ids)||ids.some(d=>!validDisplay(d))||new Set(ids.map(d=>d.id)).size!==ids.length)throw Error("Invalid monitor inventory");

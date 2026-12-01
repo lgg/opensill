@@ -208,7 +208,7 @@ async function poll(){
     preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
     capture=data.clipboard_enabled;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
     selection=data.selection_enabled;$("selection").textContent=selection?"Pause selection":"Resume selection";
-    const rawMedia=data.media?.media,media=validMedia(rawMedia), nextSpeaker=validSpeaker(data.media?.speaker);
+    const rawMedia=data.media?.media,media=data.media?.media_available===true?validMedia(rawMedia):null, nextSpeaker=validSpeaker(data.media?.speaker);
     const unknown=data.media?.media_available!==true||rawMedia!==null&&media===null;
     const nextMediaKey=JSON.stringify([media,nextSpeaker,unknown]);
     if(mediaKey!==nextMediaKey){

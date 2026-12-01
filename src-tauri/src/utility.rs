@@ -34,16 +34,21 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
     result
 }
 fn discard_failed_window(is_new:bool,reload:bool)->bool{is_new||reload}
+pub(crate) fn checked_monitor_work(m:&Monitor)->Result<Rect,String>{
+    let p=m.position();let s=m.size();let a=m.work_area();
+    crate::displays::checked_work_area(Rect{x:p.x,y:p.y,width:s.width,height:s.height},Rect{x:a.position.x,y:a.position.y,width:a.size.width,height:a.size.height}).ok_or_else(||"Invalid monitor work area".into())
+}
 fn place(w:&WebviewWindow,monitor:Option<Monitor>,width:f64,height:f64,reload:bool,is_new:bool)->Result<(),String>{
+    let work_area=monitor.as_ref().map(checked_monitor_work).transpose()?;
     if w.is_minimized().unwrap_or(false){w.unminimize().map_err(|e|e.to_string())?;}
     // An existing editor already on its invoking monitor should not lose
     // user-chosen dimensions, placement or maximized state on every open.
     if !is_new&&!reload{
         let keep=match (&monitor,w.current_monitor().ok().flatten()){
             (Some(target),Some(current)) if target.position()==current.position()&&target.size()==current.size()=>{
-                let area=target.work_area();
+                let area=work_area.ok_or("Invalid monitor work area")?;
                 w.is_maximized().unwrap_or(false)||w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(pos,size)|
-                    contains_window(Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height},
+                    contains_window(area,
                         Rect{x:pos.x,y:pos.y,width:size.width,height:size.height}))
             }
             (None,_)=>true,
@@ -53,8 +58,7 @@ fn place(w:&WebviewWindow,monitor:Option<Monitor>,width:f64,height:f64,reload:bo
     }
     if w.is_maximized().unwrap_or(false){w.unmaximize().map_err(|e|e.to_string())?;}
     if let Some(m)=monitor{
-        let area=m.work_area();let work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
-        if work.width==0||work.height==0{return Err("Invalid monitor work area".into());}
+        let work=work_area.ok_or("Invalid monitor work area")?;
         // Snapshot the old logical client size BEFORE moving. Windows can
         // report either old or new physical dimensions during a DPI change;
         // never infer the user's intended logical size from that transition.

@@ -783,6 +783,8 @@ async function settingsSmoke(page){
  failLoad=false;monitorInventory=[{...savedMonitor,work_width:0,work_height:0,panel_status:"invalid work area"}];
  await nodes.get("refresh-displays").click();await settle();
  ensure(nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.textContent.includes("work area unavailable")),"invalid work area hid the known monitor profile");
+ monitorInventory=[{...savedMonitor,scale:0,panel_status:"invalid work area"}];await nodes.get("refresh-displays").click();await settle();
+ ensure(nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.textContent.includes("DPI unavailable")),"invalid DPI prevented profile recovery");
  monitorInventory=[{...savedMonitor,work_x:-1}];await nodes.get("refresh-displays").click();await settle();
  ensure(nodes.get("status").textContent.includes("Invalid monitor inventory")&&nodes.get("profile").children.some(o=>o.value==="panel-new"),"out-of-monitor geometry replaced known inventory");
  monitorInventory=[savedMonitor];await nodes.get("refresh-displays").click();await settle();
@@ -1317,7 +1319,9 @@ async function panelRaceSmoke(page){
  context.media.media={...context.media.media,app:"player.exe"};
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"identified session did not recover");
  const reviewedMedia=context.media.media;
- context.media.media_available=false;context.media.media=null;await api.poll();
+ context.media.media_available=false;await api.poll();
+ ensure(!nodes.get("widgets").children.some(b=>b.textContent.includes("Unknown player")),"unavailable media retained stale title");
+ context.media.media=null;await api.poll();
  ensure(!nodes.get("widgets").children.some(b=>["Pause","Play / pause","Next","Previous"].includes(b.textContent))&&nodes.get("widgets").children.some(b=>b.textContent==="Media controls unavailable"),"native media failure appeared to be absent session");
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Volume +"),"media failure suppressed speaker controls");
  context.media.media_available=true;await api.poll();
