@@ -50,11 +50,22 @@ impl Bundle{
         Ok(Self::text(&text))
     }
     pub fn preview(&self)->(String,String){
-        let files=self.files();if !files.is_empty(){return ("files".into(),files.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\n").chars().take(180).collect());}
+        let files=self.files();if !files.is_empty(){return ("files".into(),display_preview(&files.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\n")));}
         if self.parts.iter().any(|p|matches!(p.format,Format::Dib|Format::DibV5|Format::Png)){return ("image".into(),format!("Image ({} KB)",self.parts.iter().map(|p|p.bytes.len()).sum::<usize>()/1024));}
         let rich=self.parts.iter().any(|p|matches!(p.format,Format::Html|Format::Rtf));
-        (if rich{"rich text"}else{"text"}.into(),self.plain_text().unwrap_or_else(||"Formatted text".into()).chars().take(180).collect())
+        (if rich{"rich text"}else{"text"}.into(),display_preview(&self.plain_text().unwrap_or_else(||"Formatted text".into())))
     }
+}
+/// Compact, non-executable list preview only. Never use the normalized
+/// display string for restoration or as a substitute for the original data.
+pub(crate) fn display_preview(text:&str)->String{
+    let mut out=String::new();let mut count=0;
+    for c in text.chars(){
+        if opensill_core::hidden_review_char(c)||c.is_control()&&!c.is_whitespace(){continue;}
+        if count==180{out.push('…');break;}
+        out.push(if c.is_whitespace(){' '}else{c});count+=1;
+    }
+    out
 }
 pub(crate) fn valid_text(bytes:&[u8])->bool{
     if bytes.len()<2||bytes.len()%2!=0||!bytes.ends_with(&[0,0]){return false;}
@@ -187,6 +198,16 @@ mod allocation_tests{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn compact_preview_is_safe_and_does_not_change_exact_copy(){
+        let text="a\n\u{202e}b\t😀\u{2069}";
+        let bundle=Bundle::text(text);
+        assert_eq!(bundle.preview(),("text".into(),"a b 😀".into()));
+        assert_eq!(bundle.clone().copy_variant(CopyMode::PlainText).unwrap().plain_text().as_deref(),Some(text));
+        let long="😀".repeat(181);
+        assert_eq!(display_preview(&long).chars().count(),181);
+        assert!(display_preview(&long).ends_with('…'));
+        assert_eq!(display_preview(&display_preview(&long)),display_preview(&long));
+    }
     #[test]fn unicode_roundtrip(){let b=Bundle::text("Привет");assert_eq!(b.plain_text().as_deref(),Some("Привет"));assert!(b.validate().is_ok());}
     #[test]fn drop_files(){let mut bytes=vec![0;20];bytes[0]=20;bytes[16]=1;bytes.extend("C:\\a.png\0C:\\b.txt\0\0".encode_utf16().flat_map(u16::to_le_bytes));assert_eq!(parse_drop(&bytes).len(),2);bytes[0]=255;assert!(parse_drop(&bytes).is_empty());}
 }

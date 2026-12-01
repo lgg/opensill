@@ -18,9 +18,8 @@ pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
     let modifiers=[VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN];
     // Do not release a physical key held by the user or modify a shortcut with
     // an already-held modifier. Let the user release the key and explicitly retry.
-    for key in modifiers.iter().chain(keys){
-        if unsafe{GetAsyncKeyState(i32::from(*key))}<0{return Err("Release held keyboard keys and retry".into());}
-    }
+    let released=||modifiers.iter().chain(keys).all(|key|unsafe{GetAsyncKeyState(i32::from(*key))}>=0);
+    if !released(){return Err("Release held keyboard keys and retry".into());}
     let input=|(key,up):(u16,bool)|{
         let mut flags=if up{KEYEVENTF_KEYUP}else{0};
         if matches!(key, VK_LWIN|VK_RWIN|VK_MEDIA_PLAY_PAUSE|VK_MEDIA_NEXT_TRACK|VK_MEDIA_PREV_TRACK|VK_VOLUME_MUTE|VK_VOLUME_UP|VK_VOLUME_DOWN){flags|=KEYEVENTF_EXTENDEDKEY;}
@@ -28,7 +27,7 @@ pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
     };
     let items:Vec<_>=events.iter().copied().map(input).collect();
     let size=std::mem::size_of::<INPUT>() as i32;
-    if !allowed(){return Err("Action authorization or target changed; no shortcut sent".into());}
+    check_dispatch(allowed,released)?;
     let sent=unsafe{SendInput(items.len() as u32,items.as_ptr(),size)} as usize;
     if sent!=items.len(){
         // Release only keys that our partial batch pressed but did not release.
@@ -44,6 +43,13 @@ pub fn send_checked(keys:&[u16],allowed:impl FnOnce()->bool)->Result<(),String>{
 }
 #[cfg(not(windows))]
 pub fn send_checked(_: &[u16],_:impl FnOnce()->bool)->Result<(),String>{Err("Windows adapter only".into())}
+// Review can involve native window queries. Check physical keyboard state
+// again after that review, immediately before sending the key batch.
+fn check_dispatch(allowed:impl FnOnce()->bool,released:impl FnOnce()->bool)->Result<(),String>{
+    if !allowed(){return Err("Action authorization or target changed; no shortcut sent".into());}
+    if !released(){return Err("Release held keyboard keys and retry".into());}
+    Ok(())
+}
 /// HWND and PID are both checked; a different window of the same application
 /// must not receive the approved action.
 fn target_matches(target:isize,pid:u32,foreground:Option<isize>,actual_pid:Option<u32>)->bool{
@@ -64,6 +70,12 @@ mod tests{
         assert!(!target_matches(10,20,Some(10),Some(21)));
         assert!(!target_matches(10,20,None,Some(20)));
         assert!(!target_matches(0,0,Some(0),Some(0)));
+    }
+    #[test]fn keyboard_state_is_checked_after_authorization_and_rejected_if_changed(){
+        let held=std::cell::Cell::new(false);
+        assert!(check_dispatch(||{held.set(true);true},||!held.get()).unwrap_err().contains("Release held"));
+        assert!(check_dispatch(||false,||panic!("revoked dispatch checked keys")).is_err());
+        assert!(check_dispatch(||true,||true).is_ok());
     }
     #[test]fn revoked_policy_never_reads_or_injects_into_target(){
         assert!(!authorized_target(||false,||panic!("revoked operation inspected target")));

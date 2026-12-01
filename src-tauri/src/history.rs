@@ -3,7 +3,7 @@ use rusqlite::{params,Connection};
 use serde::Serialize;
 use sha2::{Digest,Sha256};
 use bincode::Options;
-use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
+use crate::clipboard_formats::{Bundle,MAX_PAYLOAD,display_preview};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use opensill_core::settings::HistoryPolicy;
 #[derive(Default)]
@@ -246,7 +246,7 @@ impl History{
     }
     pub fn entries(&self)->Result<Vec<Entry>,String>{self.with_db(|db|{
         let mut stmt=db.prepare("SELECT id,preview,kind,copied_at FROM history_v2 ORDER BY copied_at DESC,id DESC").map_err(|e|e.to_string())?;
-        let rows=stmt.query_map([],|r|Ok(Entry{id:r.get(0)?,preview:r.get(1)?,kind:r.get(2)?,copied_at:r.get(3)?})).map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok(Entry{id:r.get(0)?,preview:display_preview(&r.get::<_,String>(1)?),kind:r.get(2)?,copied_at:r.get(3)?})).map_err(|e|e.to_string())?;
         rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
     })}
     /// Full text and path search on explicit request. No extra plaintext index or
@@ -269,7 +269,7 @@ impl History{
             let mut result=Vec::new();
             while let Some(row)=rows.next().map_err(|e|e.to_string())?{
                 current()?;
-                let entry=Entry{id:row.get(0).map_err(|e|e.to_string())?,preview:row.get(1).map_err(|e|e.to_string())?,kind:row.get(2).map_err(|e|e.to_string())?,copied_at:row.get(3).map_err(|e|e.to_string())?};
+                let mut entry=Entry{id:row.get(0).map_err(|e|e.to_string())?,preview:row.get(1).map_err(|e|e.to_string())?,kind:row.get(2).map_err(|e|e.to_string())?,copied_at:row.get(3).map_err(|e|e.to_string())?};
                 let matched=entry.preview.to_lowercase().contains(needle.as_str())||entry.kind.to_lowercase().contains(needle.as_str());
                 let found=if matched{true}else{
                     payload.query_row(params![entry.id,MAX_PAYLOAD+4096],|row|{
@@ -280,7 +280,7 @@ impl History{
                         })
                     }).map_err(|e|e.to_string())?
                 };
-                if found{result.push(entry);}
+                if found{entry.preview=display_preview(&entry.preview);result.push(entry);}
             }
             current()?;
             Ok(result)
@@ -482,6 +482,19 @@ mod search_tests{
         assert_eq!(h.entries().unwrap().len(),5);
         assert_eq!(h.search("item").unwrap().len(),5);
         assert!(h.search_checked("",||Err("closed".into())).is_err());
+    }
+    #[test]fn old_database_preview_is_normalized_without_changing_original_or_full_search(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();
+        let original="hello\n\u{202e}world";
+        h.record_bundle(&Bundle::text(original)).unwrap();
+        let id=h.entries().unwrap()[0].id;
+        {
+            let store=h.inner.lock().unwrap();
+            store.connection.as_ref().unwrap().execute("UPDATE history_v2 SET preview=?1 WHERE id=?2",params![original,id]).unwrap();
+        }
+        assert_eq!(h.entries().unwrap()[0].preview,"hello world");
+        assert_eq!(h.search("world").unwrap()[0].preview,"hello world");
+        assert_eq!(h.get(id).unwrap().plain_text().as_deref(),Some(original));
     }
     #[test]fn full_text_beyond_preview_and_case_insensitive(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();h.set_enabled(true).unwrap();

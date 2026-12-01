@@ -41,15 +41,7 @@ impl PreviewState{
     }
 }
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=1024&&!id.chars().any(|c|c.is_control()||opensill_core::hidden_review_char(c))}
-fn preview_text(text:&str)->String{
-    let mut out=String::new();let mut count=0;
-    for c in text.chars(){
-        if opensill_core::hidden_review_char(c)||c.is_control()&&!c.is_whitespace(){continue;}
-        if count==180{out.push('…');break;}
-        out.push(if c.is_whitespace(){' '}else{c});count+=1;
-    }
-    out
-}
+use crate::clipboard_formats::display_preview as preview_text;
 #[cfg(windows)]
 pub fn list()->Result<Vec<Item>,String>{
     use windows::ApplicationModel::DataTransfer::{Clipboard,ClipboardHistoryItemsResultStatus as Status,StandardDataFormats};
