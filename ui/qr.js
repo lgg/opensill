@@ -1,18 +1,19 @@
 "use strict";
 const $=id=>document.getElementById(id),invoke=window.__TAURI__.core.invoke;
-let generation=0,token=null,busy=false;
-function controls(){const disabled=busy||document.hidden||token===null;$("copy-qr").disabled=$("save-qr").disabled=disabled;}
+let generation=0,token=null,busy=false,loading=false;
+function controls(){const disabled=busy||loading||document.hidden||token===null;$("copy-qr").disabled=$("save-qr").disabled=disabled;$("reload-qr").disabled=busy||loading||document.hidden;}
 function reset(){
- generation++;token=null;controls();const image=$("qr");image.hidden=true;
+ generation++;token=null;loading=false;controls();const image=$("qr");image.hidden=true;
  image.removeAttribute("src");
 }
 async function load(){
- reset();const reviewed=generation;
+ if(document.hidden)return;
+ reset();const reviewed=generation;loading=true;controls();
  $("status").textContent="Loading QR…";
  try{
   const view=await invoke("qr_data");
   if(reviewed!==generation||document.hidden)return;
-  if(typeof view?.svg!=="string"||!view.svg.includes("<svg")||typeof view.token!=="string"||!view.token)throw Error("Invalid QR data");
+  if(typeof view?.svg!=="string"||view.svg.length>2*1024*1024||!view.svg.includes("<svg")||typeof view.token!=="string"||!view.token)throw Error("Invalid QR data");
   const {svg}=view;
   const source="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
   // A new element owns each decode, so old queued events cannot be
@@ -24,9 +25,10 @@ async function load(){
   image.addEventListener("error",()=>{if(current()){image.hidden=true;token=null;controls();$("status").textContent="QR image could not be displayed";}});
   old.replaceWith(image);image.src=source;
  }catch(e){if(reviewed===generation&&!document.hidden)$("status").textContent=String(e);}
+ finally{if(reviewed===generation){loading=false;controls();}}
 }
 async function exportQr(save){
- if(busy||document.hidden||token===null)return;
+ if(busy||loading||document.hidden||token===null)return;
  const expectedToken=token,reviewed=generation;busy=true;controls();
  try{
   const path=save?await invoke("save_qr",{expectedToken}):await invoke("copy_qr",{expectedToken});
@@ -37,6 +39,7 @@ async function exportQr(save){
  }catch(e){if(reviewed===generation&&!document.hidden)$("status").textContent=String(e);}
  finally{busy=false;controls();}
 }
+$("reload-qr").addEventListener("click",()=>{if(!busy&&!loading&&!document.hidden)return load();});
 $("copy-qr").addEventListener("click",()=>exportQr(false));
 $("save-qr").addEventListener("click",()=>exportQr(true));
 document.addEventListener("visibilitychange",()=>{

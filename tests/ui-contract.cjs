@@ -1598,9 +1598,14 @@ async function qrSmoke(page){
  holdCopy=true;const copying=nodes.get("copy-qr").click();await settle();ensure(nodes.get("save-qr").disabled,"concurrent QR export allowed");
  document.hidden=true;document.events.visibilitychange();await nodes.get("copy-qr").click();document.hidden=false;document.events.visibilitychange();await settle();nodes.get("qr").events.load();resolveCopy();await copying;await settle();ensure(!nodes.get("copy-qr").disabled&&!nodes.get("status").textContent.includes("copied"),"obsolete QR copy acknowledgement changed new display");
  ensure(calls.filter(c=>c.cmd==="copy_qr").length===2&&calls.filter(c=>c.cmd==="copy_qr").at(-1).args.expectedToken==="second","hidden QR dispatched copy or stale token");
- const failed=mockDom(page.html);
- new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{throw Error("unavailable");}}}},failed.document);await settle();
+ const failed=mockDom(page.html);let failure=true,attempts=0;
+ new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>{attempts++;if(failure)throw Error("unavailable");return {svg,token:"recovered"};}}}},failed.document);await settle();
  ensure(failed.nodes.get("qr").hidden&&failed.nodes.get("status").textContent.includes("unavailable"),"failed QR displayed");
+ ensure(!failed.nodes.get("reload-qr").disabled,"QR load failure has no retry");
+ failure=false;await failed.nodes.get("reload-qr").click();await settle();
+ ensure(attempts===2&&failed.nodes.get("copy-qr").disabled,"QR retry did not wait for decode");
+ failed.nodes.get("qr").events.load();ensure(!failed.nodes.get("copy-qr").disabled,"recovered QR cannot export");
+ failed.document.hidden=true;failed.document.events.visibilitychange();await failed.nodes.get("reload-qr").click();ensure(attempts===2&&failed.nodes.get("reload-qr").disabled,"hidden QR retried");
  return tally.count();
 }
 module.exports={mockDomSelfTest,contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
