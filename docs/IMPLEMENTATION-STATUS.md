@@ -200,3 +200,8 @@ Baseline `24b3c4e`, source head `64b150e`. Revoke stale monitor context when enu
 ## Manifest and action eligibility checkpoint — 2026-12-01
 
 Baseline `04240d0`, source head `70f16ea`. Keep exported manifests within the import size limit (compact fallback); align text transform and shortener action visibility with actual input budgets; reject forward-slash UNC paths in local action planning. Independent boundary check passed; 221 mock UI checks, five checker self-tests and static IPC checks passed. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Migration and canonical validation checkpoint — 2026-12-01
+
+Baseline `fb7c34e`, source head `b37e6f1`. Preserve newer history duplicates during legacy migration, enforce normalized URL size limits, and align dotfile extension eligibility and native allowlists. Independent SQLite and Node reproductions passed. All 221 mock UI checks, five checker self-tests and static IPC checks passed. Three Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).

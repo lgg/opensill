@@ -437,3 +437,16 @@ Baseline `04240d0`; corrected source head `70f16ea`. Reviewed native clipboard a
 | Network paths | Forward-slash UNC paths could advertise local-only file actions despite the native local-path policy rejecting them. Suppress these actions for both UNC slash variants. |
 
 Independent Node check of the JSON fixture produced 168310 bytes for the oversized compact manifest and 131070 compact versus 134858 pretty bytes near the 131072-byte limit; the sample Unicode URL normalizes to 2420 bytes. These are independent boundary checks, not Rust test execution. All 221 existing mock UI checks and five checker self-tests passed on `70f16ea`; 97 registered Rust handlers, 110 literal IPC references, 418 DOM references and 109 literal argument lists (one nonliteral list) matched. Four Rust regression tests added, not executed. Local Linux toolchain probe confirmed Node but no Cargo/rustc. Native compilation, dependency resolution, Cargo.lock and Windows acceptance remain unverified. No acceptance criterion closed.
+
+
+## Migration deduplication and canonical validation consistency — 2026-12-01
+
+Baseline `fb7c34e`; corrected source head `b37e6f1`. Rechecked clipboard formats, capture and writing, selection, native worker IPC, history migration and retention, image processing, local paths, media, monitor recovery, AI, settings, built-in actions and utility UI source. No CI or Windows runner used.
+
+| Area | Finding and correction |
+|---|---|
+| History migration | When legacy and v2 tables coexist, migrating an older matching digest could replace an existing newer record and change its ID. Skip migration insertion when a record with the same digest has an equal or newer timestamp; normal capture deduplication remains unchanged. |
+| URL normalization | A raw URL below 32 KiB could normalize beyond 32 KiB due to percent encoding, violating the validator's own size boundary on revalidation. Enforce the same limit on canonical output. |
+| File action eligibility | A bare dotfile such as .png was treated as having an image extension by the pure planner, while the native Path::extension check rejects it. Require a nonempty stem before the final dot and reuse the core document/image extension allowlists in the native file adapter. |
+
+Independent local SQLite reproduction: old duplicate replacement changed (id, timestamp) from (1, 1000) to (2, 940); corrected migration guard preserved (1, 1000). Node 22 confirmed Unicode URL normalization to 36020 bytes from 12020 raw UTF-8 bytes, while the smaller fixture normalized to 30020 bytes. Also independently confirmed the previous audit's JSON manifest size figures (168310 oversized, 131070 compact, 134858 pretty, 2420-byte shortener URL). These checks do not execute the Rust implementation. All 221 mock UI checks and five checker self-tests passed on `b37e6f1`. 97 registered Rust handlers, 110 literal IPC references, 418 DOM references and 109 literal argument lists (one nonliteral list) matched. Three Rust regression tests added, not executed. Node is available locally; Cargo/rustc and Windows are unavailable. Native compilation, dependency resolution, Cargo.lock and Windows acceptance remain pending. No acceptance criterion closed.
