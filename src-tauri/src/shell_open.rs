@@ -7,6 +7,7 @@ use std::{ffi::OsString,path::PathBuf};
 enum Target{
     Url(String),
     Folder(PathBuf),
+    Reveal(PathBuf),
     Document{path:PathBuf,reviewed:PathBuf},
 }
 impl Target{
@@ -15,6 +16,12 @@ impl Target{
             Self::Url(value)=>Ok(opensill_core::safe_http_url(&value)?.into()),
             Self::Folder(path)=>{
                 if !crate::local_path::existing(&path)||!path.is_dir(){return Err("Local directory is unavailable".into());}
+                Ok(path.into_os_string())
+            }
+            Self::Reveal(path)=>{
+                if !crate::local_path::existing(&path)||!path.is_file(){return Err("File no longer available locally".into());}
+                let parent=path.parent().ok_or("No parent directory")?;
+                if !crate::local_path::existing(parent)||!parent.is_dir(){return Err("Local parent directory unavailable".into());}
                 Ok(path.into_os_string())
             }
             Self::Document{path,reviewed}=>{
@@ -27,6 +34,7 @@ impl Target{
 pub fn url(value:String,position:Option<(i32,i32)>)->Result<(),String>{dispatch(Target::Url(value),position)}
 pub fn folder(path:PathBuf,position:Option<(i32,i32)>)->Result<(),String>{dispatch(Target::Folder(path),position)}
 pub fn document(path:PathBuf,reviewed:PathBuf,position:Option<(i32,i32)>)->Result<(),String>{dispatch(Target::Document{path,reviewed},position)}
+pub fn reveal(path:PathBuf,position:Option<(i32,i32)>)->Result<(),String>{dispatch(Target::Reveal(path),position)}
 
 #[cfg(windows)]
 fn dispatch(target:Target,position:Option<(i32,i32)>)->Result<(),String>{
@@ -44,7 +52,8 @@ fn dispatch(target:Target,position:Option<(i32,i32)>)->Result<(),String>{
     std::thread::Builder::new().name("shell-association".into()).spawn(move||{
         let _slot=slot;
         // Recheck local targets on the actual launch thread, after consent.
-        let result=target.checked().and_then(|value|native_open(value,position));
+        let reveal=matches!(&target,Target::Reveal(_));
+        let result=target.checked().and_then(|value|native_open(value,position,reveal));
         let _=tx.send(result);
     }).map_err(|e|e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(15)){
@@ -55,11 +64,16 @@ fn dispatch(target:Target,position:Option<(i32,i32)>)->Result<(),String>{
 }
 #[cfg(not(windows))]
 fn dispatch(target:Target,_:Option<(i32,i32)>)->Result<(),String>{
-    open::that_detached(target.checked()?).map_err(|e|e.to_string())
+    let reveal=matches!(&target,Target::Reveal(_));
+    let path=target.checked()?;
+    if reveal{
+        return open::that_detached(std::path::Path::new(&path).parent().ok_or("No parent directory")?).map_err(|e|e.to_string());
+    }
+    open::that_detached(path).map_err(|e|e.to_string())
 }
 
 #[cfg(windows)]
-fn native_open(value:OsString,position:Option<(i32,i32)>)->Result<(),String>{
+fn native_open(value:OsString,position:Option<(i32,i32)>,reveal:bool)->Result<(),String>{
     use std::{os::windows::ffi::OsStrExt,ptr::null};
     use windows_sys::Win32::{
         Foundation::POINT,
@@ -77,6 +91,21 @@ fn native_open(value:OsString,position:Option<(i32,i32)>)->Result<(),String>{
     struct Com;
     impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize();}}}
     let _com=Com;
+    if reveal{
+        // A fully qualified PIDL plus cidl=0 selects exactly this item in
+        // its parent. Unlike explorer.exe /select, no command-line parsing
+        // or comma/quote ambiguity is involved. Explorer owns placement.
+        use windows_sys::Win32::UI::Shell::{SHParseDisplayName,SHOpenFolderAndSelectItems,ILFree,Common::ITEMIDLIST};
+        let mut pidl:*mut ITEMIDLIST=std::ptr::null_mut();
+        let hr=unsafe{SHParseDisplayName(file.as_ptr(),std::ptr::null_mut(),&mut pidl,0,std::ptr::null_mut())};
+        struct Pidl(*mut ITEMIDLIST);
+        impl Drop for Pidl{fn drop(&mut self){if !self.0.is_null(){unsafe{ILFree(self.0);}}}}
+        let pidl=Pidl(pidl);
+        if hr<0||pidl.0.is_null(){return Err(format!("Cannot resolve Explorer item (0x{:08x})",hr as u32));}
+        let hr=unsafe{SHOpenFolderAndSelectItems(pidl.0,0,null(),0)};
+        if hr<0{return Err(format!("Cannot reveal Explorer item (0x{:08x})",hr as u32));}
+        return Ok(());
+    }
     let verb=[b'o' as u16,b'p' as u16,b'e' as u16,b'n' as u16,0];
     let mut info:SHELLEXECUTEINFOW=unsafe{std::mem::zeroed()};
     info.cbSize=std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -104,6 +133,15 @@ mod tests{
         for value in ["file:///C:/test.exe","ms-settings:","https://user@example.org","https://exam\nple.org"]{
             assert!(Target::Url(value.into()).checked().is_err(),"{value}");
         }
+    }
+    #[test]fn reveal_preserves_exact_unicode_comma_and_space_path(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("отчёт, 2026.txt");
+        std::fs::write(&file,b"fixture").unwrap();
+        assert_eq!(Target::Reveal(file.clone()).checked().unwrap(),file.as_os_str());
+        assert!(Target::Reveal(dir.path().into()).checked().is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(Target::Reveal(file).checked().is_err());
     }
     #[test]fn folder_and_document_targets_revalidate_without_launching(){
         let dir=tempfile::tempdir().unwrap();

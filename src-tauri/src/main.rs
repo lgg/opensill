@@ -113,12 +113,7 @@ fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let directory=local_directory_for(&path)?;
     if path.is_dir(){return shell_open::folder(directory,position);}
-    #[cfg(windows)]{
-        let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-        let path=path.to_str().ok_or("Unsupported path encoding")?;
-        launch::spawn(&std::path::PathBuf::from(root).join("explorer.exe"),None,&["/select,",path],false,position)
-    }
-    #[cfg(not(windows))]{shell_open::folder(directory,position)}
+    shell_open::reveal(path,position)
 }
 #[tauri::command]
 async fn open_document(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
