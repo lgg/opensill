@@ -289,9 +289,10 @@ async fn history_search(state:tauri::State<'_,history::History>,query:String)->R
     tauri::async_runtime::spawn_blocking(move||h.search(&query)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_copy(state:tauri::State<'_,history::History>,id:i64)->Result<(),String>{
+async fn history_copy(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64,mode:Option<clipboard_formats::CopyMode>)->Result<(),String>{
+    if window.label()!="utility-history"{return Err("Only the history window can restore stored clipboard items".into());}
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||clipboard_write::bundle(h.get(id)?)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||clipboard_write::bundle(h.get(id)?.copy_variant(mode.unwrap_or_default())?)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_detail(state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{

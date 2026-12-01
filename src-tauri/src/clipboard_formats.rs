@@ -7,6 +7,9 @@ pub const MAX_IMAGE_INPUT:usize=64*1024*1024;
 pub enum Format{Text,Files,Dib,DibV5,Html,Rtf,Png}
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 pub struct Part{pub format:Format,pub bytes:Vec<u8>}
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Default)]
+#[serde(rename_all="snake_case")]
+pub enum CopyMode{#[default] Original,PlainText,Paths}
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq,Default)]
 pub struct Bundle{pub parts:Vec<Part>}
 impl Bundle{
@@ -29,6 +32,23 @@ impl Bundle{
         String::from_utf16(&units).ok()
     }
     pub fn files(&self)->Vec<PathBuf>{self.parts.iter().find(|p|p.format==Format::Files).map(|p|parse_drop(&p.bytes)).unwrap_or_default()}
+    /// Restore the original native bundle or copy an explicitly selected
+    /// text representation. Never derive clipboard data from a truncated UI
+    /// preview, raw HTML/RTF markup or the file-name display.
+    pub fn copy_variant(self,mode:CopyMode)->Result<Self,String>{
+        self.validate()?;
+        let text=match mode{
+            CopyMode::Original=>return Ok(self),
+            CopyMode::PlainText=>self.plain_text().filter(|s|!s.is_empty()).ok_or("No plain text in this history item")?,
+            CopyMode::Paths=>{
+                let files=self.files();
+                if files.is_empty(){return Err("No file paths in this history item".into());}
+                files.iter().map(|p|p.to_str().ok_or("Unsupported path encoding")).collect::<Result<Vec<_>,_>>()?.join("\r\n")
+            }
+        };
+        if text.len()>opensill_core::MAX_COPY_TEXT{return Err("Text representation exceeds copy limit".into());}
+        Ok(Self::text(&text))
+    }
     pub fn preview(&self)->(String,String){
         let files=self.files();if !files.is_empty(){return ("files".into(),files.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\n").chars().take(180).collect());}
         if self.parts.iter().any(|p|matches!(p.format,Format::Dib|Format::DibV5|Format::Png)){return ("image".into(),format!("Image ({} KB)",self.parts.iter().map(|p|p.bytes.len()).sum::<usize>()/1024));}
@@ -183,13 +203,13 @@ mod malformed_tests{
 #[derive(Serialize)]
 pub struct Detail{
     pub text:String,pub files:Vec<String>,pub formats:Vec<String>,
-    pub thumbnail:Option<String>,pub image_error:Option<String>,
+    pub thumbnail:Option<String>,pub image_error:Option<String>,pub can_copy_text:bool,pub can_copy_paths:bool,
 }
 impl Bundle{
     /// On-demand detail: never render raw HTML/RTF or decode while holding the native clipboard.
     pub fn detail(&self)->Detail{
         use base64::{engine::general_purpose::STANDARD,Engine};
-        let files=self.files().into_iter().map(|p|p.to_string_lossy().into_owned()).collect();
+        let files:Vec<String>=self.files().into_iter().map(|p|p.to_string_lossy().into_owned()).collect();
         let formats=self.parts.iter().map(|p|format!("{:?}",p.format)).collect();
         let mut thumbnail=None;let mut image_error=None;
         for format in [Format::Png,Format::DibV5,Format::Dib]{
@@ -200,7 +220,10 @@ impl Bundle{
                 }
             }
         }
-        Detail{text:self.plain_text().unwrap_or_default(),files,formats,thumbnail,image_error}
+        let text=self.plain_text().unwrap_or_default();
+        let can_copy_text=!text.is_empty()&&text.len()<=opensill_core::MAX_COPY_TEXT;
+        let can_copy_paths=!files.is_empty()&&files.iter().map(String::len).sum::<usize>().saturating_add(files.len().saturating_sub(1)*2)<=opensill_core::MAX_COPY_TEXT;
+        Detail{text,files,formats,thumbnail,image_error,can_copy_text,can_copy_paths}
     }
 }
 fn decode_thumbnail(part:&Part)->Result<Vec<u8>,String>{
@@ -298,5 +321,35 @@ mod conditional_write_tests{
         assert!(!version_allows_write(Some(&a),Some(&c)));
         assert!(!version_allows_write(Some(&a),None));
         assert!(!version_allows_write(Some(&zero),Some(&zero)));
+    }
+}
+
+#[cfg(test)]
+mod copy_variant_tests{
+    use super::*;
+    #[test]fn plain_text_copy_preserves_line_endings_and_drops_other_formats(){
+        let mut b=Bundle::text("a\r\nb\tя");
+        b.parts.push(Part{format:Format::Html,bytes:b"<b>different</b>".to_vec()});
+        assert_eq!(b.clone().copy_variant(CopyMode::Original).unwrap(),b);
+        assert!(b.detail().can_copy_text);
+        let text=b.copy_variant(CopyMode::PlainText).unwrap();
+        assert_eq!(text.parts.len(),1);assert_eq!(text.plain_text().as_deref(),Some("a\r\nb\tя"));
+    }
+    #[test]fn paths_are_copied_as_unicode_text_not_a_file_drop(){
+        let mut bytes=vec![0u8;20];
+        bytes[..4].copy_from_slice(&20u32.to_le_bytes());bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
+        bytes.extend("C:\\отчёт, 1.txt\0D:\\second.png\0\0".encode_utf16().flat_map(u16::to_le_bytes));
+        let b=Bundle{parts:vec![Part{format:Format::Files,bytes}]};
+        assert!(b.detail().can_copy_paths);assert!(!b.detail().can_copy_text);
+        assert!(b.clone().copy_variant(CopyMode::PlainText).is_err());
+        let text=b.copy_variant(CopyMode::Paths).unwrap();
+        assert!(text.files().is_empty());assert_eq!(text.plain_text().as_deref(),Some("C:\\отчёт, 1.txt\r\nD:\\second.png"));
+    }
+    #[test]fn missing_or_oversized_text_is_not_restored_as_an_empty_clipboard(){
+        let empty=Bundle::text("");
+        assert!(!empty.detail().can_copy_text);assert!(empty.copy_variant(CopyMode::PlainText).is_err());
+        let large=Bundle::text(&"x".repeat(opensill_core::MAX_COPY_TEXT+1));
+        assert!(!large.detail().can_copy_text);assert!(large.copy_variant(CopyMode::PlainText).is_err());
+        assert!(Bundle::text("text").copy_variant(CopyMode::Paths).is_err());
     }
 }

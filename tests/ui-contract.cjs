@@ -274,7 +274,7 @@ async function historySmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000*1000;
  class TestDate extends Date{static now(){return clock;}}
- let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete;
+ let revision="1",rows=[{id:1,kind:"text",preview:"first",copied_at:1}],enabled=true,hold=false,pending,holdSearch=false,pendingSearch,failEntries=false,failDetail=false,failRevision=false,finishDelete,failCopy=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="history_revision"){if(failRevision)throw Error("revision unavailable");return revision;}
    if(cmd==="history_entries"){if(failEntries)throw Error("temporary read error");if(hold)return new Promise(r=>pending=r);return rows;}
@@ -284,7 +284,8 @@ async function historySmoke(page){
    if(cmd==="history_policy")return {max_items:100,retention_days:7,max_megabytes:64};
    if(cmd==="history_search"){if(holdSearch)return new Promise(r=>pendingSearch=r);return rows.filter(r=>r.id===1);}
    if(cmd==="history_remove"||cmd==="history_clear")return new Promise((_resolve,reject)=>finishDelete=reject);
-   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null};}
+   if(cmd==="history_copy"){if(failCopy)throw Error("item removed");return;}
+   if(cmd==="history_detail"){if(failDetail)throw Error("missing item");return {text:"first",files:[],formats:["Text"],thumbnail:null,image_error:null,can_copy_text:true,can_copy_paths:false};}
  }}},confirm:()=>true};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  ensure(nodes.get("entries").children.length===1,"initial history missing");
@@ -292,6 +293,12 @@ async function historySmoke(page){
  await intervals[0]();await settle();ensure(calls.filter(c=>c.cmd==="history_entries").length===reads,"unchanged revision reread database");
  const inspect=nodes.get("entries").children[0].children.find(b=>b.textContent==="Inspect");
  await inspect.click();await settle();ensure(!nodes.get("detail").hidden,"detail unavailable");
+ ensure(!nodes.get("detail-copy-text").disabled&&nodes.get("detail-copy-paths").disabled,"history detail did not advertise available representations");
+ await nodes.get("detail-copy-text").click();await settle();
+ ensure(calls.some(c=>c.cmd==="history_copy"&&c.args.id===1&&c.args.mode==="plain_text")&&!calls.some(c=>c.cmd==="copy_text"),"detail copied preview instead of native record");
+ failCopy=true;await nodes.get("detail-copy-text").click();await settle();
+ ensure(nodes.get("detail").hidden&&nodes.get("detail-copy-text").disabled,"failed detail copy retained obsolete item");
+ failCopy=false;await inspect.click();await settle();
  failDetail=true;await inspect.click();await settle();
  ensure(nodes.get("detail").hidden&&nodes.get("detail-text").textContent==="","failed inspection retained previous private detail");
  failDetail=false;await inspect.click();await settle();
@@ -378,6 +385,13 @@ async function historySmoke(page){
  ensure(!unavailableCalls.some(c=>c.cmd==="history_entries"||c.cmd==="history_policy"),"unavailable store was queried");
  await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"unavailable local store blocked native history");
+ const nativeCopy=unavailable.nodes.get("native-items").children[0].children[1];
+ await unavailable.nodes.get("native-hide").click();await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===0,"native preview hide retained private content");
+ await nativeCopy.click();await settle();
+ ensure(!unavailableCalls.some(c=>c.cmd==="native_history_restore"),"hidden native preview remained actionable");
+ await unavailable.nodes.get("native-load").click();await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===1,"native preview could not reload");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
  let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});

@@ -22,11 +22,17 @@ function setStorageControls(available){
  for(const id of ["max-items","retention-days","max-megabytes","save-limits"])$(id).disabled=!available||!policyKnown;
 }
 setStorageControls(false);
-function closeDetail(){detailEpoch++;inspected=null;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
+function closeDetail(){detailEpoch++;inspected=null;$("detail-copy-text").disabled=$("detail-copy-paths").disabled=true;$("detail").hidden=true;$("thumbnail").removeAttribute("src");$("detail-text").textContent="";$("detail-error").textContent="";}
 $("close-detail").addEventListener("click",closeDetail);
 async function inspect(id){closeDetail();const epoch=++detailEpoch;const d=await invoke("history_detail",{id});if(epoch!==detailEpoch)return;
  if(!entries.some(row=>row.id===id&&unexpired(row))){expireDisplayed();return;}
- inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";}
+ inspected=id;$("detail").hidden=false;$("formats").textContent=d.formats.join(" · ");$("detail-text").textContent=[d.text,...d.files].filter(Boolean).join("\n");$("thumbnail").hidden=!d.thumbnail;if(d.thumbnail)$("thumbnail").src=d.thumbnail;else $("thumbnail").removeAttribute("src");$("detail-error").textContent=d.image_error||"";$("detail-copy-text").disabled=d.can_copy_text!==true;$("detail-copy-paths").disabled=d.can_copy_paths!==true;}
+for(const [id,mode] of [["detail-copy-text","plain_text"],["detail-copy-paths","paths"]])$(id).addEventListener("click",()=>run(async()=>{
+ if($(id).disabled||inspected===null||!entries.some(row=>row.id===inspected&&unexpired(row)))throw Error("History item no longer available");
+ const reviewed=inspected;
+ try{await invoke("history_copy",{id:reviewed,mode});$("status").textContent=mode==="paths"?"File paths copied as text":"Plain text copied";}
+ catch(e){closeDetail();revision=null;throw e;}
+}));
 async function run(work){if(busy)return;busy=true;dataEpoch++;try{await work();}catch(e){$("status").textContent=String(e);}finally{busy=false;}}
 function render(){
   const query=fullQuery===null?$("search").value.toLocaleLowerCase():"";
@@ -44,7 +50,7 @@ function render(){
           entries=entries.filter(item=>item.id!==row.id);revision=null;
           if(inspected===row.id)closeDetail();render();
         }
-        await invoke(cmd,{id:row.id});await load();
+        if(cmd==="history_copy")await invoke("history_copy",{id:row.id,mode:"original"});else await invoke(cmd,{id:row.id});await load();
       }));li.append(b);
     }
     $("entries").append(li);
@@ -139,10 +145,18 @@ $("full-search").addEventListener("click",()=>run(fullSearch));
 $("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(fullSearch);}});
 run(async()=>{try{await load();}finally{await loadPolicy();}});
 
+let nativeEpoch=0;
+function hideNative(){nativeEpoch++;$("native-items").replaceChildren();}
+$("native-hide").addEventListener("click",hideNative);
 $("native-load").addEventListener("click",()=>run(async()=>{
-    $("native-items").replaceChildren();
+    hideNative();const epoch=nativeEpoch;
     const items=await invoke("native_history_entries");
-    for(const item of items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{await invoke("native_history_restore",{id:item.id});$("status").textContent="Restored Windows history item";}));li.append(span,b);$("native-items").append(li);}
+    if(epoch!==nativeEpoch)return;
+    for(const item of items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
+        if(epoch!==nativeEpoch)throw Error("Windows history preview changed; load it again");
+        try{await invoke("native_history_restore",{id:item.id});$("status").textContent="Restored Windows history item";}
+        catch(e){hideNative();throw e;}
+    }));li.append(span,b);$("native-items").append(li);}
     $("status").textContent=items.length+" Windows history items";
 }));
 
