@@ -100,13 +100,26 @@ $("choose").addEventListener("click",()=>run(async()=>{
 }));
 $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
 function showOutput(out){outputModel=out;renderOutput();}
+function sizeLabel(bytes){
+ if(bytes<1024)return bytes+" B";
+ if(bytes<1048576)return (bytes/1024).toFixed(1)+" KiB";
+ return (bytes/1048576).toFixed(1)+" MiB";
+}
+function outputSizeLabel(size){
+ if(!size||!Number.isSafeInteger(size.input_bytes)||size.input_bytes<=0||!Number.isSafeInteger(size.output_bytes)||size.output_bytes<=0)return "";
+ const {input_bytes:input,output_bytes:output,width,height}=size;
+ const percent=Math.abs(100*(output-input)/input);
+ const change=input===output?"same size":percent<0.1?(output<input?"less than 0.1% smaller":"less than 0.1% larger"):percent.toFixed(1)+"% "+(output<input?"smaller":"larger");
+ const dimensions=Number.isSafeInteger(width)&&width>0&&Number.isSafeInteger(height)&&height>0?" · "+width+" × "+height:"";
+ return sizeLabel(input)+" → "+sizeLabel(output)+" · "+change+dimensions;
+}
 function renderOutput(){
  const epoch=++outputEpoch,reviewed=token,out=outputModel;
  if(document.hidden||!out){list("output",[]);return;}
  const outputToken=typeof out.token==="string"&&out.token?out.token:null;
  const rows=out.saved.map((path,index)=>{
   const li=document.createElement("li"),label=document.createElement("span"),b=document.createElement("button");
-  label.textContent=path;b.type="button";b.textContent="Reveal";b.disabled=outputToken===null;
+  const stats=outputSizeLabel(out.sizes?.[index]);label.textContent=path+(stats?"\n"+stats:"");b.type="button";b.textContent="Reveal";b.disabled=outputToken===null;
   b.addEventListener("click",()=>run(()=>{
    if(outputToken===null||epoch!==outputEpoch||reviewed!==token||document.hidden)throw Error("Output list changed; choose a current result");
    return invoke("reveal_output",{expectedToken:outputToken,index});

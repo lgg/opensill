@@ -769,7 +769,7 @@ async function filesSmoke(page){
  if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
- if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],failed:[],cancelled:false,token:args.operationId};}
+ if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
  }}}};
  new Function("window","document",page.js)(window,document);await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
@@ -805,6 +805,7 @@ async function filesSmoke(page){
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  let conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.expectedToken==="2"&&!conversion.args.resizeEnabled&&conversion.args.width===0&&conversion.args.quality===100,"format-only conversion sent resize or wrong token");
+ ensure(nodes.get("output").children[0].children[0].textContent.includes("2.0 KiB → 1.0 KiB · 50.0% smaller · 640 × 320"),"compression result lacks actual byte savings and dimensions");
  const oldOutput=nodes.get("output").children[0].children[1];
  await oldOutput.click();await settle();
  ensure(calls.some(c=>c.cmd==="reveal_output"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&!("text" in c.args)),"output reveal missing");
@@ -842,9 +843,10 @@ async function filesSmoke(page){
  ensure(!nodes.get("cancel-operation").disabled&&nodes.get("controls").disabled,"cancel unavailable during processing");
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
- resolveProcess({saved:["partial.png"],failed:[],cancelled:true,token:null});await processing;await settle();holdProcess=false;
+ resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null});await processing;await settle();holdProcess=false;
  ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
  ensure(nodes.get("output").children[0].children[1].disabled,"unbound output still offered reveal");
+ ensure(nodes.get("output").children[0].children[0].textContent.includes("100.0% larger")&&!nodes.get("output").children[0].children[0].textContent.includes("×"),"larger PDF output mislabeled as compression or image dimensions");
  holdOcr=true;const ocrPending=nodes.get("ocr").click();await settle();
  const currentOcr=calls.filter(c=>c.cmd==="recognize_images").at(-1).args;
  ensure(currentOcr.operationId!==active.operationId&&!nodes.get("cancel-operation").disabled,"OCR reused earlier operation identity");

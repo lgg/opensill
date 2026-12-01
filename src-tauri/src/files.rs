@@ -180,8 +180,19 @@ pub async fn edit_image_batch(app:AppHandle,window:tauri::WebviewWindow,expected
 }
 #[derive(Serialize)]
 pub struct FileFailure{file:String,error:String}
+#[derive(Serialize)]
+struct SavedSize{input_bytes:u64,output_bytes:u64,width:Option<u32>,height:Option<u32>}
 #[derive(Default,Serialize)]
-pub struct ImageOutput{saved:Vec<String>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>}
+pub struct ImageOutput{saved:Vec<String>,sizes:Vec<SavedSize>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>}
+impl ImageOutput{
+    fn push_saved(&mut self,path:String,size:SavedSize){self.saved.push(path);self.sizes.push(size);}
+}
+fn load_local_image(path:&Path)->Result<(image::DynamicImage,u64),String>{
+    // Open the canonical local target, not a mutable junction alias.
+    let actual=crate::local_path::canonical_local(path)?;
+    if !actual.is_file(){return Err("Image no longer available locally".into());}
+    images::load_with_size(&actual)
+}
 #[tauri::command]
 pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:String,resize_enabled:bool,width:u32,height:u32,quality:u8,expected_token:String,operation_id:String)->Result<ImageOutput,String>{
     crate::require_utility(&app,&window,"utility-files")?;
@@ -214,30 +225,38 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
         };
         let mut output=ImageOutput::default();
         if format=="pdf"{
+            let mut input_bytes=0u64;
             let pages=paths.iter().map(|p|{
                 current()?;
-                if !local(p)||!p.is_file(){return Err(format!("Image no longer available locally: {}",p.display()));}
-                images::load(p).and_then(|img|images::prepare(img,bounds)).map_err(|e|format!("{}: {e}",p.display()))
+                let (img,len)=load_local_image(p).map_err(|e|format!("{}: {e}",p.display()))?;
+                input_bytes=input_bytes.checked_add(len).ok_or("Input size overflow")?;
+                images::prepare(img,bounds).map_err(|e|format!("{}: {e}",p.display()))
             });
-            let result=images::pdf_iter(paths.len(),pages,quality).and_then(|bytes|write_new_checked(&folder,"OpenSill","pdf",&bytes,&current));
+            let result=images::pdf_iter(paths.len(),pages,quality).and_then(|bytes|{
+                let output_bytes=bytes.len() as u64;
+                let path=write_new_checked(&folder,"OpenSill","pdf",&bytes,&current)?;
+                Ok((path,SavedSize{input_bytes,output_bytes,width:None,height:None}))
+            });
             match result{
-                Ok(path)=>output.saved.push(path),
+                Ok((path,size))=>output.push_saved(path,size),
                 Err(_) if cancelled()=>output.cancelled=true,
                 Err(error)=>return Err(error),
             }
         }else{
             for p in paths {
                 if cancelled(){output.cancelled=true;break;}
-                let result=(||->Result<String,String>{
+                let result=(||->Result<(String,SavedSize),String>{
                     current()?;
-                    if !local(p)||!p.is_file(){return Err("Image no longer available locally".into());}
-                    let img=images::prepare(images::load(p)?,bounds)?;
+                    let (img,input_bytes)=load_local_image(p)?;
+                    let img=images::prepare(img,bounds)?;
                     let bytes=images::encode(&img,&format,quality)?;
+                    let size=SavedSize{input_bytes,output_bytes:bytes.len() as u64,width:Some(img.width()),height:Some(img.height())};
                     let stem=p.file_stem().unwrap_or_default().to_string_lossy();
-                    write_new_checked(&folder,&format!("{stem}-opensill"),&format,&bytes,&current)
+                    let path=write_new_checked(&folder,&format!("{stem}-opensill"),&format,&bytes,&current)?;
+                    Ok((path,size))
                 })();
                 match result{
-                    Ok(path)=>output.saved.push(path),
+                    Ok((path,size))=>output.push_saved(path,size),
                     Err(_) if cancelled()=>{output.cancelled=true;break;}
                     Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error}),
                 }
@@ -267,6 +286,29 @@ pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_to
             if app.state::<Files>().output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}Ok(())
         })
     }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod image_size_tests{
+    use super::*;
+    #[test]fn records_encoded_input_size_and_committed_output_metadata(){
+        let dir=tempfile::tempdir().unwrap();
+        let image=image::DynamicImage::new_rgba8(16,8);
+        let encoded=images::encode(&image,"png",100).unwrap();
+        let path=dir.path().join("input.png");std::fs::write(&path,&encoded).unwrap();
+        let (loaded,bytes)=load_local_image(&path).unwrap();
+        assert_eq!((loaded.width(),loaded.height(),bytes),(16,8,encoded.len() as u64));
+        let resized=images::resize(loaded,8,8).unwrap();
+        let result=images::encode(&resized,"jpg",80).unwrap();
+        let mut output=ImageOutput::default();
+        let saved=write_new(dir.path(),"result","jpg",&result).unwrap();
+        output.push_saved(saved.clone(),SavedSize{input_bytes:bytes,output_bytes:result.len() as u64,width:Some(8),height:Some(4)});
+        assert_eq!(output.saved,[saved.clone()]);
+        assert_eq!(output.sizes[0].output_bytes,std::fs::metadata(saved).unwrap().len());
+        assert_eq!(output.sizes[0].input_bytes,bytes);
+        let json=serde_json::to_value(&output).unwrap();
+        assert_eq!(json["sizes"][0]["width"].as_u64(),Some(8));
+        assert_eq!(json["sizes"][0]["height"].as_u64(),Some(4));
+    }
 }
 fn ensure_batch_revision(actual:u64,expected:u64)->Result<(),String>{
     if actual!=expected{return Err("Image selection changed or window closed; conversion cancelled".into());}

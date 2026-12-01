@@ -49,14 +49,17 @@ impl Seek for BoundedOutput{
         Ok(next)
     }
 }
-pub fn load(path:&Path)->Result<DynamicImage,String>{
+pub fn load(path:&Path)->Result<DynamicImage,String>{load_with_size(path).map(|(image,_)|image)}
+/// Return the encoded byte length observed on the very same opened input
+/// handle used by the bounded decoder, for accurate compression reporting.
+pub fn load_with_size(path:&Path)->Result<(DynamicImage,u64),String>{
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     let metadata=file.metadata().map_err(|e|e.to_string())?;
     if !metadata.is_file(){return Err("Choose a regular image file".into());}
     let len=metadata.len();
     if len==0||len>MAX_INPUT{return Err("Image is empty or exceeds 100 MB".into());}
     let input=BoundedInput{inner:file,len,pos:0};
-    decode_input(std::io::BufReader::new(input))
+    decode_input(std::io::BufReader::new(input)).map(|image|(image,len))
 }
 fn decode_input(input:impl io::BufRead+Seek)->Result<DynamicImage,String>{
     let mut reader=ImageReader::new(input).with_guessed_format().map_err(|e|e.to_string())?;
