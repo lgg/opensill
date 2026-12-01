@@ -3,6 +3,7 @@ use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use crate::settings::Preferences;
+const MANIFEST_LIMIT:usize=128*1024;
 #[derive(Clone,Serialize)]
 pub struct Available{pub key:String,pub name:String}
 fn rules(app:&AppHandle)->Vec<(String,Rule)>{rules_from(&app.state::<Preferences>().shared().0)}
@@ -157,8 +158,8 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
         let Some(path)=app.dialog().file().add_filter("OpenSill plugin manifest",&["json"]).blocking_pick_file()else{return Ok(None);};
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !crate::local_path::existing(&path)||!path.is_file(){return Err("Choose a local manifest file".into());}
-        if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>128*1024{return Err("Manifest too large".into());}
-        let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(128*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>128*1024{return Err("Manifest too large".into());}data};
+        if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>MANIFEST_LIMIT as u64{return Err("Manifest too large".into());}
+        let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(MANIFEST_LIMIT as u64+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>MANIFEST_LIMIT{return Err("Manifest too large".into());}data};
         let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate()?;
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
@@ -180,12 +181,21 @@ fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String
 
 #[tauri::command]
 pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate()}
+// Export only a manifest the importer can read. Prefer readable JSON,
+// but preserve round-trip compatibility for large manifests that fit compactly.
+fn encode_manifest(manifest:&Manifest)->Result<Vec<u8>,String>{
+    manifest.validate()?;
+    let pretty=serde_json::to_vec_pretty(manifest).map_err(|e|e.to_string())?;
+    if pretty.len()<=MANIFEST_LIMIT{return Ok(pretty);}
+    let compact=serde_json::to_vec(manifest).map_err(|e|e.to_string())?;
+    if compact.len()>MANIFEST_LIMIT{return Err("Manifest exceeds the 128 KiB import limit; remove or shorten actions".into());}
+    Ok(compact)
+}
 #[tauri::command]
 pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,String>{
-    manifest.validate()?;
     tauri::async_runtime::spawn_blocking(move||{
         use std::io::Write;
-        let bytes=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;
+        let bytes=encode_manifest(&manifest)?;
         let Some(path)=app.dialog().file().set_file_name(format!("{}.json",manifest.id)).add_filter("OpenSill manifest",&["json"]).blocking_save_file()else{return Ok(false);};
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("json"))||!crate::local_path::new_file(&path){return Err("Choose an unambiguous local .json output file".into());}
@@ -228,5 +238,36 @@ mod http_result_tests{
         assert!(decode_http_text(vec![255]).is_err());
         assert!(decode_http_text(b"a\0b".to_vec()).is_err());
         assert_eq!(decode_http_text("Привет".as_bytes().to_vec()).unwrap(),"Привет");
+    }
+}
+
+#[cfg(test)]
+mod manifest_roundtrip_tests{
+    use super::*;
+    fn manifest(count:usize,length:usize)->Manifest{
+        Manifest{schema:1,id:"test".into(),name:"Test".into(),version:"1".into(),enabled:false,
+            actions:(0..count).map(|i|Rule{id:format!("r-{i}"),name:"Copy".into(),enabled:true,
+                trigger:actions::Trigger::Always,action:Action::Copy{template:"x".repeat(length)}}).collect()}
+    }
+    #[test]fn exported_manifest_respects_import_budget(){
+        let small=manifest(1,10);
+        let bytes=encode_manifest(&small).unwrap();
+        assert_eq!(bytes,serde_json::to_vec_pretty(&small).unwrap());
+        assert_eq!(serde_json::from_slice::<Manifest>(&bytes).unwrap(),small);
+        let large=manifest(40,4096);assert!(large.validate().is_ok());
+        assert!(encode_manifest(&large).unwrap_err().contains("import limit"));
+    }
+    #[test]fn compact_export_preserves_importability_near_limit(){
+        // Select the largest repeated template that fits as compact JSON.
+        let mut low=1;let mut high=4096;
+        while low<high{
+            let mid=(low+high+1)/2;
+            if serde_json::to_vec(&manifest(40,mid)).unwrap().len()<=MANIFEST_LIMIT{low=mid;}else{high=mid-1;}
+        }
+        let value=manifest(40,low);
+        assert!(serde_json::to_vec_pretty(&value).unwrap().len()>MANIFEST_LIMIT);
+        let bytes=encode_manifest(&value).unwrap();
+        assert!(bytes.len()<=MANIFEST_LIMIT);
+        assert_eq!(serde_json::from_slice::<Manifest>(&bytes).unwrap(),value);
     }
 }

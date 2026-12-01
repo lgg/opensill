@@ -22,9 +22,10 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
     let mut add=|id,group,label:&str,value:&str|{
         if !c.disabled.contains(&group){out.push(Item{id,group,label:label.into(),value:value.into()});}
     };
+    let transformable=c.text.len()<=crate::MAX_TRANSFORM_INPUT;
     if c.kind!=ContextKind::Empty{
-        add(Id::Copy,Group::Text,"Copy","");
-        if c.kind==ContextKind::Text{
+        if c.text.len()<=crate::MAX_COPY_TEXT{add(Id::Copy,Group::Text,"Copy","");}
+        if c.kind==ContextKind::Text&&transformable{
             for (name,id) in [("Trim whitespace","trim"),("Single line","single_line"),("Uppercase","uppercase"),("Lowercase","lowercase"),("Normalize line endings","normalize_lines")]{add(Id::Transform,Group::Text,name,id);}
         }
         if c.text.len()<=8000 {
@@ -43,10 +44,10 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
             }
         }
     }
-    if c.kind==ContextKind::Url&&crate::safe_http_url(c.text).is_ok(){
+    if let Some(canonical)= (c.kind==ContextKind::Url).then(||crate::safe_http_url(c.text).ok()).flatten(){
         add(Id::OpenLink,Group::Links,"Open URL","");
         if c.text.len()<=1024{add(Id::Qr,Group::Links,"QR code","");}
-        if c.text.len()<=2000{add(Id::Shorten,Group::Links,"Shorten (is.gd)…","");}
+        if canonical.len()<=2000{add(Id::Shorten,Group::Links,"Shorten (is.gd)…","");}
         if let Ok(u)=url::Url::parse(c.text.trim()){
             let parts:Vec<_>=u.path_segments().into_iter().flatten().filter(|s|!s.is_empty()).take(2).collect();
             if u.host_str()==Some("github.com")&&parts.len()==2&&parts.iter().all(|s|s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'-'))){
@@ -65,14 +66,14 @@ pub fn plan(c:Input<'_>)->Vec<Item>{
     if c.kind==ContextKind::Path{
         let path=unquote_path(c.text);
         // Network paths are deliberately not opened implicitly.
-        if !path.starts_with("\\\\"){
+        if !path.starts_with("\\\\")&&!path.starts_with("//"){
             add(Id::OpenFolder,Group::Files,"Open folder","");add(Id::Reveal,Group::Files,"Reveal path","");
             if has_extension(path,DOCUMENT_EXTENSIONS){add(Id::OpenDocument,Group::Files,"Open document…","");}
             add(Id::TerminalHere,Group::Developer,"Terminal here","");
             if has_extension(path,IMAGE_EXTENSIONS)&&c.files.is_empty(){add(Id::Images,Group::Files,"Process image","path");}
         }
     }
-    if c.kind!=ContextKind::Empty{
+    if c.kind!=ContextKind::Empty&&transformable{
         if c.kind==ContextKind::Json{
             add(Id::Transform,Group::Developer,"Format JSON","json");
             add(Id::Transform,Group::Developer,"Minify JSON","json_minify");
@@ -101,6 +102,24 @@ mod tests{
         let a=plan(Input{files:&files,image:true,..input("",ContextKind::Empty)});
         assert!(a.iter().any(|a|a.id==Id::Images));assert!(a.iter().any(|a|a.id==Id::ClipboardImage));
         assert!(!a.iter().any(|a|a.id==Id::Terminal));
+    }
+    #[test]fn unavailable_actions_are_not_advertised_for_oversized_input(){
+        let text="漢".repeat(crate::MAX_TRANSFORM_INPUT/3+1);
+        let items=plan(input(&text,ContextKind::Text));
+        assert!(items.iter().any(|a|a.id==Id::Copy));
+        assert!(!items.iter().any(|a|a.id==Id::Transform));
+        let url=format!("https://example.org/{}","я".repeat(400));
+        assert!(url.len()<2000&&crate::safe_http_url(&url).unwrap().len()>2000);
+        let items=plan(input(&url,ContextKind::Url));
+        assert!(items.iter().any(|a|a.id==Id::OpenLink));
+        assert!(!items.iter().any(|a|a.id==Id::Shorten));
+    }
+    #[test]fn network_path_slash_variants_do_not_offer_local_file_actions(){
+        for path in [r"\\server\share\image.png","//server/share/image.png"]{
+            let items=plan(input(path,ContextKind::Path));
+            assert!(!items.iter().any(|a|matches!(a.id,Id::OpenFolder|Id::Reveal|Id::OpenDocument|Id::TerminalHere|Id::Images)));
+        }
+        assert!(plan(input("C:/image.png",ContextKind::Path)).iter().any(|a|a.id==Id::OpenDocument));
     }
     #[test]fn language_dedup_and_limits(){
         let langs=vec!["ru".into(),"RU".into(),"en".into()];

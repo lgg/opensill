@@ -48,6 +48,7 @@ pub fn safe_http_url(s: &str) -> Result<String, String> {
 }
 
 pub const MAX_COPY_TEXT:usize=512*1024;
+pub const MAX_TRANSFORM_INPUT:usize=256*1024;
 
 // Format only JSON whitespace, rather than reserializing a Value. This
 // preserves duplicate keys, key order, exact numbers and string escapes.
@@ -87,7 +88,7 @@ fn format_json(text:&str,pretty:bool)->Result<String,String>{
 }
 
 pub fn transform(text: &str, action: &str) -> Result<String, String> {
-    if text.len()>256*1024{return Err("Transformation input exceeds 256 KiB".into());}
+    if text.len()>MAX_TRANSFORM_INPUT{return Err("Transformation input exceeds 256 KiB".into());}
     let result=match action {
         "trim"=>Ok(text.trim().to_owned()),
         "uppercase"=>Ok(text.to_uppercase()),
