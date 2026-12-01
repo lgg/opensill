@@ -190,3 +190,8 @@ Baseline `9475e65`, source head `7244644`. Revalidate frozen focus and exact con
 ## Allocation safety, action dispatch and recording baseline checkpoint — 2026-12-01
 
 Baseline `d50f9b4`, source head `4a20774`. Initialize native clipboard allocation padding before ownership transfer; reject delayed context-validation replies after UI invalidation; refresh rejected media-session capabilities; establish missing opt-in baselines on ineligible observations; retain the masked AI key for retry only when storage fails. 217 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal IPC argument lists matched. All 33 desktop Rust modules searched for changed recording_ticket calls. Two new Rust regression tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Monitor and retention failure recovery checkpoint — 2026-12-01
+
+Baseline `24b3c4e`, source head `64b150e`. Revoke stale monitor context when enumeration is unavailable; invalidate history rows/detail before retention mutation; notify history readers on failed periodic cleanup. Independent SQLite failure/recovery reproduced. All 221 mock UI checks, five checker self-tests, 97 Rust handlers and 109 literal argument lists matched. Two new Rust tests written but not executed. Local toolchain absent and Rust distribution endpoint DNS inaccessible. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
