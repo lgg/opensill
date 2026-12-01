@@ -196,8 +196,13 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         let label = format!("panel-{encoded}-{count}");
         *count += 1;
         let area = monitor.work_area();
-        let mut work=Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height};
         let full_monitor=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
+        let mut work=checked_work_area(full_monitor,Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height});
+        // A monitor enumeration can contain stale or mismatched work-area
+        // geometry after docking, DPI changes or shell reservation updates.
+        // Never position a panel outside its validated physical monitor.
+        #[cfg(windows)]
+        if work.is_none(){work=live_work_area(full_monitor);}
         let profile=settings.profile(&label);
         let in_focus=focus.map(|(x,y)|i64::from(x)>=i64::from(monitor.position().x)&&i64::from(y)>=i64::from(monitor.position().y)&&i64::from(x)<i64::from(monitor.position().x)+i64::from(monitor.size().width)&&i64::from(y)<i64::from(monitor.position().y)+i64::from(monitor.size().height)).unwrap_or(true);
         let visible=settings.mode!=Mode::FollowFocus || in_focus;
@@ -209,15 +214,18 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                 if crate::appbar::remove(hwnd.0 as isize){
                     // The initial monitor snapshot still excludes our old
                     // reservation. Ask Windows again before placing an overlay.
-                    if let Some(refreshed)=live_work_area(full_monitor){work=refreshed;}
+                    work=live_work_area(full_monitor);
                 }
             }
         }
-        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:full_monitor.x,y:full_monitor.y,width:full_monitor.width,height:full_monitor.height,work_x:work.x,work_y:work.y,work_width:work.width,work_height:work.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
+        // A zero-size work area communicates unavailable geometry to the
+        // settings editor without inventing a usable placement.
+        let reported_work=work.unwrap_or(Rect{x:full_monitor.x,y:full_monitor.y,width:0,height:0});
+        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:full_monitor.x,y:full_monitor.y,width:full_monitor.width,height:full_monitor.height,work_x:reported_work.x,work_y:reported_work.y,work_width:reported_work.width,work_height:reported_work.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
         if !profile.enabled {continue;}
         desired.insert(label.clone());
         let Some(info)=inventory.last_mut()else{continue;};
-        let Some(full)=edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge)else{
+        let Some((work,full))=work.and_then(|work|edge_rect(work,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|(work,rect)))else{
             // A disconnected or temporarily unusable work area must not leave
             // an existing always-on-top panel or reserved shell space behind.
             if let Some(panel)=app.get_webview_window(&label){
@@ -252,9 +260,12 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                     Ok(rect)=>r=rect,
                     Err(_)=>{
                         crate::appbar::remove(handle);overlay_fallback=true;
-                        if let Some(refreshed)=live_work_area(full_monitor){
-                            info.work_x=refreshed.x;info.work_y=refreshed.y;info.work_width=refreshed.width;info.work_height=refreshed.height;
-                            if let Some(overlay)=edge_rect(refreshed,monitor.scale_factor(),profile.thickness,profile.edge){r=overlay;}
+                        if let Some((refreshed,overlay))=live_work_area(full_monitor).and_then(|area|edge_rect(area,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|(area,rect))){
+                            info.work_x=refreshed.x;info.work_y=refreshed.y;info.work_width=refreshed.width;info.work_height=refreshed.height;r=overlay;
+                        }else{
+                            info.work_width=0;info.work_height=0;info.panel_status="invalid work area".into();
+                            app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+                            let _=panel.set_focusable(false);let _=panel.hide();continue;
                         }
                     }
                 }
@@ -274,7 +285,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             }
             if !visible{
                 app.state::<crate::panel_context::KeyboardContext>().clear(&label);
-                if panel.is_focused().unwrap_or(false){panel.set_focusable(false)?;}
+                panel.set_focusable(false)?;
                 if panel.is_visible().unwrap_or(false){panel.hide()?;}
             }
             Ok(())
@@ -516,16 +527,19 @@ fn cursor_point()->Option<(i32,i32)>{
 }
 #[cfg(not(windows))]
 fn cursor_point()->Option<(i32,i32)>{None}
+fn keyboard_panel_order(inventory:&[DisplayInfo],label:&str,point:Option<(i32,i32)>)->(bool,bool,String){
+    let display=inventory.iter().find(|d|d.id==label);
+    let contains=display.is_some_and(|d|point.is_some_and(|(x,y)|in_rect(x,y,Rect{x:d.x,y:d.y,width:d.width,height:d.height})));
+    (!contains,!display.is_some_and(|d|d.focused),label.to_owned())
+}
 pub fn keyboard_focus(app:&AppHandle){
     let point=cursor_point();
     if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
     let state=app.state::<DisplayState>();
     if state.reconciling.try_lock().is_err(){return;}
+    let inventory=state.list();
     let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&state.reachable(label)&&w.is_visible().unwrap_or(false)).collect();
-    panels.sort_by_key(|(label,w)|{
-        let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
-        (!contains,label.clone())
-    });
+    panels.sort_by_key(|(label,_)|keyboard_panel_order(&inventory,label,point));
     if let Some((label,panel))=panels.into_iter().next(){
         // A collapsed strip is reachable by hotkey, but it is not an
         // interactive context surface. Expand it before granting focus.
@@ -599,5 +613,20 @@ mod demand_tests{
         assert_eq!(widget_demand(&prefs,["panel-a","panel-b"],false),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
         assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand{audio:true,media:true,metrics:true,selection:true});
         prefs.mode=Mode::Mirrored;assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand::default());
+    }
+}
+
+#[cfg(test)]
+mod keyboard_order_tests{
+    use super::*;
+    #[test]fn cursor_monitor_wins_then_focused_monitor_then_stable_label(){
+        let a=DisplayInfo{id:"panel-a".into(),name:"A".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:"visible".into()};
+        let mut b=a.clone();b.id="panel-b".into();b.x=0;b.focused=true;
+        let inventory=[a,b];
+        let key=|id,point|keyboard_panel_order(&inventory,id,point);
+        assert!(key("panel-a",Some((-1,20)))<key("panel-b",Some((-1,20))));
+        assert!(key("panel-b",Some((0,20)))<key("panel-a",Some((0,20))));
+        assert!(key("panel-b",None)<key("panel-a",None));
+        assert!(key("panel-b",Some((4000,20)))<key("panel-a",Some((4000,20))));
     }
 }
