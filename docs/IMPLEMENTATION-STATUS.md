@@ -220,3 +220,8 @@ Baseline `82eb4fb`, source/test head `8a81cc8`. Hide expired local history previ
 ## Settings round-trip and deletion recovery checkpoint — 2026-12-01
 
 Baseline `05967a0`, source/test head `c704a9e`. Settings persistence uses compact JSON fallback within the shared read/write budget. History deletion invalidates displayed private data before IPC and revalidates after acknowledgement loss. Six new mock assertions; negative-control test failed on baseline and passed on corrected code. All 250 mock assertions, five checker self-checks and static IPC checks passed. One Rust regression written, not executed. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Monitor-aware launch and review checkpoint — 2026-12-01
+
+Baseline `e178128`, source/test head `7e5cea3`. Explicit terminal, pinned application, configured browser, custom Program and Explorer reveal launches use the invoking monitor's current work area through a shared Windows native launcher. New direct GUI processes additionally have a bounded, best-effort placement fallback; it never deliberately follows delegated/existing instances and abandons placement on subsequent input, process/window changes or monitor disappearance. Default shell associations and console hosts are not guaranteed to honor placement. Command confirmation rejects invisible/reordering characters without silently changing the command; optional explain/review code actions open the existing AI utility. All 253 mock UI assertions and five checker self-checks passed; static IPC checks passed. Seven new Rust regression tests written, not executed. Native build, lockfile, real Windows acceptance and performance remain pending. No CI or runner used. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
