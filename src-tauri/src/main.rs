@@ -701,8 +701,15 @@ struct ActionResult(Mutex<ResultSlot>,utility::Busy);
 struct ResultSlot{revision:u64,text:Option<String>}
 #[derive(serde::Serialize)]
 struct ResultView{token:String,text:String}
+pub(crate) fn validate_result_text(text:&str)->Result<(),String>{
+    if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Result contains embedded NUL or exceeds the clipboard text limit".into());}
+    Ok(())
+}
 impl ResultSlot{
-    fn replace(&mut self,text:String){self.revision=self.revision.wrapping_add(1);self.text=Some(text);}
+    fn replace(&mut self,text:String)->Result<(),String>{
+        validate_result_text(&text)?;
+        self.revision=self.revision.wrapping_add(1);self.text=Some(text);Ok(())
+    }
     fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.text=None;}
     fn view(&self)->Option<ResultView>{
         Some(ResultView{token:format!("{:016x}",self.revision),text:self.text.as_ref()?.clone()})
@@ -741,16 +748,24 @@ mod result_slot_tests{
     use super::*;
     #[test]fn result_token_is_invalidated_by_replacement_and_clear(){
         let mut slot=ResultSlot::default();assert!(slot.view().is_none());
-        slot.replace("a\r\nb".into());let old=slot.view().unwrap();
+        slot.replace("a\r\nb".into()).unwrap();let old=slot.view().unwrap();
         assert_eq!(slot.checked_text(&old.token).as_deref(),Some("a\r\nb"));
-        slot.replace("new".into());let next=slot.view().unwrap();
+        slot.replace("new".into()).unwrap();let next=slot.view().unwrap();
         assert!(slot.checked_text(&old.token).is_none());
         assert_eq!(slot.checked_text(&next.token).as_deref(),Some("new"));
         slot.clear();assert!(slot.checked_text(&next.token).is_none());assert!(!slot.copyable(&next.token));
-        slot.replace("new".into());assert_ne!(slot.view().unwrap().token,next.token);
+        slot.replace("new".into()).unwrap();assert_ne!(slot.view().unwrap().token,next.token);
+    }
+    #[test]fn invalid_result_does_not_replace_reviewed_text(){
+        let mut slot=ResultSlot::default();slot.replace("reviewed".into()).unwrap();
+        let token=slot.view().unwrap().token;
+        assert!(slot.replace("a\0b".into()).is_err());
+        assert!(slot.replace("я".repeat(opensill_core::MAX_COPY_TEXT/2+1)).is_err());
+        assert_eq!(slot.checked_text(&token).as_deref(),Some("reviewed"));
+        assert!(validate_result_text(&"x".repeat(opensill_core::MAX_COPY_TEXT)).is_ok());
     }
     #[test]fn empty_response_remains_visible_but_cannot_replace_clipboard(){
-        let mut slot=ResultSlot::default();slot.replace(String::new());
+        let mut slot=ResultSlot::default();slot.replace(String::new()).unwrap();
         let view=slot.view().unwrap();assert!(view.text.is_empty());
         assert!(slot.checked_text(&view.token).is_none());
     }

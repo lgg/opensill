@@ -8,7 +8,9 @@ async function load(){
  const result=await invoke("action_result");
  if(requested!==epoch||document.hidden)return;
  if(result===null){$("status").textContent="Result no longer available";return;}
- if(typeof result?.text!=="string"||typeof result.token!=="string"||!result.token)throw Error("Invalid action result");
+ if(typeof result?.text!=="string"||result.text.includes("\0")||result.text.length>512*1024||typeof result.token!=="string"||!result.token)throw Error("Invalid action result");
+ let bytes=0;for(const char of result.text){const code=char.codePointAt(0);bytes+=code<=0x7f?1:code<=0x7ff?2:code<=0xffff?3:4;}
+ if(bytes>512*1024)throw Error("Invalid action result: text exceeds byte limit");
  $("result").value=result.text;token=result.token;
  $("status").textContent=result.text.length?"Result received":"Empty result";
 }

@@ -1554,6 +1554,12 @@ async function resultSmoke(page){
  document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();
  holdResult=false;resolveResult({text:"obsolete secret",token:"obsolete"});await loading;await settle();
  ensure(nodes.get("result").value==="next result"&&!nodes.get("copy").disabled,"late response replaced current result after reveal");
+ current={text:"a\0b",token:"invalid"};await nodes.get("reload-result").click();await settle();
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value===""&&nodes.get("status").textContent.includes("Invalid action result"),"embedded NUL became copyable");
+ current={text:"я".repeat(262145),token:"oversized"};await nodes.get("reload-result").click();await settle();
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value===""&&nodes.get("status").textContent.includes("byte limit"),"oversized multibyte response became copyable");
+ current={text:"valid",token:"valid"};await nodes.get("reload-result").click();await settle();
+ ensure(!nodes.get("copy").disabled&&nodes.get("result").value==="valid","valid result failed to recover");
  const empty=mockDom(page.html);
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async()=>({text:"",token:"empty"})}}},empty.document);await settle();
  ensure(empty.nodes.get("copy").disabled&&empty.nodes.get("status").textContent==="Empty result","empty result enabled copy");

@@ -307,6 +307,7 @@ fn decode_http_text(data:Vec<u8>)->Result<String,String>{
 /// Caller holds the ActionResult lease. Revalidate before both clipboard
 /// publication and opening the manual-result window.
 pub(crate) fn publish_reviewed_text(app:&AppHandle,window:&tauri::WebviewWindow,monitor:Option<tauri::window::Monitor>,text:String,version:Option<crate::clipboard::Version>,review:&ReviewGuard)->Result<String,String>{
+    crate::validate_result_text(&text)?;
     review.check(app,window)?;
     let status=match crate::clipboard_write::text_if_unchanged_checked(&text,version,||review.check(app,window).is_err()){
         Ok(true)=>return Ok("Result copied to clipboard".into()),
@@ -318,7 +319,7 @@ pub(crate) fn publish_reviewed_text(app:&AppHandle,window:&tauri::WebviewWindow,
 }
 pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
-    state.0.lock().map_err(|_|"Result unavailable")?.replace(text);
+    state.0.lock().map_err(|_|"Result unavailable")?.replace(text)?;
     if let Err(e)=crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true){
         state.0.lock().unwrap_or_else(|e|e.into_inner()).clear();return Err(e);
     }
