@@ -250,7 +250,8 @@ async function panelSmoke(page){
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
  responses.run_builtin="Clipboard paths opened";await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
  ensure(nodes.get("status").textContent==="Clipboard paths opened","file utility opening acknowledgement missing");
- await click("Image tools");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_image"&&c.args.expectedContext==="file"),"image action lost clipboard sequence");
+ responses.run_builtin="Cancelled";await click("Image tools");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_image"&&c.args.expectedContext==="file"),"image action lost clipboard sequence");
+ ensure(nodes.get("status").textContent==="Cancelled","declining image batch replacement appeared successful");
  await click("Save image");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="save_image"&&c.args.expectedContext==="file"),"save action lost native clipboard identity");
  ensure(calls.filter(c=>c.cmd==="run_builtin").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,id,value"),"a built-in trusted raw webview input");
  ensure(!calls.some(c=>["clipboard_paths","clipboard_image_tools","save_clipboard_image","context_images","shorten_url","explorer_paths"].includes(c.cmd)),"legacy built-in IPC still used");
@@ -1042,7 +1043,7 @@ async function filesSmoke(page){
  if(cmd==="copy_output_paths")return "1 output path(s) copied";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");if(rejectChoose)return {status:"rejected",message:"Choose up to 20 local image files"};chosen=true;return {status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};}
- if(cmd==="process_images"){if(cancelFolder)return {saved:[],failed:[],cancelled:true,token:null,preserved:true};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
+ if(cmd==="process_images"){if(cancelFolder)return {saved:[],sizes:[],failed:[],cancelled:true,token:null,preserved:true,operation_id:args.operationId};if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId,preserved:false,operation_id:args.operationId};}
  }}}};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
@@ -1151,7 +1152,7 @@ async function filesSmoke(page){
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
  holdProgress=true;const lateProgress=intervals[0]();await settle();
- resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null});await processing;await settle();holdProcess=false;
+ resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null,preserved:false,operation_id:active.operationId});await processing;await settle();holdProcess=false;
  resolveProgress({phase:"convert",completed:2,total:2,cancelled:true});await lateProgress;holdProgress=false;await settle();
  ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent==="","late progress replaced completed operation state");
  ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
@@ -1181,10 +1182,10 @@ async function filesSmoke(page){
  holdProcess=true;const hiddenConversion=nodes.get("form").events.submit({preventDefault(){}});await settle();
  const operation=calls.filter(c=>c.cmd==="process_images").at(-1).args.operationId;
  document.hidden=true;document.events.visibilitychange();
- resolveProcess({saved:["minimized-output.png"],failed:[],cancelled:false,token:operation});await hiddenConversion;holdProcess=false;
+ resolveProcess({saved:["minimized-output.png"],sizes:[{input_bytes:2048,output_bytes:1024}],failed:[],cancelled:false,token:operation,preserved:false,operation_id:operation});await hiddenConversion;holdProcess=false;
  ensure(nodes.get("output").children.length===0,"late conversion exposed hidden paths");
  document.hidden=false;document.events.visibilitychange();await settle();
- ensure(nodes.get("output").children[0].children[0].textContent==="minimized-output.png"&&!nodes.get("output").children[0].children[1].disabled,"revealing image tools discarded completed files");
+ ensure(nodes.get("output").children[0].children[0].textContent.startsWith("minimized-output.png")&&!nodes.get("output").children[0].children[1].disabled,"revealing image tools discarded completed files");
  await nodes.get("output").children[0].children[1].click();await settle();
  ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===operation,"revealed output lost native operation identity");
  await nodes.get("append-images").click();await settle();ensure(calls.filter(c=>c.cmd==="append_images").at(-1).args.expectedToken==="2"&&nodes.get("output").children.length===1,"cancelled add invalidated completed output");
@@ -1194,8 +1195,12 @@ async function filesSmoke(page){
  appendReply={status:"selected",selection:{files:[{path:"new.png"},{path:"added.png"}],token:"4"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("files").children.length===2&&nodes.get("files").children[1].children[0].textContent==="2. added.png"&&nodes.get("output").children.length===0,"append did not retain order or invalidate obsolete output");
  appendReply={status:"selected",selection:{files:Array.from({length:20},(_,i)=>({path:i+".png"})),token:"5"}};await nodes.get("append-images").click();await settle();ensure(nodes.get("append-images").disabled,"full image batch still offered add");
  holdProcess=true;const wrongOutput=nodes.get("form").events.submit({preventDefault(){}});await settle();
- resolveProcess({saved:["unverified.png"],failed:[],cancelled:false,token:"other:9"});await wrongOutput;await settle();holdProcess=false;
+ resolveProcess({saved:["unverified.png"],sizes:[{input_bytes:1,output_bytes:1}],failed:[],cancelled:false,token:"other:9",preserved:false,operation_id:"other:9"});await wrongOutput;await settle();holdProcess=false;
  ensure(nodes.get("output").children.length===0&&nodes.get("copy-output-paths").disabled&&nodes.get("status").textContent.includes("Invalid processing response"),"foreign operation result became actionable");
+ holdProcess=true;const incomplete=nodes.get("form").events.submit({preventDefault(){}});await settle();
+ const incompleteId=calls.filter(c=>c.cmd==="process_images").at(-1).args.operationId;
+ resolveProcess({saved:["only-one.png"],sizes:[{input_bytes:1,output_bytes:1}],failed:[],cancelled:false,token:incompleteId,preserved:false,operation_id:incompleteId});await incomplete;await settle();holdProcess=false;
+ ensure(nodes.get("output").children.length===0&&nodes.get("status").textContent.includes("Invalid processing response"),"incomplete successful batch became actionable");
  holdOcr=true;const wrongOcr=nodes.get("ocr").click();await settle();
  resolveOcr({text:"foreign result",token:"foreign",recognized:1,empty:19,failed:[],cancelled:false,operation_id:"other:9"});await wrongOcr;holdOcr=false;
  ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("save-ocr").disabled&&nodes.get("status").textContent.includes("Invalid OCR result"),"foreign OCR operation result became actionable");

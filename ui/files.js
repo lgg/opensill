@@ -159,7 +159,26 @@ function imageOptions(){
  if(!Number.isInteger(quality)||quality<1||quality>100)throw Error("Choose a whole quality value from 1–100");
  return {format,resizeEnabled,width,height,quality,expectedToken:expected()};
 }
-$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{const options=imageOptions(),previous=outputModel,reviewed=token;status("Processing locally…");clearOutput();const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));if(!Array.isArray(out?.saved)||out.saved.length>20||!out.saved.every(p=>typeof p==="string"&&p)||!Array.isArray(out.failed)||out.failed.length>20||out.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string")||typeof out.cancelled!=="boolean"||!(out.token===null||typeof out.token==="string"&&out.token.startsWith(reviewed+":")&&out.token===reviewed+":"+jobCounter)||out.token!==null&&!out.saved.length)throw Error("Invalid processing response");if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
+function validOutput(out,operation,format,count){
+ if(out?.operation_id!==operation||typeof out.cancelled!=="boolean"||typeof out.preserved!=="boolean"||
+    !Array.isArray(out.saved)||out.saved.length>20||out.saved.some(p=>typeof p!=="string"||!p)||new Set(out.saved).size!==out.saved.length||
+    !Array.isArray(out.failed)||out.failed.length>count||out.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string")||
+    !Array.isArray(out.sizes)||out.sizes.length!==out.saved.length||out.sizes.some(s=>!Number.isSafeInteger(s?.input_bytes)||s.input_bytes<1||!Number.isSafeInteger(s.output_bytes)||s.output_bytes<1)||
+    !(out.token===null||out.token===operation)||out.token!==null&&!out.saved.length||
+    !out.cancelled&&out.saved.length&&out.token===null)return false;
+ if(out.preserved)return out.cancelled&&!out.saved.length&&!out.failed.length&&out.token===null;
+ if(format==="pdf")return out.failed.length===0&&out.saved.length<=1&&(out.cancelled||out.saved.length===1);
+ const completed=out.saved.length+out.failed.length;
+ return completed<=count&&(out.cancelled||completed===count);
+}
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{
+ const options=imageOptions(),previous=outputModel,reviewed=token,count=selectionModel.files.length;
+ status("Processing locally…");clearOutput();
+ const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));
+ if(reviewed!==token||!validOutput(out,reviewed+":"+jobCounter,options.format,count))throw Error("Invalid processing response");
+ if(out.preserved&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}
+ showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");
+});});
 function showOutput(out){outputModel=out;renderOutput();}
 function sizeLabel(bytes){
  if(bytes<1024)return bytes+" B";
@@ -187,7 +206,7 @@ function renderOutput(){
     const current=()=>outputToken!==null&&epoch===outputEpoch&&reviewed===token&&!document.hidden;
     if(!current())return;
     try{
-     if(action==="reveal")await invoke("reveal_output",{expectedToken:outputToken,index});
+     if(action==="reveal"){await invoke("reveal_output",{expectedToken:outputToken,index});if(current())status("Output revealed in Explorer");}
      else{const result=await invoke("output_file_action",{expectedToken:outputToken,index,action});if(current()){if(typeof result!=="string"||!result)throw Error("Output action outcome unavailable");status(result);}}
     }catch(e){if(current()){if(String(e).includes("Output changed")){outputModel={...out,token:null};renderOutput();}status(String(e));}}
    }));li.append(b);

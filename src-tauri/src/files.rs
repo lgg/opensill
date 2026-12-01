@@ -282,7 +282,7 @@ pub struct FileFailure{file:String,error:String}
 #[derive(Serialize)]
 struct SavedSize{input_bytes:u64,output_bytes:u64,width:Option<u32>,height:Option<u32>}
 #[derive(Default,Serialize)]
-pub struct ImageOutput{saved:Vec<String>,sizes:Vec<SavedSize>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>,preserved:bool}
+pub struct ImageOutput{saved:Vec<String>,sizes:Vec<SavedSize>,failed:Vec<FileFailure>,cancelled:bool,token:Option<String>,preserved:bool,operation_id:Option<String>}
 impl ImageOutput{
     fn push_saved(&mut self,path:String,size:SavedSize){self.saved.push(path);self.sizes.push(size);}
     fn before_processing_cancelled(state:&Files,revision:u64)->Self{
@@ -336,7 +336,10 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
         let _lease=lease;
         crate::require_utility(&app,&window,"utility-files")?;
         let state=app.state::<Files>();
-        let cancelled_before_start=||ImageOutput::before_processing_cancelled(&state,batch.revision);
+        let cancelled_before_start=||{
+            let mut output=ImageOutput::before_processing_cancelled(&state,batch.revision);
+            output.operation_id=Some(operation_id.clone());output
+        };
         operation.progress("choose_folder",0,batch.paths.len());
         if operation.cancelled(){return Ok(cancelled_before_start());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(cancelled_before_start());};
@@ -402,6 +405,7 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
         }
         output.cancelled|=cancelled();
         if crate::ensure_running(&app).is_ok(){output.token=state.publish_output(batch.revision,&operation_id,&output.saved)?;}
+        output.operation_id=Some(operation_id.clone());
         Ok(output)
     }).await.map_err(|e|e.to_string())?
 }
