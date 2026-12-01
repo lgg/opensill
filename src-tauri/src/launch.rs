@@ -13,11 +13,7 @@ fn origin(work:Rect)->Option<(i32,i32)>{
 }
 
 pub fn position(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>)->Option<(i32,i32)>{
-    let monitor=monitor.and_then(|m|{
-        let p=m.position();let s=m.size();
-        app.monitor_from_point(f64::from(p.x)+f64::from(s.width)/2.,
-            f64::from(p.y)+f64::from(s.height)/2.).ok().flatten()
-    }).or_else(||crate::utility::anchor(app,None))?;
+    let monitor=crate::utility::placement_monitor(app,monitor)?;
     origin(crate::utility::checked_monitor_work(&monitor).ok()?)
 }
 

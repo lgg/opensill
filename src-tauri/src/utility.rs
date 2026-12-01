@@ -11,11 +11,13 @@ pub fn anchor(app:&AppHandle,caller:Option<&WebviewWindow>)->Option<Monitor>{
 static OPENING:std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&str,width:f64,height:f64,reload:bool)->Result<(),String>{
     let _gate=OPENING.try_lock().map_err(|_|"Another utility is opening; retry")?;
-    // The target may have disappeared while a worker ran; re-resolve its physical center.
-    let monitor=monitor.and_then(|m|{
-        let p=m.position();let s=m.size();
-        app.monitor_from_point(f64::from(p.x)+f64::from(s.width)/2.,f64::from(p.y)+f64::from(s.height)/2.).ok().flatten()
-    }).or_else(||anchor(app,None));
+    // The invoking display may have disappeared or returned invalid geometry.
+    // Prefer a valid live monitor, not another stale snapshot. If none can
+    // be placed safely, the settings recovery window can use OS placement.
+    let monitor=placement_monitor(app,monitor);
+    if monitor.is_none()&&label!="utility-settings"{
+        return Err("No usable monitor work area; refresh displays and retry".into());
+    }
     let existing=app.get_webview_window(label);
     let is_new=existing.is_none();
     let w=match existing{
@@ -34,6 +36,21 @@ pub fn show(app:&AppHandle,monitor:Option<Monitor>,label:&str,page:&str,title:&s
     result
 }
 fn discard_failed_window(is_new:bool,reload:bool)->bool{is_new||reload}
+fn usable_monitor(m:&Monitor)->bool{
+    valid_scale(m.scale_factor())&&checked_monitor_work(m).is_ok()
+}
+fn valid_scale(scale:f64)->bool{scale.is_finite()&&scale>0.0}
+pub(crate) fn placement_monitor(app:&AppHandle,requested:Option<Monitor>)->Option<Monitor>{
+    let resolved=requested.and_then(|m|{
+        let p=m.position();let s=m.size();
+        app.monitor_from_point(f64::from(p.x)+f64::from(s.width)/2.,f64::from(p.y)+f64::from(s.height)/2.).ok().flatten()
+    });
+    let cursor=||app.cursor_position().ok().and_then(|p|app.monitor_from_point(p.x,p.y).ok().flatten()).filter(usable_monitor);
+    resolved.filter(usable_monitor)
+        .or_else(cursor)
+        .or_else(||app.primary_monitor().ok().flatten().filter(usable_monitor))
+        .or_else(||app.available_monitors().ok()?.into_iter().find(usable_monitor))
+}
 pub(crate) fn checked_monitor_work(m:&Monitor)->Result<Rect,String>{
     let p=m.position();let s=m.size();let a=m.work_area();
     crate::displays::checked_work_area(Rect{x:p.x,y:p.y,width:s.width,height:s.height},Rect{x:a.position.x,y:a.position.y,width:a.size.width,height:a.size.height}).ok_or_else(||"Invalid monitor work area".into())
@@ -84,12 +101,12 @@ fn place(w:&WebviewWindow,monitor:Option<Monitor>,width:f64,height:f64,reload:bo
 }
 
 fn logical_extent(physical:u32,scale:f64)->Option<f64>{
-    if physical==0||!scale.is_finite()||scale<=0.0{return None;}
+    if physical==0||!valid_scale(scale){return None;}
     let logical=f64::from(physical)/scale;
     (logical.is_finite()&&logical>0.0).then_some(logical)
 }
 fn fit_client(logical:f64,scale:f64,work:u32,frame:u32)->Option<u32>{
-    if !logical.is_finite()||logical<=0.0||!scale.is_finite()||scale<=0.0{return None;}
+    if !logical.is_finite()||logical<=0.0||!valid_scale(scale){return None;}
     let available=work.checked_sub(frame).filter(|v|*v>0)?;
     let physical=logical*scale;
     if !physical.is_finite(){return None;}
@@ -145,5 +162,16 @@ mod tests{
     #[test]fn lease_blocks_until_dropped(){
         let busy=Busy::default();let copy=busy.clone();let lease=busy.acquire().unwrap();
         assert!(copy.acquire().is_err());drop(lease);assert!(copy.acquire().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod placement_scale_tests{
+    use super::*;
+    #[test]fn invalid_destination_scale_is_never_used_for_geometry(){
+        for value in [f64::NAN,f64::INFINITY,f64::NEG_INFINITY,-1.0,0.0]{
+            assert!(!valid_scale(value));assert!(fit_client(560.,value,1920,16).is_none());
+        }
+        for value in [1.0,1.25,1.5,2.0]{assert!(valid_scale(value));assert!(fit_client(560.,value,1920,16).is_some());}
     }
 }
