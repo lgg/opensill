@@ -45,9 +45,9 @@ impl MediaState{
         self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
         Ok(result)
     }
-    pub fn change_speaker(&self,volume:Option<u8>,muted:Option<bool>,expected:String)->Result<crate::audio::Speaker,String>{
+    pub fn change_speaker(&self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String)->Result<crate::audio::Speaker,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=match worker.change_speaker(volume,muted,expected){
+        let value=match worker.change_speaker(volume,muted,delta,expected){
             Ok(value)=>value,
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=None;return Err(error);}
         };

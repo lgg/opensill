@@ -320,11 +320,12 @@ async fn microphone(muted:Option<bool>,expected_device:Option<String>,state:taur
     tauri::async_runtime::spawn_blocking(move||state.change_mic(muted,expected)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,muted:Option<bool>,expected_device:Option<String>)->Result<audio::Speaker,String>{
-    if volume.is_none()&&muted.is_none(){return state.get().speaker.ok_or("Speaker unavailable".into());}
+async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected_device:Option<String>)->Result<audio::Speaker,String>{
+    if volume.is_none()&&muted.is_none()&&delta.is_none(){return state.get().speaker.ok_or("Speaker unavailable".into());}
+    if !audio::valid_speaker_request(volume,muted,delta){return Err("Choose one valid speaker operation".into());}
     let state=state.inner().clone();
     let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh speaker before changing it")?;
-    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,muted,expected)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,muted,delta,expected)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn timer_elapsed(state:tauri::State<'_,timer::CallTimer>)->Option<u64>{state.status().elapsed}

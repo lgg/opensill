@@ -138,7 +138,17 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
         // identified. Never toggle an identified session with this action.
         _=>return Err("Unknown targeted media action".into()),
     }.map_err(|e|e.to_string())?;
-    if !supported{return Ok(Some(false));}
+    if !supported{
+        // Some players implement only TryTogglePlayPauseAsync. Preserve
+        // compatibility but re-read the state and capability before toggling;
+        // never toggle an already satisfied explicit Play/Pause request.
+        if !matches!(action,"play"|"pause"){return Ok(Some(false));}
+        let latest=session.GetPlaybackInfo().map_err(|e|e.to_string())?;
+        let playing=latest.PlaybackStatus().map_err(|e|e.to_string())?==Status::Playing;
+        if playback_satisfied(action,playing){return Ok(Some(true));}
+        if !latest.Controls().and_then(|c|c.IsPlayPauseToggleEnabled()).map_err(|e|e.to_string())?{return Ok(Some(false));}
+        return session.TryTogglePlayPauseAsync().and_then(|v|v.join()).map(Some).map_err(|e|e.to_string());
+    }
     let result=match action{
         "play"=>session.TryPlayAsync(),
         "pause"=>session.TryPauseAsync(),

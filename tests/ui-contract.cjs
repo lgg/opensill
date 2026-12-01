@@ -181,6 +181,8 @@ async function panelSmoke(page){
  await widgets.find(b=>b.textContent==="Pause").click();await settle();
  ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="pause"&&c.args.expectedApp==="Player.App"),"Pause used toggle instead of explicit native action");
  responses.panel_context.media.media={...responses.panel_context.media.media,can_pause:false};
+ await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"toggle-only native session lost playback control");
+ responses.panel_context.media.media={...responses.panel_context.media.media,can_toggle:false};
  await api.poll();ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"unsupported explicit pause shown");
  const mediaCalls=calls.filter(c=>c.cmd==="media_key").length;
  await next.click();await settle();ensure(calls.filter(c=>c.cmd==="media_key").length===mediaCalls,"obsolete detached media button dispatched action");
@@ -777,7 +779,7 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.muted===true&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
  await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
- ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.volume===45&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.delta===5&&c.args.volume===null&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");

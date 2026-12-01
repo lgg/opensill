@@ -7,7 +7,7 @@ use crate::{winrt::{MediaInfo,OcrLanguage},system_clipboard::Item};
 const REQUEST_LIMIT:usize=64*1024;
 const RESPONSE_LIMIT:usize=512*1024;
 #[derive(Serialize,Deserialize)]
-enum Request{Media,MediaControl(String,Option<String>),Ocr(String,Option<String>),OcrLanguages,History,Restore(String),AudioStatus,MicrophoneSet(bool,String),Speaker(Option<u8>,Option<bool>,String)}
+enum Request{Media,MediaControl(String,Option<String>),Ocr(String,Option<String>),OcrLanguages,History,Restore(String),AudioStatus,MicrophoneSet(bool,String),Speaker(Option<u8>,Option<bool>,Option<i8>,String)}
 #[derive(Serialize,Deserialize)]
 enum Response{Media(MediaInfo),Control(Option<bool>),Text(String),OcrLanguages(Vec<OcrLanguage>),History(Vec<Item>),Restored,AudioStatus(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),Mic(crate::audio::Microphone),Speaker(crate::audio::Speaker)}
 type Reply=Result<Response,String>;
@@ -15,7 +15,7 @@ fn valid(r:&Request)->bool{
     match r{
         Request::Media|Request::History|Request::AudioStatus|Request::OcrLanguages=>true,
         Request::MicrophoneSet(_,token)=>crate::audio::valid_device_token(token),
-        Request::Speaker(volume,muted,token)=>volume.is_none_or(|v|v<=100)&&(volume.is_some()!=muted.is_some())&&crate::audio::valid_device_token(token),
+        Request::Speaker(volume,muted,delta,token)=>crate::audio::valid_speaker_request(*volume,*muted,*delta)&&crate::audio::valid_device_token(token),
         Request::MediaControl(s,app)=>match (s.as_str(),app.as_deref()){
             ("play"|"pause",Some(a))=>crate::winrt::valid_media_app(a),
             ("next"|"previous",a)=>a.is_none_or(crate::winrt::valid_media_app),
@@ -38,9 +38,9 @@ pub fn serve()->io::Result<()>{
             }),
             Request::History=>crate::system_clipboard::list().map(Response::History),
             Request::Restore(id)=>crate::system_clipboard::restore(&id).map(|_|Response::Restored),
-            Request::AudioStatus=>Ok(Response::AudioStatus(crate::audio::microphone(None,None).ok(),crate::audio::speaker(None,None,None).ok())),
+            Request::AudioStatus=>Ok(Response::AudioStatus(crate::audio::microphone(None,None).ok(),crate::audio::speaker(None,None,None,None).ok())),
             Request::MicrophoneSet(muted,token)=>crate::audio::microphone(Some(muted),Some(&token)).map(Response::Mic),
-            Request::Speaker(volume,muted,token)=>crate::audio::speaker(volume,muted,Some(&token)).map(Response::Speaker),
+            Request::Speaker(volume,muted,delta,token)=>crate::audio::speaker(volume,muted,delta,Some(&token)).map(Response::Speaker),
         };Ok(result)
     })
 }
@@ -74,8 +74,8 @@ impl Worker{
     pub fn set_mic(&mut self,muted:bool,expected:String)->Result<crate::audio::Microphone,String>{
         match self.ask(Request::MicrophoneSet(muted,expected),3)?{Response::Mic(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
-    pub fn change_speaker(&mut self,volume:Option<u8>,muted:Option<bool>,expected:String)->Result<crate::audio::Speaker,String>{
-        match self.ask(Request::Speaker(volume,muted,expected),3)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
+    pub fn change_speaker(&mut self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String)->Result<crate::audio::Speaker,String>{
+        match self.ask(Request::Speaker(volume,muted,delta,expected),3)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
     pub fn media(&mut self)->Result<MediaInfo,String>{
         match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
@@ -114,6 +114,6 @@ mod tests{
     }
     #[test]fn rejects_invalid_commands(){
         assert!(!valid(&Request::Restore("".into())));assert!(!valid(&Request::MediaControl("unknown".into(),None)));
-        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::MediaControl("play".into(),Some("player.exe".into()))));assert!(!valid(&Request::MediaControl("pause".into(),None)));assert!(!valid(&Request::MediaControl("play_pause".into(),Some("player.exe".into()))));assert!(valid(&Request::History));let token="a".repeat(64);assert!(!valid(&Request::Speaker(Some(101),None,token.clone())));assert!(!valid(&Request::Speaker(None,None,token.clone())));assert!(valid(&Request::Speaker(None,Some(true),token.clone())));assert!(valid(&Request::Speaker(None,Some(false),token.clone())));assert!(!valid(&Request::Speaker(Some(40),Some(true),token.clone())));assert!(!valid(&Request::Speaker(Some(40),None,String::new())));assert!(valid(&Request::MicrophoneSet(true,token)));assert!(!valid(&Request::MicrophoneSet(false,String::new())));
+        assert!(valid(&Request::MediaControl("next".into(),None)));assert!(valid(&Request::MediaControl("play".into(),Some("player.exe".into()))));assert!(!valid(&Request::MediaControl("pause".into(),None)));assert!(!valid(&Request::MediaControl("play_pause".into(),Some("player.exe".into()))));assert!(valid(&Request::History));let token="a".repeat(64);assert!(!valid(&Request::Speaker(Some(101),None,None,token.clone())));assert!(!valid(&Request::Speaker(None,None,None,token.clone())));assert!(valid(&Request::Speaker(None,Some(true),None,token.clone())));assert!(valid(&Request::Speaker(None,Some(false),None,token.clone())));assert!(valid(&Request::Speaker(None,None,Some(5),token.clone())));assert!(!valid(&Request::Speaker(None,Some(true),Some(5),token.clone())));assert!(!valid(&Request::Speaker(Some(40),Some(true),None,token.clone())));assert!(!valid(&Request::Speaker(Some(40),None,None,String::new())));assert!(valid(&Request::MicrophoneSet(true,token)));assert!(!valid(&Request::MicrophoneSet(false,String::new())));
     }
 }

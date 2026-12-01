@@ -98,13 +98,13 @@ function showSpeaker(s){speakerDevice=s?.device_token||null;if(!speakerDevice||t
 async function refreshSpeaker(){
  if(volumeBusy||volumeDragging||volumePolling||document.hidden)return;
  volumePolling=true;const epoch=volumeEpoch;
- try{const s=await invoke("speaker_volume",{volume:null,muted:null,expectedDevice:null});if(epoch===volumeEpoch&&!volumeDragging)showSpeaker(s);}
+ try{const s=await invoke("speaker_volume",{volume:null,muted:null,delta:null,expectedDevice:null});if(epoch===volumeEpoch&&!volumeDragging)showSpeaker(s);}
  catch(_){if(epoch===volumeEpoch&&!volumeDragging){speakerDevice=null;$("volume").disabled=true;$("speaker-mute").disabled=true;$("volume-value").textContent="Unavailable";}}
  finally{volumePolling=false;if(epoch!==volumeEpoch)refreshSpeaker();}
 }
 async function changeSpeaker(volume,muted,expectedDevice=speakerDevice){
  if(volumeBusy||!expectedDevice)return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
- try{showSpeaker(await invoke("speaker_volume",{volume,muted,expectedDevice}));}
+ try{showSpeaker(await invoke("speaker_volume",{volume,muted,delta:null,expectedDevice}));}
  catch(e){speakerDevice=null;$("status").textContent=String(e);$("volume-value").textContent="Refreshing…";}
  finally{volumeBusy=false;refreshSpeaker();}
 }

@@ -78,18 +78,18 @@ function render() {
       const expectedApp=mediaSession?.app||null;
       if(mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
       const playbackAction=mediaSession?(mediaPlaying?"pause":"play"):"play_pause";
-      const playbackAllowed=mediaSession?(mediaPlaying?mediaSession.can_pause:mediaSession.can_play):true;
+      const playbackAllowed=mediaSession?((mediaPlaying?mediaSession.can_pause:mediaSession.can_play)===true||mediaSession.can_toggle===true):true;
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaSession?(mediaPlaying?"Pause":"Play"):"Play / pause",playbackAction,playbackAllowed],["Next","next",mediaSession?.can_next]]){
         if(!mediaSession||(expectedApp&&allowed===true))button(label,()=>invoke("media_key",{action,expectedApp}));
       }
       const reviewedSpeaker=speaker,generation=renderGeneration;
-      async function changeVolume(volume,muted){
-        try{speaker=await invoke("speaker_volume",{volume,muted,expectedDevice:reviewedSpeaker.device_token});}
+      async function changeVolume(volume,muted,delta=null){
+        try{speaker=await invoke("speaker_volume",{volume,muted,delta,expectedDevice:reviewedSpeaker.device_token});}
         catch(e){speaker=null;throw e;}finally{mediaKey="";render();}
       }
       if(reviewedSpeaker?.device_token){
-        button("Volume −",()=>changeVolume(Math.max(0,reviewedSpeaker.volume-5),null));
-        button("Volume +",()=>changeVolume(Math.min(100,reviewedSpeaker.volume+5),null));
+        button("Volume −",()=>changeVolume(null,null,-5));
+        button("Volume +",()=>changeVolume(null,null,5));
       }else{
         button("System volume −",()=>invoke("media_key",{action:"volume_down"}));
         button("System volume +",()=>invoke("media_key",{action:"volume_up"}));
