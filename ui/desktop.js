@@ -17,12 +17,12 @@ function parseDate(value){
  const date=new Date(year,month-1,day,12);
  return dateKey(date)===value?date:null;
 }
-let selectedDate=new Date(),visibleMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1,12),renderedToday=null;
+let selectedDate=new Date(),visibleMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1,12),renderedToday=null,calendarEpoch=0;
 const weekdayFormatter=new Intl.DateTimeFormat(undefined,{weekday:"short"});
 const dayFormatter=new Intl.DateTimeFormat(undefined,{dateStyle:"full"});
 const monthFormatter=new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long"});
 function renderCalendar(focusDay=false){
- const today=dateKey(new Date()),selected=dateKey(selectedDate);renderedToday=today;
+ const epoch=++calendarEpoch,today=dateKey(new Date()),selected=dateKey(selectedDate);renderedToday=today;
  $("calendar").value=selected;
  $("calendar-month").textContent=monthFormatter.format(visibleMonth);
  $("calendar-selected").textContent=dayFormatter.format(selectedDate);
@@ -42,8 +42,9 @@ function renderCalendar(focusDay=false){
   button.setAttribute("aria-label",dayFormatter.format(date));button.setAttribute("aria-pressed",String(key===selected));
   if(key===selected)button.className="calendar-active";
   if(key===today)button.setAttribute("aria-current","date");
-  button.addEventListener("click",()=>selectDate(date,true));
+  button.addEventListener("click",()=>{if(epoch===calendarEpoch&&!document.hidden)selectDate(date,true);});
   button.addEventListener("keydown",event=>{
+    if(epoch!==calendarEpoch||document.hidden)return;
     const delta={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key];
     if(delta===undefined)return;event.preventDefault();
     const next=new Date(y,m,d+delta,12);if(next.getFullYear()>=1900&&next.getFullYear()<=9999)selectDate(next,true);
@@ -53,14 +54,15 @@ function renderCalendar(focusDay=false){
 }
 function selectDate(date,focusDay=false){selectedDate=date;visibleMonth=new Date(date.getFullYear(),date.getMonth(),1,12);renderCalendar(focusDay);}
 function moveMonth(delta){
+ if(document.hidden)return;
  const next=new Date(visibleMonth.getFullYear(),visibleMonth.getMonth()+delta,1,12);
  if(next.getFullYear()<1900||next.getFullYear()>9999)return;
  visibleMonth=next;renderCalendar();
 }
 $("calendar-prev").addEventListener("click",()=>moveMonth(-1));
 $("calendar-next").addEventListener("click",()=>moveMonth(1));
-$("calendar-today").addEventListener("click",()=>selectDate(new Date()));
-$("calendar").addEventListener("change",()=>{const date=parseDate($("calendar").value);if(date)selectDate(date);else renderCalendar();});
+$("calendar-today").addEventListener("click",()=>{if(!document.hidden)selectDate(new Date());});
+$("calendar").addEventListener("change",()=>{if(document.hidden)return;const date=parseDate($("calendar").value);if(date)selectDate(date);else renderCalendar();});
 renderCalendar();
 for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
  const b=document.createElement("button");b.textContent=name;b.addEventListener("click",async()=>{if(document.hidden)return;try{await invoke("quick_launch",{id});}catch(e){$("status").textContent=String(e);}});$("launch").append(b);
@@ -102,9 +104,10 @@ $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
 let polling=false,metricsEpoch=0;async function metrics(){if(polling||document.hidden)return;polling=true;const epoch=metricsEpoch;try{const m=await invoke("system_metrics");if(epoch!==metricsEpoch||document.hidden)return;$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){if(epoch===metricsEpoch&&!document.hidden)$("metrics").textContent="System metrics unavailable";}finally{polling=false;if(epoch!==metricsEpoch&&!document.hidden)void metrics();}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
 
-let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false,speakerDevice=null,dragDevice=null,dragCancelled=false,speakerMuted=null;
-function showSpeaker(s){speakerDevice=s?.device_token||null;if(!speakerDevice||typeof s.muted!=="boolean")throw Error("Speaker identity unavailable");speakerMuted=s.muted;$("volume").disabled=false;$("speaker-mute").disabled=false;$("volume").value=String(s.volume);$("volume-value").textContent=s.volume+"%";$("speaker-mute").textContent=s.muted?"Unmute":"Mute";}
+let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false,speakerDevice=null,dragDevice=null,dragCancelled=false,speakerMuted=null,dragStarted=0;
+function showSpeaker(s){if(typeof s?.device_token!=="string"||!s.device_token||typeof s.muted!=="boolean"||!Number.isInteger(s.volume)||s.volume<0||s.volume>100)throw Error("Speaker state unavailable");speakerDevice=s.device_token;speakerMuted=s.muted;$("volume").disabled=false;$("speaker-mute").disabled=false;$("volume").value=String(s.volume);$("volume-value").textContent=s.volume+"%";$("speaker-mute").textContent=s.muted?"Unmute":"Mute";}
 async function refreshSpeaker(){
+ if(volumeDragging&&Date.now()-dragStarted>5000)cancelDrag();
  if(volumeBusy||volumeDragging||volumePolling||document.hidden)return;
  volumePolling=true;const epoch=volumeEpoch;
  try{const s=await invoke("speaker_volume",{volume:null,muted:null,delta:null,expectedDevice:null});if(epoch===volumeEpoch&&!volumeDragging&&!document.hidden)showSpeaker(s);}
@@ -112,13 +115,13 @@ async function refreshSpeaker(){
  finally{volumePolling=false;if(epoch!==volumeEpoch)refreshSpeaker();}
 }
 async function changeSpeaker(volume,muted,expectedDevice=speakerDevice){
- if(volumeBusy||!expectedDevice||document.hidden)return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
+ if(volumeBusy||!expectedDevice||document.hidden||volume!==null&&(!Number.isInteger(volume)||volume<0||volume>100))return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
  const epoch=volumeEpoch;
  try{const s=await invoke("speaker_volume",{volume,muted,delta:null,expectedDevice});if(epoch===volumeEpoch&&!document.hidden)showSpeaker(s);}
  catch(e){if(epoch===volumeEpoch&&!document.hidden){speakerDevice=null;speakerMuted=null;$("status").textContent=String(e);$("volume-value").textContent="Refreshing…";}}
  finally{volumeBusy=false;refreshSpeaker();}
 }
-$("volume").addEventListener("pointerdown",()=>{volumeDragging=true;dragDevice=speakerDevice;dragCancelled=false;volumeEpoch++;});
+$("volume").addEventListener("pointerdown",()=>{if(document.hidden||volumeBusy||!speakerDevice)return;volumeDragging=true;dragStarted=Date.now();dragDevice=speakerDevice;dragCancelled=false;volumeEpoch++;});
 function endDrag(){volumeDragging=false;}
 function cancelDrag(){
  if(dragDevice!==null||volumeDragging){dragCancelled=true;dragDevice=null;volumeEpoch++;}
@@ -134,9 +137,10 @@ $("volume").addEventListener("pointerup",endDrag);
 $("volume").addEventListener("lostpointercapture",endDrag);
 $("volume").addEventListener("blur",cancelDrag);
 window.addEventListener("pointerup",endDrag);
+window.addEventListener("pointercancel",cancelDrag);
 window.addEventListener("blur",cancelDrag);
 $("volume").addEventListener("input",()=>{$("volume-value").textContent=$("volume").value+"%";});
-$("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled){refreshSpeaker();return;}const expected=dragDevice||speakerDevice;dragDevice=null;return changeSpeaker(Number($("volume").value),null,expected);});
+$("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled||document.hidden){refreshSpeaker();return;}const expected=dragDevice||speakerDevice;dragDevice=null;return changeSpeaker(Number($("volume").value),null,expected);});
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
@@ -179,11 +183,11 @@ $("pin-app").addEventListener("click",()=>pinRun(async()=>{
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{await loadPins();$("status").textContent="Pinned apps refreshed";}));
 document.addEventListener("visibilitychange",()=>{
  if(document.hidden){
-  visibilityEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
+  visibilityEpoch++;calendarEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
   cancelDrag();volumeEpoch++;speakerDevice=null;speakerMuted=null;$("volume").disabled=$("speaker-mute").disabled=true;$("volume-value").textContent="";
   pinEpoch++;pinReady=false;pinToken=null;$("pinned").replaceChildren();$("pin-app").disabled=$("reload-pins").disabled=$("pick-app").disabled=true;
   return;
  }
- void tick();void metrics();void refreshSpeaker();if(pinBusy)pinResume=true;else void pinRun(loadPins);
+ renderCalendar();void tick();void metrics();void refreshSpeaker();if(pinBusy)pinResume=true;else void pinRun(loadPins);
 });
 if(!document.hidden)pinRun(loadPins);

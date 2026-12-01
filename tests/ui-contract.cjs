@@ -662,6 +662,7 @@ async function settingsSmoke(page){
 async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
+ let clock=1000;class TestDate extends Date{static now(){return clock;}}
  let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
@@ -687,7 +688,7 @@ async function desktopSmoke(page){
    if(cmd==="edit_quick_app")return;
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
- new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
+ new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  ensure(nodes.get("volume").value==="20","initial speaker missing");
  nodes.get("command-text").value=" ";await nodes.get("run-command").click();
  ensure(!calls.some(c=>c.cmd==="confirm_terminal"),"blank desktop command dispatched");
@@ -702,7 +703,8 @@ async function desktopSmoke(page){
  nodes.get("calendar").value="2024-02-29";await nodes.get("calendar").events.change();
  const days=()=>nodes.get("calendar-grid").children.filter(n=>n.dataset.date);
  ensure(days().length===29&&days().at(-1).dataset.date==="2024-02-29","leap month rendered incorrectly");
- await nodes.get("calendar-next").click();ensure(days().length===31&&days()[0].dataset.date==="2024-03-01","next month failed");
+ const oldDay=days()[0]; await nodes.get("calendar-next").click();ensure(days().length===31&&days()[0].dataset.date==="2024-03-01","next month failed");
+ await oldDay.click();ensure(days()[0].dataset.date==="2024-03-01","detached calendar row changed active month");
  await nodes.get("calendar-prev").click();ensure(days().length===29,"previous month failed");
  await days()[0].click();ensure(nodes.get("calendar").value==="2024-02-01","date selection not synchronized");
  await days()[0].events.keydown({key:"ArrowLeft",preventDefault(){}});ensure(nodes.get("calendar").value==="2024-01-31","keyboard navigation across month boundary failed");
@@ -739,6 +741,12 @@ async function desktopSmoke(page){
  const mutations=()=>calls.filter(c=>c.cmd==="speaker_volume"&&c.args.volume!==null).length;
  const priorCancelled=mutations();nodes.get("volume").value="5";await nodes.get("volume").events.change();await settle();
  ensure(mutations()===priorCancelled,"cancelled slider gesture changed a replacement endpoint");
+ nodes.get("volume").events.pointerdown();nodes.get("volume").value="10";windowEvents.pointercancel();await nodes.get("volume").events.change();await settle();
+ ensure(mutations()===priorCancelled,"global cancellation dispatched obsolete desktop volume");
+ nodes.get("volume").events.pointerdown();const priorStuck=read;clock+=6000;await intervals[2]();await settle();
+ ensure(read>priorStuck,"stuck desktop pointer prevented speaker polling");
+ nodes.get("volume").value="11";await nodes.get("volume").events.change();await settle();
+ ensure(mutations()===priorCancelled,"expired desktop gesture changed speaker");
  nodes.get("volume").events.keydown({key:"ArrowRight"});nodes.get("volume").value="71";await nodes.get("volume").events.change();await settle();
  ensure(mutations()===priorCancelled+1&&calls.filter(c=>c.cmd==="speaker_volume"&&c.args.volume!==null).at(-1).args.expectedDevice==="speaker-b","keyboard volume did not recover after cancellation");
  ensure(nodes.get("pinned").children.length===1,"initial pinned app missing");
@@ -764,6 +772,7 @@ async function desktopSmoke(page){
   ensure(calls.some(c=>c.cmd==="remove_quick_app"&&c.args.expectedList==="list-1"),"pin deletion lost reviewed list identity");
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
+ const validMutations=mutations();nodes.get("volume").value="101";await nodes.get("volume").events.change();await settle();ensure(mutations()===validMutations,"invalid volume reached native dispatch");
  const beforeHidden=nodes.get("volume").value;autoSpeakerMutation=false;nodes.get("volume").value="45";const pendingSpeaker=nodes.get("volume").events.change();await settle();
  document.hidden=true;document.events.visibilitychange();const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
