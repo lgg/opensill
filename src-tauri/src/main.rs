@@ -312,16 +312,18 @@ async fn history_clear(state: tauri::State<'_, history::History>) -> Result<(),S
 fn system_history()->Result<(),String>{input::send(&[0x5b,0x56])}
 
 #[tauri::command]
-async fn microphone(toggle: bool,state:tauri::State<'_,media_state::MediaState>) -> Result<bool,String> {
+async fn microphone(toggle:bool,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
     if !toggle{return state.get().microphone.ok_or("Microphone unavailable".into());}
     let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||state.change_mic()).await.map_err(|e|e.to_string())?
+    let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh microphone before changing it")?;
+    tauri::async_runtime::spawn_blocking(move||state.change_mic(expected)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,toggle:Option<bool>)->Result<audio::Speaker,String>{
+async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,toggle:Option<bool>,expected_device:Option<String>)->Result<audio::Speaker,String>{
     if volume.is_none()&&!toggle.unwrap_or(false){return state.get().speaker.ok_or("Speaker unavailable".into());}
     let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,toggle.unwrap_or(false))).await.map_err(|e|e.to_string())?
+    let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh speaker before changing it")?;
+    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,toggle.unwrap_or(false),expected)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn timer_elapsed(state: tauri::State<'_, timer::CallTimer>) -> Option<u64> { state.elapsed() }

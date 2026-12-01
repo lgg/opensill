@@ -122,7 +122,7 @@ async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
- const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
+ const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_elapsed:null};
  const responses={panel_context:context,transform_text:"digest",shorten_url:"https://v.gd/abc",validate_panel_context:{sequence:123,owner:"ab"},publish_computed_text:"Result copied to clipboard"};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
@@ -173,7 +173,7 @@ async function panelSmoke(page){
  await click("Copied files");ensure(calls.some(c=>c.cmd==="clipboard_paths"&&c.args.expectedSequence===456),"file action lost clipboard sequence");
  await click("Image tools");ensure(calls.some(c=>c.cmd==="clipboard_image_tools"&&c.args.expectedSequence===456),"image action lost clipboard sequence");
  await click("Save image");ensure(calls.some(c=>c.cmd==="save_clipboard_image"&&c.args.expectedSequence===456),"save action lost clipboard sequence");
- responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:false,speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_toggle:true,can_next:true}}};
+ responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_toggle:true,can_next:true}}};
  await api.poll();const widgets=nodes.get("widgets").children;
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
  const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
@@ -516,9 +516,9 @@ async function desktopSmoke(page){
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.toggle)return new Promise(r=>resolveChange=r);
-     read++;if(read===1)return {volume:20,muted:false};
+     read++;if(read===1)return {volume:20,muted:false,device_token:"speaker-a"};
      if(read===2)return new Promise(r=>resolveOld=r);
-     return {volume:70,muted:false};
+     return {volume:70,muted:false,device_token:"speaker-a"};
    }
    if(cmd==="countdown_status"){
      if(failTimer)throw Error("timer error");
@@ -553,9 +553,10 @@ async function desktopSmoke(page){
  nodes.get("volume").value="70";
  const change=nodes.get("volume").events.change();await settle();
  ensure(nodes.get("volume").disabled,"volume stays interactive while changing");
- resolveOld({volume:20,muted:false});await pending;await settle();
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.volume===70&&c.args.expectedDevice==="speaker-a"),"desktop speaker mutation lost displayed endpoint");
+ resolveOld({volume:20,muted:false,device_token:"speaker-a"});await pending;await settle();
  ensure(nodes.get("volume").value==="70","stale speaker read overwrote user input");
- resolveChange({volume:70,muted:false});await change;await settle();
+ resolveChange({volume:70,muted:false,device_token:"speaker-a"});await change;await settle();
  ensure(nodes.get("volume").value==="70"&&!nodes.get("volume").disabled,"speaker change not published");
  const oldTimer=intervals[0]();await settle();await nodes.get("stop").click();await settle();
  resolveOldTimer({remaining:42,expired:false});await oldTimer;await settle();
@@ -700,14 +701,14 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:false,speaker:{volume:40,muted:false},media:null},call_elapsed:null};
+ const context={context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[]},executable:"",target_token:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_elapsed:null};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdValidation=false,resolveValidation;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
  if(cmd==="validate_panel_context"&&holdValidation)return new Promise(r=>resolveValidation=r);
- if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return true;}
+ if(cmd==="microphone"){if(failMic)throw Error("audio timeout");if(holdMic)return new Promise(r=>resolveMic=r);return {muted:true,device_token:"mic-a"};}
  if(cmd==="timer_toggle"){if(holdTimer)return new Promise(r=>resolveTimer=r);return 0;}
- if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true};}
+ if(cmd==="speaker_volume"){if(failSpeaker)throw Error("speaker timeout");return {volume:40,muted:true,device_token:"speaker-a"};}
  }}},addEventListener:(name,fn)=>windowEvents[name]=fn};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
@@ -720,8 +721,9 @@ async function panelRaceSmoke(page){
  holdMic=true;const mic=nodes.get("microphone").click();await settle();
  const beforeMic=calls.filter(c=>c.cmd==="panel_context").length;
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeMic,"poll started during microphone mutation");
- resolveMic(true);await mic;holdMic=false;
+ resolveMic({muted:true,device_token:"mic-a"});await mic;holdMic=false;
  ensure(nodes.get("microphone").textContent==="Mic muted","mic completion not reflected");
+ ensure(calls.filter(c=>c.cmd==="microphone").every(c=>c.args.expectedDevice==="mic-a"),"microphone mutation lost displayed endpoint");
  holdTimer=true;const timer=nodes.get("timer").click();await settle();
  const beforeTimer=calls.filter(c=>c.cmd==="panel_context").length;
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeTimer,"poll started during call timer mutation");
@@ -730,6 +732,7 @@ async function panelRaceSmoke(page){
  await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
+ ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.toggle&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
  await api.poll();ensure(nodes.get("widgets").children.some(b=>b.textContent==="Speaker mute"),"unchanged backend snapshot did not reconcile local speaker");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");

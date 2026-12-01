@@ -3,7 +3,7 @@ use crate::winrt::MediaInfo;
 use std::{sync::{Arc,Mutex},time::Duration};
 use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
-pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<bool>,pub speaker:Option<crate::audio::Speaker>}
+pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<crate::audio::Microphone>,pub speaker:Option<crate::audio::Speaker>}
 #[derive(Clone,Default)]
 pub struct MediaState{value:Arc<Mutex<Status>>,audio_worker:Arc<Mutex<crate::winrt_worker::Worker>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
 impl MediaState{
@@ -45,20 +45,20 @@ impl MediaState{
         self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
         Ok(result)
     }
-    pub fn change_speaker(&self,volume:Option<u8>,toggle:bool)->Result<crate::audio::Speaker,String>{
+    pub fn change_speaker(&self,volume:Option<u8>,toggle:bool,expected:String)->Result<crate::audio::Speaker,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=match worker.change_speaker(volume,toggle){
+        let value=match worker.change_speaker(volume,toggle,expected){
             Ok(value)=>value,
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=None;return Err(error);}
         };
-        self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value);Ok(value)
+        self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value.clone());Ok(value)
     }
-    pub fn change_mic(&self)->Result<bool,String>{
+    pub fn change_mic(&self,expected:String)->Result<crate::audio::Microphone,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=match worker.toggle_mic(){
+        let value=match worker.toggle_mic(expected){
             Ok(value)=>value,
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=None;return Err(error);}
         };
-        self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value);Ok(value)
+        self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value.clone());Ok(value)
     }
 }
