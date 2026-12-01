@@ -35,12 +35,27 @@ function row(label,enabled,toggle,remove,extra){
  const li=document.createElement("li"),span=document.createElement("span");
  span.textContent=label+(enabled===false?" (disabled)":"");li.append(span,button(enabled===false?"Enable":"Disable",toggle),...extra,button("Remove",remove));return li;
 }
+function reorder(items,index,direction){
+ const next=index+direction;if(next<0||next>=items.length)return;
+ [items[index],items[next]]=[items[next],items[index]];render();$("status").textContent="Order changed; save to apply";
+}
+function orderButtons(items,index,filtered=false){
+ return [-1,1].map(direction=>{const b=button(direction<0?"Up":"Down",()=>{if(!filtered)reorder(items,index,direction);});b.disabled=filtered||index+direction<0||index+direction>=items.length;return b;});
+}
+function newRuleId(){
+ let id;do{id="action-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8);}while(rules.some(r=>r.id===id));return id;
+}
+function duplicateRule(r){
+ if(rules.length>=100||rules.length+plugins.reduce((sum,p)=>sum+p.actions.length,0)>=250){$("status").textContent="Extension limit reached";return;}
+ const copy=JSON.parse(JSON.stringify(r));copy.id=newRuleId();copy.enabled=false;
+ rules.splice(rules.indexOf(r)+1,0,copy);render();$("status").textContent="Duplicated disabled; edit, enable and save when ready";
+}
 function render(){
  rowEpoch++;
  if(document.hidden)return;
  const filter=$("rule-filter").value.trim().toLocaleLowerCase();
- $("rules").replaceChildren(...rules.flatMap((r,i)=>{if(filter&&![r.name,r.trigger.type,r.action.type].some(value=>value.toLocaleLowerCase().includes(filter)))return [];return [row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])];}));
- $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
+ $("rules").replaceChildren(...rules.flatMap((r,i)=>{if(filter&&![r.name,r.trigger.type,r.action.type].some(value=>value.toLocaleLowerCase().includes(filter)))return [];return [row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r)),button("Duplicate",()=>duplicateRule(r)),...orderButtons(rules,i,Boolean(filter))])];}));
+ $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";})),...orderButtons(plugins,i)])));
 }
 $("rule-filter").addEventListener("input",()=>{if(!busy&&!document.hidden)render();});
 $("choose-action-executable").addEventListener("click",()=>run(async()=>{
@@ -81,7 +96,7 @@ function draftRule(){
  if(a==="program"||a==="rpc"){action.executable=t;action.args=JSON.parse($("args").value);if(!Array.isArray(action.args)||action.args.some(x=>typeof x!=="string"))throw Error("Arguments must be an array of strings");if(a==="rpc")action.method=$("rpcmethod").value;}
  else if(a==="ai")action.instruction=t;else if(a==="http"){action.url=t;action.method=$("method").value;}else if(a==="shortcut")action.chord=t;else action.template=t;
  const old=rules.find(r=>r.id===editing);
- const rule={id:old?.id??("action-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8)),name:$("name").value,enabled:old?.enabled!==false,trigger,action};
+ const rule={id:old?.id??newRuleId(),name:$("name").value,enabled:old?.enabled!==false,trigger,action};
  return rule;
 }
 $("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{

@@ -344,6 +344,18 @@ async function actionSmoke(page){
  ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","late import restored stale review after visibility change");
  await nodes.get("import").click();await settle();ensure(!nodes.get("accept-import").hidden,"import did not recover after visibility change");
  document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","hidden editor retained pending manifest approval");
+ await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ const originalCount=nodes.get("rules").children.length,firstRow=nodes.get("rules").children[0],firstLabel=firstRow.children[0].textContent;
+ await firstRow.children.find(b=>b.textContent==="Duplicate").click();await settle();
+ ensure(nodes.get("rules").children.length===originalCount+1&&nodes.get("rules").children[1].children[0].textContent===firstLabel+" (disabled)","duplicated rule was not inserted disabled");
+ const duplicate=nodes.get("rules").children[1];await duplicate.children.find(b=>b.textContent==="Up").click();await settle();
+ ensure(nodes.get("rules").children[0].children[0].textContent.endsWith("(disabled)"),"rule reorder did not change panel order");
+ nodes.get("rule-filter").value="Search";await nodes.get("rule-filter").events.input();
+ ensure(nodes.get("rules").children.every(li=>li.children.find(b=>b.textContent==="Up").disabled&&li.children.find(b=>b.textContent==="Down").disabled),"filtered list offered ambiguous ordering");
+ nodes.get("rule-filter").value="";await nodes.get("rule-filter").events.input();
+ await nodes.get("save").click();await settle();
+ const reordered=calls.filter(c=>c.cmd==="save_extensions").at(-1).args.actions;
+ ensure(reordered[0].enabled===false&&reordered[1].id==="rule"&&reordered[0].id!=="rule"&&JSON.stringify(reordered[0].action)===JSON.stringify(reordered[1].action),"duplicate/reorder not persisted with independent identity");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});
