@@ -224,8 +224,8 @@ async function actionSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const rule={id:"rule",name:"Search",enabled:true,trigger:{type:"always"},action:{type:"copy",template:"{selection}"}};
  const manifest={schema:1,id:"test",name:"Test",version:"1",actions:[rule]};
- let failReload=false;
- const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};}}},confirm:()=>true};
+ let failReload=false,pickerResult=null,holdExecutable=false,resolveExecutable;
+ const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="get_extensions_editor"){if(failReload)throw Error("Extensions unavailable");return {actions:[rule],plugins:[],token:"initial"};}if(cmd==="save_extensions")return "updated";if(cmd==="import_manifest")return {...manifest,actions:[...manifest.actions]};if(cmd==="choose_action_executable")return holdExecutable?new Promise(r=>resolveExecutable=r):pickerResult;}}},confirm:()=>true};
  new Function("window","document",page.js)(window,document);await settle();
  await nodes.get("import").click();await settle();
  ensure(nodes.get("preview").textContent.includes('"id": "test"'),"manifest preview missing");
@@ -296,6 +296,13 @@ async function actionSmoke(page){
  ensure(!nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled&&nodes.get("action-help").textContent.includes("POST"),"HTTP builder exposed wrong controls");
  nodes.get("action").value="copy";await nodes.get("action").events.change();
  ensure(nodes.get("method").disabled&&nodes.get("rpcmethod").disabled&&nodes.get("args").disabled,"copy builder exposed unrelated controls");
+ nodes.get("rule-filter").value="Path action";await nodes.get("rule-filter").events.input();ensure(nodes.get("rules").children.length===1&&nodes.get("rules").children[0].children[0].textContent.includes("Path action"),"custom action filter did not match name");
+ const filteredRemove=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");nodes.get("rule-filter").value="";await nodes.get("rule-filter").events.input();const unfilteredCount=nodes.get("rules").children.length;await filteredRemove.click();ensure(nodes.get("rules").children.length===unfilteredCount,"detached filtered action removed a rule");
+ nodes.get("action").value="program";await nodes.get("action").events.change();ensure(!nodes.get("choose-action-executable").hidden&&!nodes.get("choose-action-executable").disabled,"program picker not available");
+ pickerResult="C:/Tools/tool.exe";await nodes.get("choose-action-executable").click();await settle();ensure(nodes.get("template").value===pickerResult,"picked executable not applied to draft");
+ pickerResult=null;await nodes.get("choose-action-executable").click();await settle();ensure(nodes.get("template").value==="C:/Tools/tool.exe","cancelled picker erased executable draft");
+ holdExecutable=true;const pendingExecutable=nodes.get("choose-action-executable").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveExecutable("C:/obsolete.exe");await pendingExecutable;await settle();ensure(nodes.get("template").value==="C:/Tools/tool.exe","late picker changed draft after hide/reveal");
+ nodes.get("action").value="url";await nodes.get("action").events.change();ensure(nodes.get("choose-action-executable").hidden&&nodes.get("choose-action-executable").disabled,"URL action exposed executable picker");
  const staleRule=nodes.get("rules").children[0].children.find(b=>b.textContent==="Remove");
  const count=nodes.get("rules").children.length;const hiddenCalls=calls.length;
  document.hidden=true;document.events.visibilitychange();await nodes.get("save").click();await nodes.get("import").click();await nodes.get("form").events.submit({preventDefault(){}});

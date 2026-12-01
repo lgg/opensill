@@ -1,6 +1,6 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0;
+let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false,rowEpoch=0,visibilityEpoch=0;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
 const triggerHelp={always:"Show for every available context.",text_regex:"Match selected or copied text with a Rust regular expression.",application:"Match an executable basename, such as chrome.exe.",file_extension:"Match a path extension without the dot, such as png.",kind:"Use empty, text, url, path or json.",has_paths:"Match copied file lists or one selected/copied path.",has_image:"Match clipboard images. Only the availability flag is exposed; actions do not receive raw image bytes.",source:"Match non-empty selected text or current clipboard content."};
 function updateTrigger(){
@@ -23,6 +23,7 @@ const actionHelp={
 function updateAction(){
  const type=$("action").value,help=actionHelp[type]||["Action value","Choose an action type."];
  $("template-label").textContent=help[0];$("action-help").textContent=help[1];
+ const executable=type==="program"||type==="rpc";$("choose-action-executable").hidden=!executable;$("choose-action-executable").disabled=!executable;
  for(const [id,visible] of [["method",type==="http"],["rpcmethod",type==="rpc"],["args",type==="program"||type==="rpc"]]){
   $(id+"-label").hidden=!visible;$(id).disabled=!visible;
  }
@@ -37,9 +38,20 @@ function row(label,enabled,toggle,remove,extra){
 function render(){
  rowEpoch++;
  if(document.hidden)return;
- $("rules").replaceChildren(...rules.map((r,i)=>row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])));
+ const filter=$("rule-filter").value.trim().toLocaleLowerCase();
+ $("rules").replaceChildren(...rules.flatMap((r,i)=>{if(filter&&![r.name,r.trigger.type,r.action.type].some(value=>value.toLocaleLowerCase().includes(filter)))return [];return [row(r.name+" · "+r.action.type,r.enabled,()=>{r.enabled=r.enabled===false;render();},()=>{if(editing===r.id)reset();rules.splice(i,1);render();},[button("Edit",()=>edit(r))])];}));
  $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
+$("rule-filter").addEventListener("input",()=>{if(!busy&&!document.hidden)render();});
+$("choose-action-executable").addEventListener("click",()=>run(async()=>{
+ if(!loaded||!["program","rpc"].includes($("action").value))return;
+ const epoch=visibilityEpoch,type=$("action").value;
+ const path=await invoke("choose_action_executable");
+ if(epoch!==visibilityEpoch||document.hidden||$("action").value!==type)return;
+ if(path===null)return;
+ if(typeof path!=="string"||!path)throw Error("Executable unavailable");
+ $("template").value=path;draftDirty=true;$("status").textContent="Executable selected; review arguments and apply the action.";
+}));
 function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
 function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();updateAction();}
 for(const event of ["input","change"])$("form").addEventListener(event,()=>{if(!busy)draftDirty=true;});
@@ -86,7 +98,7 @@ async function load(){
 }
 $("reload-extensions").addEventListener("click",()=>{if(!busy&&!document.hidden&&(!loaded||window.confirm("Reload extensions and discard unsaved changes?")))run(load);});
 document.addEventListener("visibilitychange",()=>{
- if(document.hidden){rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
+ if(document.hidden){visibilityEpoch++;rowEpoch++;$("editor").hidden=true;$("editor").disabled=true;$("reload-extensions").disabled=true;return;}
  $("editor").hidden=false;$("editor").disabled=busy||!loaded;$("reload-extensions").disabled=busy;
  if(!loaded&&!busy)void run(load);else render();
 });

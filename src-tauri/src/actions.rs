@@ -297,7 +297,41 @@ pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,
 }
 
 #[tauri::command]
-pub fn validate_rule(window:tauri::WebviewWindow,rule:Rule)->Result<(),String>{crate::require_utility_label(window.label(),"utility-actions")?;rule.validate_authoring()}
+pub fn validate_rule(app:AppHandle,window:tauri::WebviewWindow,rule:Rule)->Result<(),String>{crate::require_utility(&app,&window,"utility-actions")?;rule.validate_authoring()}
+fn checked_action_executable(path:&std::path::Path)->Result<String,String>{
+    crate::local_path::review_executable(path)?;
+    let value=path.to_str().ok_or("Unsupported executable path encoding")?;
+    // Use the same authoring validation as a manually entered Program rule.
+    let rule=Rule{id:"executable-picker".into(),name:"Executable".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Program{executable:value.into(),args:vec![]}};
+    rule.validate_authoring()?;
+    Ok(value.into())
+}
+#[tauri::command]
+pub async fn choose_action_executable(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<String>,String>{
+    crate::require_utility(&app,&window,"utility-actions")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        crate::require_utility(&app,&window,"utility-actions")?;
+        let Some(path)=app.dialog().file().add_filter("Windows executable",&["exe"]).blocking_pick_file()else{return Ok(None);};
+        let path=path.into_path().map_err(|e|e.to_string())?;
+        let value=checked_action_executable(&path)?;
+        crate::require_utility(&app,&window,"utility-actions")?;
+        Ok(Some(value))
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(all(test,windows))]
+mod executable_picker_tests{
+    use super::*;
+    #[test]fn picker_requires_local_existing_executable_and_rejects_directory_or_missing_file(){
+        let dir=tempfile::tempdir().unwrap();
+        let executable=dir.path().join("Tool.EXE");std::fs::write(&executable,b"fixture").unwrap();
+        assert_eq!(checked_action_executable(&executable).unwrap(),executable.to_str().unwrap());
+        assert!(checked_action_executable(&dir.path().join("missing.exe")).is_err());
+        let folder=dir.path().join("folder.exe");std::fs::create_dir(&folder).unwrap();
+        assert!(checked_action_executable(&folder).is_err());
+        let document=dir.path().join("data.txt");std::fs::write(&document,b"fixture").unwrap();
+        assert!(checked_action_executable(&document).is_err());
+    }
+}
 // Export only a manifest the importer can read. Prefer readable JSON,
 // but preserve round-trip compatibility for large manifests that fit compactly.
 fn encode_manifest(manifest:&Manifest)->Result<Vec<u8>,String>{
