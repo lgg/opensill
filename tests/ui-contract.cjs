@@ -823,17 +823,19 @@ async function panelRaceSmoke(page){
 }
 async function aiSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
-  if(cmd==="ai_seed")return {text:"selected text",instruction:""};
+  if(cmd==="ai_seed")return {text:"selected text",instruction:"",editor_token:"7"};
   if(cmd==="get_ai_config"){
    if(!args&&failInitial){failInitial=false;throw Error("initial load failed");}
    if(args?.provider==="open_ai"&&failSwitch)throw Error("switch failed");
    if(args?.provider==="open_ai"&&failCurrent)throw Error("current provider unavailable");
    const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
-  if(cmd==="ai_run"){if(holdRun)return new Promise(r=>resolveRun=r);return "answer\r\nnext";}
+  if(cmd==="ai_run"){lastRequest=args.requestId;if(holdRun)return new Promise(r=>resolveRun=r);return {token:lastRequest,text:"answer\r\nnext"};}
+  if(cmd==="ai_cancel")return true;
+  if(cmd==="ai_copy_result")return copyAvailable&&args.expectedToken===lastRequest;
   if(cmd==="ai_store_key"&&failStore)throw Error("Credential storage unavailable");
  }}},confirm:()=>approve};
  new Function("window","document",page.js)(window,document);await settle();
@@ -853,16 +855,26 @@ async function aiSmoke(page){
  ensure(calls.some(c=>c.cmd==="save_ai_config"&&c.args.config.model==="unsaved"),"model save not dispatched");
  failSwitch=false;nodes.get("provider").value="open_ai";await nodes.get("provider").events.change();await settle();
  ensure(nodes.get("model").value==="open_ai-model"&&nodes.get("result").value==="","provider switch left prior result or model");
- await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"),"empty result overwrote clipboard");
+ await nodes.get("copy").click();await settle();ensure(!calls.some(c=>c.cmd==="copy_text"||c.cmd==="ai_copy_result"),"empty result overwrote clipboard");
  await nodes.get("run").click();await settle();ensure(!nodes.get("copy").disabled,"valid AI response cannot be copied");
  nodes.get("result").value="answer\nnext";await nodes.get("copy").click();await settle();
- ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="answer\r\nnext"),"AI result lost exact CRLF content");
+ ensure(calls.some(c=>c.cmd==="ai_copy_result"&&c.args.expectedToken===lastRequest)&&!calls.some(c=>c.cmd==="copy_text"),"AI result copy was not bound to native result identity");
  holdRun=true;const pending=nodes.get("run").click();await settle();
  nodes.get("text").value="changed input";await nodes.get("text").events.input();
- resolveRun("obsolete");await pending;await settle();holdRun=false;
+ resolveRun({token:lastRequest,text:"obsolete"});await pending;await settle();holdRun=false;
  ensure(nodes.get("copy").disabled&&nodes.get("result").value==="","late AI response restored obsolete result");
  await nodes.get("run").click();await settle();
  ensure(!nodes.get("copy").disabled,"AI response did not recover after input change");
+ holdRun=true;const cancelled=nodes.get("run").click();await settle();
+ ensure(!nodes.get("cancel-ai").disabled&&nodes.get("run").disabled,"AI cancel unavailable during request");
+ await nodes.get("cancel-ai").click();await settle();
+ ensure(calls.some(c=>c.cmd==="ai_cancel"&&c.args.requestId===lastRequest),"AI cancel not bound to request");
+ resolveRun({token:lastRequest,text:"cancelled response"});await cancelled;await settle();holdRun=false;
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value===""&&nodes.get("cancel-ai").disabled,"cancelled response became actionable");
+ await nodes.get("run").click();await settle();copyAvailable=false;await nodes.get("copy").click();await settle();
+ ensure(nodes.get("copy").disabled&&nodes.get("result").value==="","obsolete native result remained copyable");
+ copyAvailable=true;await nodes.get("run").click();await settle();
+ ensure(!nodes.get("copy").disabled,"fresh request did not recover after cancellation");
  nodes.get("key").value="endpoint-specific-key";
  nodes.get("endpoint").value="https://other.example/v1";await nodes.get("endpoint").events.input();
  ensure(nodes.get("key").value===""&&nodes.get("copy").disabled,"endpoint edit retained key or stale result");

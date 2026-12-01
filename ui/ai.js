@@ -3,14 +3,24 @@ const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 const providers=["ollama","llama_cpp","lm_studio","local_ai","open_ai","gemini","anthropic","open_router","deep_seek","groq","mistral","compatible"];
 for(const p of providers){const o=document.createElement("option");o.value=p;o.textContent=p.replaceAll("_"," ");$("provider").append(o);}
 function config(){if(loadedProvider!==$("provider").value)throw Error("Load provider settings first");return {provider:$("provider").value,endpoint:$("endpoint").value,model:$("model").value};}
-let busy=false,loadedProvider=null,loadedConfig=null,resultText="",resultEpoch=0;
+let busy=false,loadedProvider=null,loadedConfig=null,resultToken=null,resultEpoch=0,editorToken=null,requestCounter=0,activeRequest=null;
+$("cancel-ai").addEventListener("click",async()=>{
+ const id=activeRequest;if(id===null||$("cancel-ai").disabled)return;
+ $("cancel-ai").disabled=true;
+ try{
+  const accepted=await invoke("ai_cancel",{requestId:id});
+  if(activeRequest!==id)return;
+  if(accepted){invalidateResult();$("status").textContent="Cancellation requested. A request already sent may still be processed by the provider.";}
+  else{$("cancel-ai").disabled=false;$("status").textContent="Request not active or already complete";}
+ }catch(e){if(activeRequest===id){$("cancel-ai").disabled=false;$("status").textContent=String(e);}}
+});
 function dirtyConfig(){return loadedConfig!==null&&($("endpoint").value!==loadedConfig.endpoint||$("model").value!==loadedConfig.model);}
-function invalidateResult(){resultEpoch++;resultText="";$("result").value="";$("copy").disabled=true;}
+function invalidateResult(){resultEpoch++;resultToken=null;$("result").value="";$("copy").disabled=true;}
 const controls=["provider","endpoint","model","key","preset","instruction","text","store","delete","run","copy","save","reload-provider"];
 async function run(work){
  if(busy)return;busy=true;for(const id of controls)$(id).disabled=true;
  try{await work();}catch(e){$("status").textContent=String(e);}
- finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("copy").disabled=!resultText.trim();}
+ finally{busy=false;for(const id of controls)$(id).disabled=false;for(const id of ["store","delete","run","save"])$(id).disabled=loadedProvider!==$("provider").value;$("run").disabled||=editorToken===null;$("copy").disabled=resultToken===null;}
 }
 async function loadProvider(selected,invalidateOnError=false){
  $("key").value="";
@@ -48,19 +58,27 @@ $("store").addEventListener("click",()=>run(async()=>{
 $("delete").addEventListener("click",()=>run(async()=>{if(!window.confirm("Delete key for this endpoint?"))return;await invoke("ai_delete_key",{config:config()});$("status").textContent="Key deleted";}));
 $("run").addEventListener("click",()=>run(async()=>{
  $("status").textContent="Waiting for confirmation / response…";invalidateResult();const epoch=resultEpoch;
- const result=await invoke("ai_run",{config:config(),instruction:$("instruction").value,text:$("text").value});
- if(epoch!==resultEpoch){$("status").textContent="Input changed; previous response discarded";return;}
- if(typeof result!=="string"||!result.trim())throw Error("No usable response");
- resultText=result;$("result").value=resultText;$("status").textContent="Response received";
+ if(editorToken===null)throw Error("AI editor identity unavailable; reopen AI tools");
+ const requestId=editorToken+":"+(++requestCounter);activeRequest=requestId;$("cancel-ai").disabled=false;
+ try{
+  const result=await invoke("ai_run",{config:config(),instruction:$("instruction").value,text:$("text").value,editorToken,requestId});
+  if(epoch!==resultEpoch){$("status").textContent="Input changed or cancelled; previous response discarded";return;}
+  if(result?.token!==requestId||typeof result.text!=="string"||!result.text.trim())throw Error("No usable response");
+  resultToken=result.token;$("result").value=result.text;$("status").textContent="Response received";
+ }finally{activeRequest=null;$("cancel-ai").disabled=true;}
 }));
-$("copy").addEventListener("click",()=>run(async()=>{const text=resultText;if(!text.trim())throw Error("No response to copy");await invoke("copy_text",{text});$("status").textContent="Copied";}));
+$("copy").addEventListener("click",()=>run(async()=>{
+ if(resultToken===null)throw Error("No response to copy");
+ if(await invoke("ai_copy_result",{expectedToken:resultToken})){$("status").textContent="Copied";return;}
+ invalidateResult();$("status").textContent="Result no longer available; submit again";
+}));
 $("save").addEventListener("click",()=>run(async()=>{const saved=config();await invoke("save_ai_config",{config:saved});loadedConfig={endpoint:saved.endpoint,model:saved.model};$("status").textContent="Provider settings saved";}));
 run(async()=>{
  let seedError=null;
  try{
-  const seed=await invoke("ai_seed");$("text").value=seed.text;$("instruction").value=seed.instruction||$("preset").value;
+  const seed=await invoke("ai_seed");if(typeof seed.editor_token!=="string")throw Error("AI editor identity unavailable");editorToken=seed.editor_token;$("text").value=seed.text;$("instruction").value=seed.instruction||$("preset").value;
   if(seed.instruction){$("preset").value=Array.from($("preset").options).some(o=>o.value===seed.instruction)?seed.instruction:"";}
  }catch(e){seedError=e;$("instruction").value=$("preset").value;}
  await loadProvider(null);
- if(seedError)throw Error("Could not load initial selection; enter text manually. "+seedError);
+ if(seedError)throw Error("Could not load AI editor; reopen AI tools. "+seedError);
 });

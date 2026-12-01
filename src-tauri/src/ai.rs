@@ -4,10 +4,50 @@ use serde::Serialize;
 use std::{io::Read,sync::Mutex,time::Duration};
 use tauri::{AppHandle,Manager};
 #[derive(Default)]
-pub struct AiState(Mutex<(String,String)>,crate::utility::Busy);
-impl AiState{pub fn clear(&self){*self.0.lock().unwrap_or_else(|e|e.into_inner())=(String::new(),String::new());}}
+pub struct AiState(Mutex<Editor>,crate::utility::Busy);
+#[derive(Default)]
+struct Editor{
+    text:String,instruction:String,revision:u64,
+    request:Option<(String,bool)>,result:Option<(String,String)>,
+}
+impl Editor{
+    fn replace(&mut self,text:String,instruction:String){
+        let revision=self.revision.wrapping_add(1);
+        *self=Self{text,instruction,revision,..Default::default()};
+    }
+    fn token(&self)->String{self.revision.to_string()}
+    fn begin(&mut self,editor:&str,request:&str)->Result<String,String>{
+        if self.token()!=editor{return Err("AI editor changed; reopen before submitting".into());}
+        let suffix=request.strip_prefix(editor).and_then(|s|s.strip_prefix(':')).ok_or("Invalid AI request identity")?;
+        if request.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid AI request identity".into());}
+        // The Busy lease serializes requests, provider changes and exact result copies.
+        self.result=None;self.request=Some((request.to_owned(),false));Ok(request.to_owned())
+    }
+    fn check(&self,id:&str)->Result<(),String>{
+        if self.request.as_ref().is_some_and(|(current,cancelled)|current==id&&!*cancelled){Ok(())}
+        else{Err("AI request cancelled or editor closed; response discarded".into())}
+    }
+    fn cancel(&mut self,id:&str)->bool{
+        if let Some((current,cancelled))=self.request.as_mut(){if current==id{*cancelled=true;self.result=None;return true;}}
+        false
+    }
+    fn finish(&mut self,id:&str,result:Result<String,String>)->Result<AiResult,String>{
+        let current=self.check(id);
+        if self.request.as_ref().is_some_and(|(active,_)|active==id){self.request=None;}
+        current?;
+        let text=result?;
+        self.result=Some((id.to_owned(),text.clone()));
+        Ok(AiResult{token:id.to_owned(),text})
+    }
+}
+impl AiState{
+    pub fn clear(&self){self.0.lock().unwrap_or_else(|e|e.into_inner()).replace(String::new(),String::new());}
+    fn check(&self,id:&str)->Result<(),String>{self.0.lock().map_err(|_|"AI unavailable")?.check(id)}
+}
 #[derive(Serialize)]
-pub struct Seed{pub text:String,pub instruction:String}
+pub struct Seed{pub text:String,pub instruction:String,pub editor_token:String}
+#[derive(Serialize)]
+pub struct AiResult{pub token:String,pub text:String}
 #[tauri::command]
 pub async fn show_ai(app:AppHandle,window:tauri::WebviewWindow,text:String,instruction:Option<String>)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
@@ -21,7 +61,7 @@ pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window
         if app.get_webview_window("utility-ai").is_some(){
             if !crate::confirm_native(&app,"OpenSill — replace AI input","Replace the current AI editor draft with this selection? Unsaved text, provider edits and results will be discarded.")?{return Ok(());}
         }
-        *app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?=(text,instruction);
+        app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.replace(text,instruction);
         if let Err(e)=crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,true){
             app.state::<AiState>().clear();return Err(e);
         }
@@ -43,8 +83,8 @@ pub async fn show_ai_settings(app:AppHandle,window:tauri::WebviewWindow)->Result
 #[tauri::command]
 pub fn ai_seed(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>)->Result<Seed,String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can read its seed".into());}
-    let (text,instruction)=state.0.lock().map_err(|_|"AI unavailable")?.clone();
-    Ok(Seed{text,instruction})
+    let editor=state.0.lock().map_err(|_|"AI unavailable")?;
+    Ok(Seed{text:editor.text.clone(),instruction:editor.instruction.clone(),editor_token:editor.token()})
 }
 #[tauri::command]
 pub fn ai_default_endpoint(provider:Provider)->String{ai::default_endpoint(provider).into()}
@@ -80,18 +120,43 @@ fn key(config:&AiConfig)->Result<Option<String>,String>{
     #[cfg(not(windows))]{let _=config;Ok(None)}
 }
 #[tauri::command]
-pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,instruction:String,text:String)->Result<String,String>{
+pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,instruction:String,text:String,editor_token:String,request_id:String)->Result<AiResult,String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can submit requests".into());}
     let url=ai::endpoint(&config)?;
     let body=ai::request(&config,&instruction,&text)?;
     let lease=app.state::<AiState>().1.acquire()?;
+    let request=app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.begin(&editor_token,&request_id)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url);
-        if !crate::confirm_native(&app,"OpenSill — AI request",&prompt)?{return Err("Cancelled".into());}
-        let token=key(&config)?;
-        call_provider(config.provider,url,body,token)
-
+        let state=app.state::<AiState>();
+        let current=||state.check(&request);
+        let result=(||{
+            current()?;
+            let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\nModel: {}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url,config.model);
+            if !crate::confirm_native(&app,"OpenSill — AI request",&prompt)?{return Err("Cancelled".into());}
+            current()?;
+            let token=key(&config)?;
+            call_provider_checked(config.provider,url,body,token,&current)
+        })();
+        let published=state.0.lock().map_err(|_|"AI unavailable")?.finish(&request,result);
+        published
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub fn ai_cancel(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>,request_id:String)->Result<bool,String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can cancel its request".into());}
+    Ok(state.0.lock().map_err(|_|"AI unavailable")?.cancel(&request_id))
+}
+#[tauri::command]
+pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
+    if window.label()!="utility-ai"{return Err("Only the AI editor can copy its result".into());}
+    let lease=app.state::<AiState>().1.acquire()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let text=app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.result.as_ref()
+            .filter(|(token,_)|token==&expected_token).map(|(_,text)|text.clone());
+        let Some(text)=text else{return Ok(false);};
+        crate::clipboard_write::text(text)?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -108,7 +173,12 @@ pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiC
     }).await.map_err(|e|e.to_string())?
 }
 
+#[cfg(test)]
 fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>)->Result<String,String>{
+    call_provider_checked(provider,url,body,token,||Ok(()))
+}
+fn call_provider_checked(provider:Provider,url:url::Url,body:serde_json::Value,token:Option<String>,current:impl Fn()->Result<(),String>)->Result<String,String>{
+        current()?;
         let loopback=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
         let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none());
         let client=if loopback{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
@@ -117,10 +187,13 @@ fn call_provider(provider:Provider,url:url::Url,body:serde_json::Value,token:Opt
             let token=token.ok_or("Store an Anthropic API key first")?;
             request=request.header("x-api-key",token).header("anthropic-version","2023-06-01");
         }else if let Some(token)=token{request=request.bearer_auth(token);}
+        current()?;
         let res=request.send().map_err(|e|if e.is_timeout(){"AI request timed out"}else{"AI connection failed"})?;
+        current()?;
         if !res.status().is_success(){return Err(format!("AI provider HTTP {}",res.status().as_u16()));}
         let mut bytes=Vec::new();res.take(1024*1024+1).read_to_end(&mut bytes).map_err(|_|"AI response read failed")?;
         if bytes.len()>1024*1024{return Err("AI response exceeds limit".into());}
+        current()?;
         let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid AI response")?;
         ai::response(provider,&value)
 }
@@ -159,5 +232,40 @@ mod http_tests{
     #[test]fn redirect_is_not_followed(){
         let (url,server)=mock(302,"{}","Location: https://example.invalid/never\r\n");
         assert!(call_provider(Provider::Compatible,url,serde_json::json!({}),None).unwrap_err().contains("302"));server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod editor_tests{
+    use super::*;
+    #[test]fn cancelled_or_closed_editor_never_publishes_an_obsolete_result(){
+        let mut editor=Editor::default();
+        assert!(editor.begin("1","1:1").is_err());
+        assert!(editor.begin("0","0:").is_err());
+        let first=editor.begin("0","0:1").unwrap();
+        assert!(!editor.cancel("0:2"));assert!(editor.check(&first).is_ok());
+        assert!(editor.cancel(&first));assert!(editor.finish(&first,Ok("secret".into())).is_err());
+        assert!(editor.result.is_none());assert!(editor.request.is_none());
+        let second=editor.begin("0","0:2").unwrap();
+        editor.replace(String::new(),String::new());
+        assert!(editor.finish(&second,Ok("obsolete".into())).is_err());
+        assert!(editor.result.is_none());
+        let third=editor.begin("1","1:1").unwrap();
+        assert!(!editor.cancel(&second));
+        let result=editor.finish(&third,Ok("a\r\nb".into())).unwrap();
+        assert_eq!(result.token,third);assert_eq!(editor.result.unwrap().1,"a\r\nb");
+    }
+    #[test]fn cancellation_before_send_never_contacts_the_endpoint(){
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url=url::Url::parse(&format!("http://{}/v1/chat/completions",listener.local_addr().unwrap())).unwrap();
+        let calls=std::cell::Cell::new(0);
+        let result=call_provider_checked(Provider::Compatible,url,serde_json::json!({}),None,||{
+            calls.set(calls.get()+1);
+            if calls.get()==1{Ok(())}else{Err("Cancelled".into())}
+        });
+        assert_eq!(result.unwrap_err(),"Cancelled");
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
     }
 }
