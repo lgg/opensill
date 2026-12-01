@@ -1,8 +1,25 @@
-# OpenSill
+<div align="center">
+
+<img src="docs/assets/logo.svg" width="88" height="88" alt="OpenSill icon">
+
+<h1>OpenSill</h1>
 
 **Your screen. Your context. Your rules.**
 
-A free-to-use, source-available, context-aware desktop toolbar. Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsoft Store.
+A free-to-use, source-available, context-aware desktop toolbar.<br>
+Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsoft Store.
+
+[![View MVP status](https://img.shields.io/badge/VIEW%20MVP%20STATUS-2469a6?style=for-the-badge)](docs/IMPLEMENTATION-STATUS.md)
+
+![Platform Windows 10 first](https://img.shields.io/badge/platform-Windows%2010%20first-2469a6)
+![Tauri 2](https://img.shields.io/badge/Tauri-2-555)
+![Development status](https://img.shields.io/badge/status-MVP%20in%20development-555)
+
+[MVP](docs/MVP.md) · [Status](#status) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](#local-development-windows-10-22h2-x64)
+
+</div>
+
+---
 
 ## Status
 
