@@ -120,14 +120,14 @@ function render() {
   for(const a of customActions){const expectedContext=signature;button(a.name,()=>invoke("run_action",{key:a.key,expectedContext}),a.key);}
   for(const a of builtinActions){
     const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,expectedSequence=snapshot.sequence??null,path=text.trim().replace(/^"(.*)"$/,"$1");
-    const sourceAtRender=snapshot.source;
+    const sourceAtRender=snapshot.source,expectedContext=signature;
     const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
     const work={
       copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
       translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
       ai:()=>invoke("show_ai",{text,instruction:a.value||null}),
       open_link:()=>invoke("open_link",{text}),qr:()=>invoke("show_qr",{text}),
-      shorten:async baseline=>{const result=await invoke("shorten_url",{text,provider:a.value});$("status").textContent=await invoke("publish_computed_text",{text:result,expectedVersion:outputVersion(baseline)});},
+      shorten:async baseline=>{$("status").textContent=await invoke("shorten_url",{provider:a.value,expectedContext,expectedVersion:outputVersion(baseline)});},
       git_hub:()=>invoke("open_link",{text:a.value}),
       explorer:()=>invoke("explorer_paths",{targetToken:targetTokenAtRender}),
       clipboard_files:()=>invoke("clipboard_paths",{expectedSequence}),

@@ -174,6 +174,18 @@ pub(crate) fn checked_action_context(app:&AppHandle,window:&WebviewWindow,expect
     take_action_context(panel_context(app.clone(),window.clone(),None),expected,key)
 }
 
+/// Read the exact native snapshot represented by a built-in action.
+pub(crate) fn checked_builtin_context(app:&AppHandle,window:&WebviewWindow,expected:&str,id:opensill_core::builtins::Id,value:&str)->Result<ContextData,String>{
+    if !window.label().starts_with("panel-")||expected.len()!=16{return Err("Invalid panel context".into());}
+    take_builtin_context(panel_context(app.clone(),window.clone(),None),expected,id,value)
+}
+fn take_builtin_context(current:PanelContext,expected:&str,id:opensill_core::builtins::Id,value:&str)->Result<ContextData,String>{
+    if !current.interactive||!current.profile.show_context||current.context_stamp!=expected{return Err("Context changed; refresh the panel and choose the action again.".into());}
+    let data=current.context.ok_or("Context unavailable")?;
+    if !data.builtins.iter().any(|a|a.id==id&&a.value==value){return Err("Built-in action is no longer available for this context".into());}
+    Ok(data)
+}
+
 /// Reject a displayed action if its content, target, source or policy changed
 /// while the user was moving the pointer or while the webview was suspended.
 #[tauri::command]
@@ -208,6 +220,25 @@ mod tests{
         assert!(take_action_context(collapsed,stamp,"custom:one").is_err());
         assert!(take_action_context(context(true),"0000000000000000","custom:one").is_err());
         assert!(take_action_context(context(true),stamp,"custom:other").is_err());
+    }
+    #[test]fn builtin_action_requires_current_exact_plan(){
+        use opensill_core::builtins::{Group,Id,Item};
+        fn context()->PanelContext{
+            PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
+                snapshot:Snapshot::empty("waiting"),executable:String::new(),target_token:None,actions:vec![],
+                builtins:vec![Item{id:Id::Shorten,group:Group::Links,label:"Shorten".into(),value:"v.gd".into()}],
+                call_control:None,quick_apps:vec![],
+            }),profile:opensill_core::settings::Profile{show_context:true,..Default::default()},
+            clipboard_enabled:true,selection_enabled:true,selection_status:"waiting",history_enabled:false,
+            prefer_selection:true,media:Default::default(),call_timer:None,metrics:None,countdown:None}
+        }
+        let stamp="1234567890abcdef";
+        assert!(take_builtin_context(context(),stamp,Id::Shorten,"v.gd").is_ok());
+        assert!(take_builtin_context(context(),stamp,Id::Shorten,"is.gd").is_err());
+        assert!(take_builtin_context(context(),stamp,Id::Copy,"v.gd").is_err());
+        assert!(take_builtin_context(context(),"0000000000000000",Id::Shorten,"v.gd").is_err());
+        let mut hidden=context();hidden.profile.show_context=false;
+        assert!(take_builtin_context(hidden,stamp,Id::Shorten,"v.gd").is_err());
     }
     #[test]fn frozen_selection_requires_same_focused_panel_and_current_slot(){
         let old=Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:None};
