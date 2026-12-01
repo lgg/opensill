@@ -842,6 +842,7 @@ async function filesSmoke(page){
  if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
+ if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
  if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
@@ -890,6 +891,10 @@ async function filesSmoke(page){
  const oldOutput=nodes.get("output").children[0].children[1];
  await oldOutput.click();await settle();
  ensure(calls.some(c=>c.cmd==="reveal_output"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&!("text" in c.args)),"output reveal missing");
+ const outputRow=nodes.get("output").children[0],copyOutput=outputRow.children[2],openOutput=outputRow.children[3];
+ await copyOutput.click();await settle();
+ ensure(nodes.get("status").textContent==="Output path copied"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&c.args.action==="copy_path"&&Object.keys(c.args).length===3),"output copy used wrong native identity");
+ await openOutput.click();await settle();ensure(nodes.get("status").textContent==="Cancelled"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.action==="open_document"),"native output open cancellation not shown");
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
  nodes.get("width").value="640";nodes.get("height").value="480";nodes.get("format").value="jpg";await nodes.get("format").events.change();nodes.get("quality").value="70";
@@ -899,6 +904,7 @@ async function filesSmoke(page){
  const revealCount=calls.filter(c=>c.cmd==="reveal_output").length;
  await oldOutput.click();await settle();
  ensure(calls.filter(c=>c.cmd==="reveal_output").length===revealCount,"obsolete output control remained actionable");
+ const oldActions=calls.filter(c=>c.cmd==="output_file_action").length;await copyOutput.click();await openOutput.click();await settle();ensure(calls.filter(c=>c.cmd==="output_file_action").length===oldActions,"detached output buttons dispatched old action");
  failChoose=true;await nodes.get("choose").click();await settle();
  ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("status").textContent.includes("Picker response lost"),"failed picker acknowledgement retained stale OCR");
  failChoose=false;await nodes.get("ocr").click();await settle();
@@ -926,7 +932,7 @@ async function filesSmoke(page){
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
  resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null});await processing;await settle();holdProcess=false;
  ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
- ensure(nodes.get("output").children[0].children[1].disabled,"unbound output still offered reveal");
+ ensure(nodes.get("output").children[0].children.slice(1).every(b=>b.disabled),"unbound output still offered actions");
  ensure(nodes.get("output").children[0].children[0].textContent.includes("100.0% larger")&&!nodes.get("output").children[0].children[0].textContent.includes("×"),"larger PDF output mislabeled as compression or image dimensions");
  holdOcr=true;const ocrPending=nodes.get("ocr").click();await settle();
  const currentOcr=calls.filter(c=>c.cmd==="recognize_images").at(-1).args;

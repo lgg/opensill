@@ -147,13 +147,19 @@ function renderOutput(){
  if(document.hidden||!out){list("output",[]);return;}
  const outputToken=typeof out.token==="string"&&out.token?out.token:null;
  const rows=out.saved.map((path,index)=>{
-  const li=document.createElement("li"),label=document.createElement("span"),b=document.createElement("button");
-  const stats=outputSizeLabel(out.sizes?.[index]);label.textContent=path+(stats?"\n"+stats:"");b.type="button";b.textContent="Reveal";b.disabled=outputToken===null;
-  b.addEventListener("click",()=>run(()=>{
-   if(outputToken===null||epoch!==outputEpoch||reviewed!==token||document.hidden)throw Error("Output list changed; choose a current result");
-   return invoke("reveal_output",{expectedToken:outputToken,index});
-  }));
-  li.append(label,b);return li;
+  const li=document.createElement("li"),label=document.createElement("span");
+  const stats=outputSizeLabel(out.sizes?.[index]);label.textContent=path+(stats?"\n"+stats:"");li.append(label);
+  for(const [title,action] of [["Reveal","reveal"],["Copy path","copy_path"],["Open…","open_document"]]){
+   const b=document.createElement("button");b.type="button";b.textContent=title;b.disabled=outputToken===null;
+   b.addEventListener("click",()=>run(async()=>{
+    const current=()=>outputToken!==null&&epoch===outputEpoch&&reviewed===token&&!document.hidden;
+    if(!current())return;
+    try{
+     if(action==="reveal")await invoke("reveal_output",{expectedToken:outputToken,index});
+     else{const result=await invoke("output_file_action",{expectedToken:outputToken,index,action});if(current())status(result);}
+    }catch(e){if(current()){if(String(e).includes("Output changed")){outputModel={...out,token:null};renderOutput();}status(String(e));}}
+   }));li.append(b);
+  }return li;
  });
  for(const failure of out.failed){const li=document.createElement("li");li.textContent="Failed: "+failure.file+" — "+failure.error;rows.push(li);}
  $("output").replaceChildren(...rows);

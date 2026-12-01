@@ -347,6 +347,39 @@ pub async fn reveal_output(app:AppHandle,window:tauri::WebviewWindow,expected_to
         })
     }).await.map_err(|e|e.to_string())?
 }
+#[tauri::command]
+pub async fn output_file_action(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize,action:String)->Result<String,String>{
+    crate::require_utility(&app,&window,"utility-files")?;
+    if !matches!(action.as_str(),"copy_path"|"open_document"){return Err("Unknown output action".into());}
+    let lease=app.state::<Files>().1.acquire()?;
+    let monitor=crate::utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
+        let text=app.state::<Files>().output_path(&expected_token,index)?;
+        let current=||{
+            crate::require_utility(&app,&window,"utility-files")?;
+            if app.state::<Files>().output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}
+            Ok(())
+        };
+        current()?;
+        if action=="copy_path"{
+            // The path comes from the committed output record, not from JS.
+            crate::clipboard_write::text_checked(text.clone(),||current().is_err())?;
+            return Ok("Output path copied".into());
+        }
+        let path=crate::existing_local_path(&text)?;
+        let reviewed=checked_document(&path)?;
+        if !crate::confirm_native(&app,"OpenSill — open output",&format!("Open this saved file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
+        current()?;
+        let position=crate::launch::position(&app,monitor);
+        crate::shell_open::document(path,reviewed,position,move||{
+            crate::require_utility(&app,&window,"utility-files")?;
+            if app.state::<Files>().output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}Ok(())
+        })?;
+        Ok("Opened".into())
+    }).await.map_err(|e|e.to_string())?
+}
 #[cfg(test)]
 mod image_size_tests{
     use super::*;
