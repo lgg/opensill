@@ -402,6 +402,17 @@ mod cache_tests{
 #[cfg(test)]
 mod versioned_action_tests{
     use super::*;
+    #[test]fn catalog_preserves_editor_order_and_disabled_duplicate_is_inert(){
+        let mut settings=opensill_core::settings::Settings::default();
+        let make=|id:&str,enabled:bool|Rule{id:id.into(),name:id.into(),enabled,trigger:actions::Trigger::Always,action:Action::Copy{template:"value".into()}};
+        settings.actions=vec![make("second",true),make("disabled-copy",false),make("first",true)];
+        settings.plugins=vec![Manifest{schema:1,id:"b".into(),name:"B".into(),version:"1".into(),enabled:true,actions:vec![make("plugin-b",true)]},
+            Manifest{schema:1,id:"a".into(),name:"A".into(),version:"1".into(),enabled:true,actions:vec![make("plugin-a",true)]}];
+        let ids=|settings:&opensill_core::settings::Settings|rules_from(settings).into_iter().map(|(_,r)|r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&settings),["second","first","plugin-b","plugin-a"]);
+        settings.actions.swap(0,2);settings.plugins.swap(0,1);
+        assert_eq!(ids(&settings),["first","second","plugin-a","plugin-b"]);
+    }
     #[test]fn reviewed_rule_revokes_on_edit_disable_or_capture_policy_change(){
         let mut settings=opensill_core::settings::Settings::default();
         settings.actions.push(Rule{id:"one".into(),name:"One".into(),enabled:true,trigger:actions::Trigger::Always,action:Action::Copy{template:"value".into()}});

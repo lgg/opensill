@@ -240,6 +240,10 @@ async function panelSmoke(page){
  ensure(widget[0].textContent==="1:05"&&widget.at(-1).dataset.widget==="metrics","custom widget placement ignored");
  responses.panel_context={...responses.panel_context,context:null,countdown:{remaining:64,expired:false}};
  await api.poll();ensure(nodes.get("widgets").children===widget,"countdown update replaced widget list");ensure(widget.some(b=>b.textContent==="1:04"),"countdown not updated");
+ responses.panel_context={...responses.panel_context,countdown:{remaining:64,expired:false,paused:true}};
+ await api.poll();ensure(nodes.get("widgets").children===widget&&widget.some(b=>b.textContent==="1:04 · Paused"),"paused countdown not reflected on panel");
+ responses.panel_context={...responses.panel_context,countdown:{remaining:63,expired:false,paused:false}};
+ await api.poll();ensure(widget.some(b=>b.textContent==="1:03"),"resumed countdown still marked paused");
  responses.panel_context={...context,context_stamp:"old",context:{...context.context,builtins:[{id:"copy",label:"Copy",value:""}]}};
  await api.poll();rejectContext=true;
  const copyCount=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="copy").length;
