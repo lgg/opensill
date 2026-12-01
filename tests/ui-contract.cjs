@@ -153,7 +153,7 @@ async function panelSmoke(page){
  await api.poll();ensure(nodes.get("actions").children===before,"unchanged context rebuilt the toolbar");
  ensure(calls.filter(c=>c.cmd==="panel_context").at(-1).args.knownContext==="paused","context fingerprint not returned");
  ensure(!calls.some(c=>["panel_config","media_info","timer_elapsed"].includes(c.cmd)),"extra polling requests remain");
- responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor"}]},profile:{...context.profile,show_quick_apps:true}};
+ responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor",review_token:"panel-pin-review"}]},profile:{...context.profile,show_quick_apps:true}};
  await api.poll();
  responses.transform_text="Valid JSON";
  const copied=calls.filter(c=>["copy_text","publish_computed_text"].includes(c.cmd)).length;
@@ -166,7 +166,7 @@ async function panelSmoke(page){
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
  ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,key"),"custom action trusted webview-supplied selection or target");
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
- ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"),"pinned app did not dispatch by id");
+ ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"&&c.args.expectedPin==="panel-pin-review"),"pinned app did not dispatch with reviewed identity");
  ensure(nodes.get("preview").hidden,"private preview visible by default");
  responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
@@ -563,7 +563,7 @@ async function desktopSmoke(page){
      return {remaining:cmd==="countdown_start"?60:null,expired:false,token:timerToken};
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
-   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe"}];}
+   if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:"pin-1"}]};}
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
@@ -622,7 +622,10 @@ async function desktopSmoke(page){
  ensure(nodes.get("pinned").children.length===1&&!nodes.get("pin-app").disabled,"pin reload did not recover");
  const launches=calls.filter(c=>c.cmd==="quick_launch").length;await oldPin.click();await settle();
  ensure(calls.filter(c=>c.cmd==="quick_launch").length===launches,"detached pinned app button remained actionable");
- await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
+ await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Launch").click();
+  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-example"&&c.args.expectedPin==="pin-1"),"desktop launch lost reviewed pin identity");
+  await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Remove").click();
+  ensure(calls.some(c=>c.cmd==="remove_quick_app"&&c.args.expectedList==="list-1"),"pin deletion lost reviewed list identity");
  ensure(nodes.get("pinned").children.length===0,"failed pin mutation retained obsolete entry");
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();

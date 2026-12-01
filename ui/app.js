@@ -68,7 +68,7 @@ function render() {
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(suspended)return;
   const widgets={
-    desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id}),"pin:"+item.id);},
+    desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{$("status").textContent=await invoke("end_call",{executable,targetToken:targetTokenAtRender})?"Shortcut sent to "+executable:"Cancelled";});}},

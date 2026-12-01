@@ -129,7 +129,7 @@ $("volume").addEventListener("change",()=>{volumeDragging=false;const expected=d
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
-let pinBusy=false,pinReady=false,pinEpoch=0;
+let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null;
 async function pinRun(fn){
  if(pinBusy)return;pinBusy=true;
  $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=true;
@@ -142,17 +142,19 @@ async function editPins(fn){
  await loadPins();
 }
 async function loadPins(){
- pinReady=false;pinEpoch++;$("pinned").replaceChildren();
- const items=await invoke("quick_apps");
+ pinReady=false;pinToken=null;pinEpoch++;$("pinned").replaceChildren();
+ const view=await invoke("quick_apps");
+ if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.some(item=>typeof item?.review_token!=="string"||!item.review_token))throw Error("Invalid pinned app list");
+ const {items,token}=view;pinToken=token;
  for(const [i,item] of items.entries()){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=item.name+"\n"+item.executable;li.append(label);
-  const up=pinButton("Up",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:-1})));up.disabled=i===0;
-  const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1})));down.disabled=i===items.length-1;
-  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id})),up,down,pinButton("Remove",()=>editPins(()=>invoke("remove_quick_app",{id:item.id}))));$("pinned").append(li);
+  const up=pinButton("Up",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:-1,expectedList:token})));up.disabled=i===0;
+  const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1,expectedList:token})));down.disabled=i===items.length-1;
+  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token})),up,down,pinButton("Remove",()=>editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}))));$("pinned").append(li);
  }
  pinReady=true;
 }
 $("pick-app").addEventListener("click",()=>pinRun(async()=>{const p=await invoke("choose_quick_app");if(!p)return;$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
-$("pin-app").addEventListener("click",()=>pinRun(async()=>{if(!pinReady)throw Error("Reload pinned apps first");await invoke("add_quick_app",{name:$("app-label").value,executable:$("app-path").value});$("app-label").value="";$("app-path").value="";await loadPins();$("status").textContent="Pinned app saved";}));
+$("pin-app").addEventListener("click",()=>pinRun(async()=>{if(!pinReady)throw Error("Reload pinned apps first");await editPins(()=>invoke("add_quick_app",{name:$("app-label").value,executable:$("app-path").value,expectedList:pinToken}));$("app-label").value="";$("app-path").value="";$("status").textContent="Pinned app saved";}));
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{await loadPins();$("status").textContent="Pinned apps refreshed";}));
 pinRun(loadPins);

@@ -37,15 +37,33 @@ use opensill_core::settings::QuickApp;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 #[derive(Clone,Serialize)]
-pub struct LaunchLabel{pub id:String,pub name:String}
+pub struct LaunchLabel{pub id:String,pub name:String,pub review_token:String}
+#[derive(Serialize)]
+pub struct QuickAppView{#[serde(flatten)]pub item:QuickApp,pub review_token:String}
+#[derive(Serialize)]
+pub struct QuickAppsView{pub items:Vec<QuickAppView>,pub token:String}
+// Tokens cover the actual label and executable, not just an editable ID.
+fn review_token<T:Serialize+?Sized>(value:&T)->String{
+    use sha2::{Sha256,Digest};
+    format!("{:x}",Sha256::digest(serde_json::to_vec(value).expect("serializable quick app data")))
+}
+fn check_list(items:&[QuickApp],expected:&str)->Result<(),String>{
+    if review_token(items)!=expected{return Err("Pinned list changed; reload and review".into());}Ok(())
+}
+fn check_pin(item:&QuickApp,expected:Option<&str>)->Result<(),String>{
+    if expected!=Some(review_token(item).as_str()){return Err("Pinned app changed; refresh and review".into());}Ok(())
+}
 pub fn labels(settings:&opensill_core::settings::Settings)->Vec<LaunchLabel>{
-    settings.quick_apps.iter().map(|a|LaunchLabel{id:a.id.clone(),name:a.name.clone()}).collect()
+    settings.quick_apps.iter().map(|a|LaunchLabel{id:a.id.clone(),name:a.name.clone(),review_token:review_token(a)}).collect()
 }
 fn local_exe(path:&std::path::Path)->bool{
     crate::local_path::executable_directory(path).is_ok()
 }
 #[tauri::command]
-pub fn quick_apps(app:AppHandle)->Vec<QuickApp>{app.state::<crate::settings::Preferences>().get().quick_apps}
+pub fn quick_apps(app:AppHandle)->QuickAppsView{
+    let prefs=app.state::<crate::settings::Preferences>().shared().0;
+    QuickAppsView{token:review_token(&prefs.quick_apps),items:prefs.quick_apps.iter().map(|item|QuickAppView{item:item.clone(),review_token:review_token(item)}).collect()}
+}
 #[tauri::command]
 pub async fn choose_quick_app(app:AppHandle)->Result<Option<String>,String>{
     tauri::async_runtime::spawn_blocking(move||{
@@ -56,28 +74,31 @@ pub async fn choose_quick_app(app:AppHandle)->Result<Option<String>,String>{
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn add_quick_app(app:AppHandle,name:String,executable:String)->Result<(),String>{
+pub async fn add_quick_app(app:AppHandle,name:String,executable:String,expected_list:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         use sha2::{Sha256,Digest};
         if !local_exe(std::path::Path::new(&executable)){return Err("Executable not found or unsupported".into());}
         let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
         let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};item.validate()?;
-        app.state::<crate::settings::Preferences>().update(|s|{
+        app.state::<crate::settings::Preferences>().try_update(|s|{
+            check_list(&s.quick_apps,&expected_list)?;
             if let Some(old)=s.quick_apps.iter_mut().find(|a|a.id==item.id){*old=item;}else{s.quick_apps.push(item);}
+            Ok(())
         })
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn remove_quick_app(app:AppHandle,id:String)->Result<(),String>{
+pub async fn remove_quick_app(app:AppHandle,id:String,expected_list:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{
+        check_list(&s.quick_apps,&expected_list)?;
         let i=s.quick_apps.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
         s.quick_apps.remove(i);Ok(())
     })).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn move_quick_app(app:AppHandle,id:String,direction:i8)->Result<(),String>{
+pub async fn move_quick_app(app:AppHandle,id:String,direction:i8,expected_list:String)->Result<(),String>{
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|move_pin(&mut s.quick_apps,&id,direction))).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{check_list(&s.quick_apps,&expected_list)?;move_pin(&mut s.quick_apps,&id,direction)})).await.map_err(|e|e.to_string())?
 }
 fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
@@ -95,6 +116,19 @@ mod tests{
         *state.0.lock().unwrap()=sample(35.0,512,1024);
         assert_eq!(state.metrics().unwrap().cpu,35.0);
     }
+    #[test]fn reviewed_pin_and_list_reject_replacement_and_reorder(){
+        let a=QuickApp{id:"app-a".into(),name:"Editor".into(),executable:"C:/a.exe".into()};
+        let b=QuickApp{id:"app-b".into(),name:"Other".into(),executable:"C:/b.exe".into()};
+        let token=review_token(&a);let list=vec![a.clone(),b.clone()];let revision=review_token(&list);
+        assert!(check_pin(&a,Some(&token)).is_ok());assert!(check_pin(&a,None).is_err());
+        let mut changed=a.clone();changed.executable=b.executable.clone();
+        assert!(check_pin(&changed,Some(&token)).is_err());
+        changed=a.clone();changed.name="Renamed".into();assert!(check_pin(&changed,Some(&token)).is_err());
+        assert!(check_list(&list,&revision).is_ok());
+        assert!(check_list(&[b.clone(),a.clone()],&revision).is_err());
+        assert!(check_list(&[a],&revision).is_err());
+        assert!(check_list(&[],&revision).is_err());
+    }
     #[test]fn move_pin_rejects_stale_or_invalid_moves(){
         let make=|id:&str|QuickApp{id:id.into(),name:id.into(),executable:"C:/app.exe".into()};
         let mut items=[make("a"),make("b")];
@@ -107,7 +141,7 @@ mod tests{
         move_pin(&mut items,"a",-1).unwrap();assert_eq!(items[0].id,"a");
     }
 }
-pub fn launch_configured(app:&AppHandle,id:&str,position:Option<(i32,i32)>)->Result<(),String>{
+pub fn launch_configured(app:&AppHandle,id:&str,expected_pin:Option<&str>,position:Option<(i32,i32)>)->Result<(),String>{
     if id=="terminal"{
         let prefs=app.state::<crate::settings::Preferences>().shared().0;
         // The desktop terminal has no selected path. Honor the configured
@@ -121,6 +155,7 @@ pub fn launch_configured(app:&AppHandle,id:&str,position:Option<(i32,i32)>)->Res
     if !id.starts_with("app-"){return launch(id,position);}
     let prefs=app.state::<crate::settings::Preferences>().shared().0;
     let item=prefs.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
+    check_pin(item,expected_pin)?;
     item.validate()?;
     let path=std::path::Path::new(&item.executable);
     let cwd=crate::local_path::executable_directory(path)?;

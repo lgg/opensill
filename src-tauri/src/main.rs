@@ -483,12 +483,12 @@ fn media_info(state:tauri::State<'_,media_state::MediaState>)->Result<winrt::Med
 #[tauri::command]
 fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
-async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String)->Result<(),String>{
+async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,expected_pin:Option<String>)->Result<(),String>{
     panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
     let monitor=utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
-        desktop::launch_configured(&app,&id,launch::position(&app,monitor))
+        desktop::launch_configured(&app,&id,expected_pin.as_deref(),launch::position(&app,monitor))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
