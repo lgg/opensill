@@ -158,10 +158,15 @@ pub(crate) fn checked_action_context(app:&AppHandle,window:&WebviewWindow,expect
 /// Reject a displayed action if its content, target, source or policy changed
 /// while the user was moving the pointer or while the webview was suspended.
 #[tauri::command]
-pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String)->Result<(),String>{
+pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String)->Result<Option<u32>,String>{
     if !window.label().starts_with("panel-")||expected.len()!=16{return Err("Invalid panel context".into());}
+    let before=crate::clipboard::sequence();
     let current=panel_context(app,window,Some(expected.clone()));
-    if current.profile.show_context&&current.context_stamp==expected&&current.context.is_none(){Ok(())}
+    if current.profile.show_context&&current.context_stamp==expected&&current.context.is_none(){
+        // This is a conservative output baseline, not a permission token.
+        // If the clipboard changes during validation, do not auto-copy a later result.
+        Ok(before.filter(|n|crate::clipboard::sequence()==Some(*n)))
+    }
     else{Err("Context changed; refresh the panel and choose the action again.".into())}
 }
 #[cfg(test)]

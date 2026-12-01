@@ -174,7 +174,7 @@ fn decode_http_text(data:Vec<u8>)->Result<String,String>{
     if text.contains('\0'){return Err("HTTP action response contains NUL; cannot copy as text".into());}
     Ok(text)
 }
-fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
+pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,text:String)->Result<(),String>{
     let state=app.state::<crate::ActionResult>();
     *state.0.lock().map_err(|_|"Result unavailable")?=text;
     if let Err(e)=crate::utility::show(app,monitor,"utility-result","result.html","OpenSill — Action result",560.,420.,true){

@@ -4,18 +4,21 @@
 use crate::clipboard_formats::{Bundle,MAX_PAYLOAD};
 use std::sync::Mutex;
 static WRITER:Mutex<Writer>=Mutex::new(Writer::new());
+#[derive(serde::Serialize,serde::Deserialize)]
+struct WriteRequest{bundle:Bundle,expected_sequence:Option<u32>}
 struct Writer{
     #[cfg(windows)]
-    client:Option<crate::worker_ipc::Client<Bundle,Result<(),String>>>,
+    client:Option<crate::worker_ipc::Client<WriteRequest,Result<bool,String>>>,
 }
 impl Writer{
     const fn new()->Self{Self{#[cfg(windows)]client:None}}
-    fn write(&mut self,value:Bundle)->Result<(),String>{
+    fn write(&mut self,value:Bundle,expected_sequence:Option<u32>)->Result<bool,String>{
         value.validate()?;
+        if expected_sequence==Some(0){return Ok(false);}
         #[cfg(windows)]{
             use crate::worker_ipc::{Client,TransportError};
             let client=self.client.get_or_insert_with(Client::default);
-            client.request("--opensill-clipboard-writer",value,MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3))
+            client.request("--opensill-clipboard-writer",WriteRequest{bundle:value,expected_sequence},MAX_PAYLOAD+4096,4096,std::time::Duration::from_secs(3))
                 .map_err(|e|match e{
                     TransportError::Timeout=>"Clipboard write timed out; contents may have changed. Check before retrying.",
                     TransportError::Unavailable|TransportError::Cancelled=>"Clipboard writer unavailable; retry.",
@@ -30,7 +33,15 @@ pub fn text(text:String)->Result<(),String>{
 }
 pub fn bundle(value:Bundle)->Result<(),String>{
     let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
-    writer.write(value)
+    if writer.write(value,None)?{Ok(())}else{Err("Clipboard write refused".into())}
+}
+/// A delayed computation must never overwrite a newer clipboard item.
+pub fn text_if_unchanged(text:&str,expected:Option<u32>)->Result<bool,String>{
+    if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized clipboard text".into());}
+    let Some(sequence)=expected.filter(|&n|n!=0)else{return Ok(false);};
+    if crate::clipboard::sequence()!=Some(sequence){return Ok(false);}
+    let mut writer=WRITER.try_lock().map_err(|_|"Another clipboard write is running; retry")?;
+    writer.write(Bundle::text(text),Some(sequence))
 }
 pub fn native_history(id:&str)->Result<(),String>{
     if id.is_empty()||id.len()>1024{return Err("Invalid Windows history item".into());}
@@ -53,8 +64,8 @@ pub fn serve()->std::io::Result<()>{
         }
     });
     let owner=rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten().ok_or_else(crate::worker_ipc::invalid)?;
-    crate::worker_ipc::serve(MAX_PAYLOAD+4096,4096,|value:Bundle|{
-        Ok(crate::clipboard_formats::restore(value,owner))
+    crate::worker_ipc::serve(MAX_PAYLOAD+4096,4096,|request:WriteRequest|{
+        Ok(crate::clipboard_formats::restore_checked(request.bundle,owner,request.expected_sequence))
     })
 }
 #[cfg(not(windows))]
@@ -62,4 +73,14 @@ pub fn serve()->std::io::Result<()>{Err(std::io::Error::new(std::io::ErrorKind::
 #[cfg(test)]
 mod tests{
     #[test]fn rejects_nul_before_native_write(){assert!(super::text("a\0b".into()).is_err());}
+}
+
+#[cfg(test)]
+mod conditional_tests{
+    use super::*;
+    #[test]fn unknown_sequence_refuses_without_invoking_native_writer(){
+        assert_eq!(text_if_unchanged("computed",None).unwrap(),false);
+        assert_eq!(text_if_unchanged("computed",Some(0)).unwrap(),false);
+        assert!(text_if_unchanged("bad\0text",None).is_err());
+    }
 }

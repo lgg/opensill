@@ -93,8 +93,13 @@ impl Allocation{
         Ok(a)
     }
 }
+/// An absent condition means an explicit, unconditional user copy. A
+/// conditional write is permitted only with a known matching native sequence.
+fn sequence_allows_write(expected:Option<u32>,actual:Option<u32>)->bool{
+    expected.is_none_or(|n|n!=0&&actual==Some(n))
+}
 #[cfg(windows)]
-pub fn restore(bundle:Bundle,owner:isize)->Result<(),String>{
+pub fn restore_checked(bundle:Bundle,owner:isize,expected_sequence:Option<u32>)->Result<bool,String>{
     use windows_sys::Win32::{Foundation::HWND,System::DataExchange::*};
     bundle.validate()?;
     if owner==0{return Err("Clipboard owner window unavailable".into());}
@@ -109,17 +114,20 @@ pub fn restore(bundle:Bundle,owner:isize)->Result<(),String>{
     for _ in 0..3{
         if unsafe{OpenClipboard(owner as HWND)}==0{std::thread::sleep(std::time::Duration::from_millis(40));continue;}
         let _lock=Lock;
+        // Check under the same native clipboard lock as EmptyClipboard.
+        // Another owner cannot replace the content between the check and write.
+        if !sequence_allows_write(expected_sequence,crate::clipboard::sequence()){return Ok(false);}
         if unsafe{EmptyClipboard()}==0{return Err("Cannot replace clipboard".into());}
         for (id,a) in &mut data{
             if unsafe{SetClipboardData(*id,a.0)}.is_null(){return Err("Clipboard restored only partially".into());}
             a.0=std::ptr::null_mut(); // ownership transferred to system
         }
-        return Ok(());
+        return Ok(true);
     }
     Err("Clipboard busy".into())
 }
 #[cfg(not(windows))]
-pub fn restore(_:Bundle,_:isize)->Result<(),String>{Err("Windows adapter only".into())}
+pub fn restore_checked(_:Bundle,_:isize,_:Option<u32>)->Result<bool,String>{Err("Windows adapter only".into())}
 #[cfg(all(test,windows))]
 mod allocation_tests{
     use super::*;
@@ -272,5 +280,18 @@ mod fallback_tests{
         dib[12..14].copy_from_slice(&1u16.to_le_bytes());dib[14..16].copy_from_slice(&24u16.to_le_bytes());dib[40..44].copy_from_slice(&[0,0,255,0]);
         let b=Bundle{parts:vec![Part{format:Format::Png,bytes:vec![1,2,3]},Part{format:Format::Dib,bytes:dib}]};
         let image=decode_first_image(&b).unwrap();assert_eq!((image.width(),image.height()),(1,1));
+    }
+}
+
+#[cfg(test)]
+mod conditional_write_tests{
+    use super::*;
+    #[test]fn conditional_write_requires_a_known_equal_sequence(){
+        assert!(sequence_allows_write(None,None));
+        assert!(sequence_allows_write(None,Some(12)));
+        assert!(sequence_allows_write(Some(12),Some(12)));
+        assert!(!sequence_allows_write(Some(12),Some(13)));
+        assert!(!sequence_allows_write(Some(12),None));
+        assert!(!sequence_allows_write(Some(0),Some(0)));
     }
 }

@@ -123,7 +123,7 @@ async function panelSmoke(page){
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:false,speaker:null,media:null},call_elapsed:null};
- const responses={panel_context:context,transform_text:"digest",shorten_url:"https://v.gd/abc"};let rejectContext=false;
+ const responses={panel_context:context,transform_text:"digest",shorten_url:"https://v.gd/abc",validate_panel_context:123,publish_computed_text:"Result copied to clipboard"};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
@@ -133,8 +133,12 @@ async function panelSmoke(page){
  await click("Translate");ensure(calls.some(c=>c.cmd==="translate"&&c.args.target==="de"),"configured translation language ignored");
  await click("SHA-256");ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="sha256"),"transform missing");
  await click("Shorten (v.gd)…");ensure(calls.some(c=>c.cmd==="shorten_url"&&c.args.provider==="v.gd"&&c.args.text===snapshot.text),"wrong shortening provider or input");
- ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="https://v.gd/abc"),"shortening result not copied");
- ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="digest"),"transform result not copied");
+ ensure(calls.some(c=>c.cmd==="publish_computed_text"&&c.args.text==="https://v.gd/abc"&&c.args.expectedSequence===123),"shortening result lost its clipboard baseline");
+ ensure(calls.some(c=>c.cmd==="publish_computed_text"&&c.args.text==="digest"&&c.args.expectedSequence===123),"transform lost its clipboard baseline");
+ responses.validate_panel_context=124;responses.publish_computed_text="Clipboard changed; result opened for manual copy";
+ await click("SHA-256");ensure(calls.filter(c=>c.cmd==="publish_computed_text").at(-1).args.expectedSequence===null,"changed clipboard sequence authorized automatic copy");
+ ensure(nodes.get("status").textContent.includes("manual copy"),"guarded result fallback status missing");
+ responses.validate_panel_context=123;responses.publish_computed_text="Result copied to clipboard";
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
  responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused"},builtins:[]},clipboard_enabled:false};
  await api.poll();ensure(nodes.get("capture").textContent==="Resume clipboard","pause status not synchronized");
@@ -146,9 +150,9 @@ async function panelSmoke(page){
  responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor"}]},profile:{...context.profile,show_quick_apps:true}};
  await api.poll();
  responses.transform_text="Valid JSON";
- const copied=calls.filter(c=>c.cmd==="copy_text").length;
+ const copied=calls.filter(c=>["copy_text","publish_computed_text"].includes(c.cmd)).length;
  await click("Validate JSON");
- ensure(calls.filter(c=>c.cmd==="copy_text").length===copied,"JSON validation overwrote clipboard");
+ ensure(calls.filter(c=>["copy_text","publish_computed_text"].includes(c.cmd)).length===copied,"JSON validation overwrote clipboard");
  ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="json_validate"),"validation not dispatched");
  await click("Terminal");ensure(calls.some(c=>c.cmd==="confirm_terminal"&&c.args.targetToken==="1:2"),"terminal lost target identity");
  await click("Review code…");ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.text==='{"a":1}'&&c.args.instruction==="Review the selected code"),"code review did not open the optional AI utility with exact input");
@@ -171,7 +175,7 @@ async function panelSmoke(page){
  responses.panel_context={...context,context_stamp:"writing",context:{...context.context,snapshot:{...snapshot,text:" test ",kind:"text"},builtins:[{id:"ai",label:"Rewrite",value:"Rewrite clearly and concisely."},{id:"transform",label:"Trim whitespace",value:"trim"}],actions:[],quick_apps:[]}};
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.instruction==="Rewrite clearly and concisely."&&c.args.text===" test "),"AI preset not forwarded");
- responses.transform_text="test";await click("Trim whitespace");ensure(calls.some(c=>c.cmd==="copy_text"&&c.args.text==="test"),"local text transform did not copy result");
+ responses.transform_text="test";await click("Trim whitespace");ensure(calls.some(c=>c.cmd==="publish_computed_text"&&c.args.text==="test"),"local text transform did not publish result");
  responses.panel_context={...context,context_stamp:"desktop",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_metrics:true,show_countdown:true,widget_order:["countdown","desktop","custom","files","call","clipboard","media","metrics"]},metrics:{cpu:25,memory_used:1073741824,memory_total:2147483648},countdown:{remaining:65,expired:false}};
  await api.poll();const widget=nodes.get("widgets").children;
  ensure(!widget.some(b=>b.textContent==="Windows history (Win+V)"),"optional Windows history shown by default");
