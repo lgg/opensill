@@ -155,3 +155,8 @@ Baseline `52b4bbb`, source head `c8482e4`. Harden Explorer output supervision, r
 ## Selection consistency, history recovery and native deadlines checkpoint — 2026-11-30
 
 Baseline `f9ec57c`, source head `3215eb7`. Revalidate UIA selection text and ancestry, invalidate stale history after IPC failure while preserving known opt-out, distinguish null media session from broker failure, recover from initial display enumeration errors, publish only initialized valid metrics, and enforce remaining OCR time budget with cancellation on utility closure. All 194 reported UI mock checks and five checker self-tests passed on the UI source at `7fcda16`, unchanged by the subsequent OCR/IPC commit; 96 registered command definitions and 108 literal argument lists verified. Four new Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Native action dispatch and file utility revision checkpoint — 2026-12-01
+
+Baseline `42c63fa`, source head `049dfab`. Custom actions derive native inputs from the reviewed current context rather than trusting webview payloads. Image and selected-path utilities reject stale publication after closure/replacement; selected-path UI validates its token. Executable launchers validate local working directory and canonical extension. All 199 reported mock UI checks plus five checker self-tests passed; 97 registered Rust commands and 109 literal argument lists verified. Four new Rust tests written but not executed, including one Unix-only test. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
