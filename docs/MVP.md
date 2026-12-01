@@ -45,3 +45,5 @@ Disabled custom action drafts can be previewed against synthetic sample input wi
 History item detail previews are bounded (64 KiB UTF-8 text and 64 KiB ordered whole file paths); the UI indicates truncation and copy uses the full stored native representation. OCR results are tied to the exact operation, including partial cancellation results. AI tools offer an explicit initialization retry preserving user-entered drafts.
 
 AI input shows the native UTF-8 byte limits; sending requires storing or clearing a typed API key. Settings distinguish inherited and overridden monitor profiles and remove a reset disconnected override from the selector after leaving it. Native confirmation focus changes retain only nonprivate operation receipts, not stale selection or paths.
+
+Transient history read errors preserve unsaved retention limits if the stored policy has not changed. Replacing a nonempty image selection from the panel or path utility requires explicit approval; cancellation keeps the current editor. Conversion completion and cancellation are verified against the exact native operation and result counts.
