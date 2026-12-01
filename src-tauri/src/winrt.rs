@@ -59,6 +59,11 @@ pub fn ocr(path:&std::path::Path)->Result<String,String>{
 #[cfg(not(windows))]
 pub fn ocr(_: &std::path::Path)->Result<String,String>{Err("Windows adapter only".into())}
 
+// A generic fallback button was rendered without an identified native
+// session. It must not silently become a targeted action on a new session.
+fn same_media_session(expected_app:Option<&str>,actual:&str)->bool{
+    valid_media_app(actual)&&expected_app==Some(actual)
+}
 #[cfg(windows)]
 pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
@@ -74,7 +79,7 @@ pub fn media_control(action:&str,expected_app:Option<&str>)->Result<Option<bool>
         Err(e)=>return Err(format!("Cannot query current media session: {e}")),
     };
     let actual=session.SourceAppUserModelId().map_err(|e|e.to_string())?.to_string_lossy();
-    if !valid_media_app(&actual)||expected_app.is_some_and(|app|app!=actual.as_str()){return Err("Media session identity unavailable or changed; retry".into());}
+    if !same_media_session(expected_app,&actual){return Err("Media session identity unavailable or changed; refresh and retry".into());}
     let controls=session.GetPlaybackInfo().and_then(|p|p.Controls()).map_err(|e|e.to_string())?;
     let supported=match action{"play_pause"=>controls.IsPlayPauseToggleEnabled(),"next"=>controls.IsNextEnabled(),"previous"=>controls.IsPreviousEnabled(),_=>return Err("Unknown media action".into())}.map_err(|e|e.to_string())?;
     if !supported{return Ok(Some(false));}
@@ -92,6 +97,12 @@ pub fn media_control(_: &str,_:Option<&str>)->Result<Option<bool>,String>{Err("W
 #[cfg(test)]
 mod metadata_tests{
     use super::*;
+    #[test]fn generic_control_does_not_target_newly_discovered_session(){
+        assert!(!same_media_session(None,"player.exe"));
+        assert!(!same_media_session(Some("old.exe"),"player.exe"));
+        assert!(!same_media_session(Some(""),""));
+        assert!(same_media_session(Some("player.exe"),"player.exe"));
+    }
     #[test]fn bounds_metadata_without_truncating_identity(){
         assert_eq!(bounded_media_label("😀".repeat(513)).chars().count(),512);
         assert_eq!(bounded_media_label("a\0b".into()),"ab");

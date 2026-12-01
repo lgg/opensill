@@ -60,7 +60,7 @@ for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculat
 }
 async function tick(){
  $("date").textContent=new Date().toLocaleString();if(timerPolling||timerBusy||document.hidden)return;timerPolling=true;const epoch=timerEpoch;
- try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;const left=s.remaining;$("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");}catch(e){if(epoch===timerEpoch){$("timer").textContent="Unavailable";$("status").textContent=String(e);}}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}
+ try{const s=await invoke("countdown_status");if(epoch!==timerEpoch)return;const left=s.remaining;$("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");}catch(_){if(epoch===timerEpoch){$("timer").textContent="Unavailable";}}finally{timerPolling=false;if(epoch!==timerEpoch)tick();}
 }
 async function changeTimer(command,args){
  if(timerBusy)return;timerBusy=true;timerEpoch++;$("start").disabled=$("stop").disabled=true;
@@ -70,7 +70,7 @@ async function changeTimer(command,args){
 }
 $("start").addEventListener("click",()=>changeTimer("countdown_start",{minutes:Number($("minutes").value)}));
 $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
-let polling=false;async function metrics(){if(polling||document.hidden)return;polling=true;try{const m=await invoke("system_metrics");$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(e){$("metrics").textContent="System metrics unavailable";$("status").textContent=String(e);}finally{polling=false;}}
+let polling=false;async function metrics(){if(polling||document.hidden)return;polling=true;try{const m=await invoke("system_metrics");$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){$("metrics").textContent="System metrics unavailable";}finally{polling=false;}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
 
 let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false;

@@ -430,8 +430,11 @@ async function desktopSmoke(page){
  const oldTimer=intervals[0]();await settle();await nodes.get("stop").click();await settle();
  resolveOldTimer({remaining:42,expired:false});await oldTimer;await settle();
  ensure(nodes.get("timer").textContent==="Stopped","stale countdown resurrected stopped timer");
+ const actionStatus=nodes.get("status").textContent;
  failMetrics=true;await intervals[1]();ensure(nodes.get("metrics").textContent==="System metrics unavailable","failed metrics read retained stale values");
+ ensure(nodes.get("status").textContent===actionStatus,"background metrics failure overwrote action status");
  failTimer=true;await intervals[0]();ensure(nodes.get("timer").textContent==="Unavailable","failed countdown read retained stale value");
+ ensure(nodes.get("status").textContent===actionStatus,"background timer failure overwrote action status");
  failTimer=false;failMetrics=false;await intervals[0]();await intervals[1]();
  ensure(nodes.get("timer").textContent==="Stopped"&&nodes.get("metrics").textContent.includes("CPU"),"polling did not recover");
  nodes.get("volume").events.pointerdown();const prior=read;await intervals[2]();ensure(read===prior,"speaker polled during drag");
@@ -447,7 +450,7 @@ async function desktopSmoke(page){
  ensure(nodes.get("status").textContent.includes("no longer exists"),"pin mutation error lost during reload");
  document.hidden=true;const before=calls.length;for(const tick of intervals)await tick();await settle();
  ensure(calls.length===before,"hidden desktop continued polling");
- return 23;
+ return 25;
 }
 async function pathsSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
