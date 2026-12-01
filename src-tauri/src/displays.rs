@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
 #[derive(Default)]
-pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
+pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(u64,String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
@@ -60,8 +60,8 @@ impl DisplayState {
         }
         if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){self.request_recovery(app);}
     }
-    fn identity(&self,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
-        let key=(name.to_owned(),x,y,w,h);
+    fn identity(&self,epoch:u64,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
+        let key=(epoch,name.to_owned(),x,y,w,h);
         let mut ids=self.identities.lock().unwrap_or_else(|e|e.into_inner());
         if let Some((at,id))=ids.get(&key){if at.elapsed()<Duration::from_secs(8){return id.clone();}}
         ids.retain(|_,(at,_)|at.elapsed()<Duration::from_secs(30));
@@ -147,7 +147,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     for monitor in monitors {
         // Hardware device interface when available; fallback name disambiguated by position.
         let fallback=monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
-        let identity=state.identity(fallback,monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height);
+        let identity=state.identity(epoch,fallback,monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height);
         use sha2::{Digest,Sha256};
         let encoded=format!("{:x}",Sha256::digest(identity.as_bytes()));
         let count = seen.entry(encoded.clone()).or_default();

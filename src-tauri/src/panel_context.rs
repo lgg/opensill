@@ -42,10 +42,25 @@ fn frozen_matches(focused:bool,label:&str,current:Option<&Frozen>,expected:&Froz
     focused&&expected.panel==label&&current==Some(expected)
 }
 pub(crate) fn usable_panel(app:&AppHandle,window:&WebviewWindow)->bool{
-    window.label().starts_with("panel-")
+    !app.state::<crate::Lifecycle>().quitting.load(std::sync::atomic::Ordering::Acquire)
+        &&window.label().starts_with("panel-")
         &&app.state::<Preferences>().shared().0.profile(window.label()).enabled
         &&app.state::<crate::displays::DisplayState>().usable(window.label())
         &&window.is_visible().unwrap_or(false)
+}
+/// Feature visibility is checked at the native dispatch boundary as well as
+/// in the UI. A stale button from a collapsed or reconfigured panel must not
+/// mutate a shared device or another panel's timer.
+pub(crate) fn require_widget(app:&AppHandle,window:&WebviewWindow,enabled:impl FnOnce(&opensill_core::settings::Profile)->bool)->Result<(),String>{
+    if !usable_panel(app,window)||!enabled(app.state::<Preferences>().shared().0.profile(window.label())){
+        return Err("This panel or widget is unavailable; reveal it and refresh".into());
+    }
+    Ok(())
+}
+pub(crate) fn require_desktop_or_widget(app:&AppHandle,window:&WebviewWindow,enabled:impl FnOnce(&opensill_core::settings::Profile)->bool)->Result<(),String>{
+    if window.label()=="utility-desktop"&&window.is_visible().unwrap_or(false)
+        &&!app.state::<crate::Lifecycle>().quitting.load(std::sync::atomic::Ordering::Acquire){return Ok(());}
+    require_widget(app,window,enabled)
 }
 /// Target-sensitive actions may use a retained HWND only from the actual focused panel.
 pub fn action_target(app:&AppHandle,caller:&WebviewWindow)->Option<isize>{
@@ -133,16 +148,17 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
-        let call_control=if profile.enabled&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
+        let call_control=if profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
-        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable{crate::desktop::labels(&prefs)}else{Vec::new()}})
+        Some(ContextData{snapshot,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable&&profile.show_quick_apps{crate::desktop::labels(&prefs)}else{Vec::new()}})
     };
     let metrics=(still_usable&&profile.show_metrics).then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
     let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
     let call_timer=(still_usable&&profile.show_call).then(||app.state::<crate::timer::CallTimer>().status());
+    let media=if still_usable{app.state::<crate::media_state::MediaState>().get().for_widgets(profile.show_media,profile.show_call)}else{Default::default()};
     PanelContext{context_stamp,interactive:still_usable,context,profile,clipboard_enabled:clipboard.enabled(),selection_enabled:selected.enabled(),selection_status:selected.status(),
-        history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media:if still_usable{app.state::<crate::media_state::MediaState>().get()}else{Default::default()},
+        history_enabled:app.state::<crate::history::History>().enabled(),prefer_selection,media,
         call_timer,metrics,countdown}
 }
 // Custom action inputs are obtained from the native snapshot, never from

@@ -313,33 +313,42 @@ async fn history_clear(state: tauri::State<'_, history::History>) -> Result<(),S
 fn system_history()->Result<(),String>{input::send(&[0x5b,0x56])}
 
 #[tauri::command]
-async fn microphone(muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
+async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
+    panel_context::require_widget(&app,&window,|p|p.show_call)?;
     let Some(muted)=muted else{return state.get().microphone.ok_or("Microphone unavailable".into());};
     let state=state.inner().clone();
     let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh microphone before changing it")?;
-    tauri::async_runtime::spawn_blocking(move||state.change_mic(muted,expected)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        panel_context::require_widget(&app,&window,|p|p.show_call)?;
+        state.change_mic(muted,expected)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn speaker_volume(state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected_device:Option<String>)->Result<audio::Speaker,String>{
+async fn speaker_volume(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected_device:Option<String>)->Result<audio::Speaker,String>{
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media)?;
     if volume.is_none()&&muted.is_none()&&delta.is_none(){return state.get().speaker.ok_or("Speaker unavailable".into());}
     if !audio::valid_speaker_request(volume,muted,delta){return Err("Choose one valid speaker operation".into());}
     let state=state.inner().clone();
     let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh speaker before changing it")?;
-    tauri::async_runtime::spawn_blocking(move||state.change_speaker(volume,muted,delta,expected)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media)?;
+        state.change_speaker(volume,muted,delta,expected)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn timer_elapsed(state:tauri::State<'_,timer::CallTimer>)->Option<u64>{state.status().elapsed}
 #[tauri::command]
 fn timer_set(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::CallTimer>,running:bool,expected_token:String)->Result<timer::CallStatus,String>{
-    if !panel_context::usable_panel(&app,&window){return Err("Reveal the call panel first".into());}
-    if !app.state::<settings::Preferences>().shared().0.profile(window.label()).show_call{return Err("Call controls are disabled for this panel".into());}
+    panel_context::require_widget(&app,&window,|p|p.show_call)?;
     state.set(running,&expected_token)
 }
 
 #[tauri::command]
-async fn media_key(action: String,expected_app:Option<String>,state:tauri::State<'_,media_state::MediaState>) -> Result<(), String> {
+async fn media_key(app:tauri::AppHandle,window:tauri::WebviewWindow,action:String,expected_app:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<(),String>{
+    panel_context::require_widget(&app,&window,|p|p.show_media)?;
     let state=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
+        panel_context::require_widget(&app,&window,|p|p.show_media)?;
         if matches!(action.as_str(),"play"|"pause"|"play_pause"|"next"|"previous"){
             match state.control(&action,expected_app.as_deref())?{
                 Some(true)=>return Ok(()),
@@ -348,6 +357,7 @@ async fn media_key(action: String,expected_app:Option<String>,state:tauri::State
                 None=>return Err("Media session disappeared; refresh before retrying".into()),
             }
         }
+        panel_context::require_widget(&app,&window,|p|p.show_media)?;
         media_key_fallback(action)
     }).await.map_err(|e|e.to_string())?
 }
@@ -456,8 +466,12 @@ fn media_info(state:tauri::State<'_,media_state::MediaState>)->Result<winrt::Med
 fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String)->Result<(),String>{
+    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
     let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||desktop::launch_configured(&app,&id,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
+        desktop::launch_configured(&app,&id,launch::position(&app,monitor))
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn show_desktop(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
@@ -578,6 +592,7 @@ async fn shorten_url(app:tauri::AppHandle,text:String,provider:String)->Result<S
 }
 #[tauri::command]
 async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{
+    panel_context::require_widget(&app,&window,|p|p.show_call)?;
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
     let (target,pid)=panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
@@ -587,6 +602,8 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
         let _guard=DialogGuard(&state.0);
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !app.dialog().message(question).title(control.name).buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(false);}
+        let prefs=app.state::<settings::Preferences>().shared().0;
+        if !prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls were disabled; no shortcut sent".into());}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
         input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
         Ok(true)

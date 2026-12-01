@@ -4,6 +4,13 @@ use std::{sync::{Arc,Mutex},time::Duration};
 use serde::Serialize;
 #[derive(Clone,Default,Serialize)]
 pub struct Status{pub media:Option<MediaInfo>,pub microphone:Option<crate::audio::Microphone>,pub speaker:Option<crate::audio::Speaker>}
+impl Status{
+    pub fn for_widgets(mut self,media:bool,call:bool)->Self{
+        if !media{self.media=None;self.speaker=None;}
+        if !call{self.microphone=None;}
+        self
+    }
+}
 #[derive(Clone,Default)]
 pub struct MediaState{value:Arc<Mutex<Status>>,audio_worker:Arc<Mutex<crate::winrt_worker::Worker>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
 impl MediaState{
@@ -60,5 +67,24 @@ impl MediaState{
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=None;return Err(error);}
         };
         self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=Some(value.clone());Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn disabled_widgets_do_not_receive_media_or_endpoint_details(){
+        let status=Status{
+            media:Some(MediaInfo{title:"Private title".into(),..Default::default()}),
+            microphone:Some(crate::audio::Microphone{muted:true,device_token:"mic".into()}),
+            speaker:Some(crate::audio::Speaker{volume:10,muted:false,device_token:"speaker".into()}),
+        };
+        let call=status.clone().for_widgets(false,true);
+        assert!(call.media.is_none()&&call.speaker.is_none()&&call.microphone.is_some());
+        let music=status.clone().for_widgets(true,false);
+        assert!(music.media.is_some()&&music.speaker.is_some()&&music.microphone.is_none());
+        let hidden=status.clone().for_widgets(false,false);
+        assert!(hidden.media.is_none()&&hidden.speaker.is_none()&&hidden.microphone.is_none());
+        assert_eq!(status.for_widgets(true,true).media.unwrap().title,"Private title");
     }
 }
