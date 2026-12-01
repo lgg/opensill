@@ -1011,18 +1011,18 @@ async function filesSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let holdProgress=false,resolveProgress,progressReply=null;
  let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
- let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
+ let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,unknownCancel=false,unknownOutput=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="image_files"){if(failReload)throw Error("Image selection unavailable");return chosen?{files:[{path:"new.png"}],token:"2"}:{files:[{path:"a.png"},{path:"b.png"}],token:"1"};}
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
- if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};}
+ if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:chosen?[]:[{file:"b.png",error:"decode failed"}],cancelled:false,operation_id:args.operationId};}
  if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);return progressReply;}
- if(cmd==="cancel_image_operation")return true;
+ if(cmd==="cancel_image_operation")return unknownCancel?null:true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="save_ocr_text")return "C:/OpenSill-OCR.txt";
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
- if(cmd==="output_file_action")return args.action==="copy_path"?"Output path copied":"Cancelled";
+ if(cmd==="output_file_action")return unknownOutput?null:args.action==="copy_path"?"Output path copied":"Cancelled";
  if(cmd==="copy_output_paths")return "1 output path(s) copied";
  if(cmd==="append_images")return appendReply;
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");if(rejectChoose)return {status:"rejected",message:"Choose up to 20 local image files"};chosen=true;return {status:"selected",selection:{files:[{path:"new.png"}],token:"2"}};}
@@ -1081,6 +1081,7 @@ async function filesSmoke(page){
  await copyOutput.click();await settle();
  ensure(nodes.get("status").textContent==="Output path copied"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.expectedToken===conversion.args.operationId&&c.args.index===0&&c.args.action==="copy_path"&&Object.keys(c.args).length===3),"output copy used wrong native identity");
  await openOutput.click();await settle();ensure(nodes.get("status").textContent==="Cancelled"&&calls.some(c=>c.cmd==="output_file_action"&&c.args.action==="open_document"),"native output open cancellation not shown");
+ unknownOutput=true;await copyOutput.click();await settle();ensure(nodes.get("status").textContent.includes("outcome unavailable"),"unknown output acknowledgement appeared successful");unknownOutput=false;
  cancelFolder=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();cancelFolder=false;
  ensure(nodes.get("output").children[0].children[0].textContent.includes("output.png")&&nodes.get("status").textContent.includes("previous results retained"),"cancelled folder picker lost previous committed output");
  await nodes.get("output").children[0].children[1].click();await settle();ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===conversion.args.operationId,"preserved result lost its native operation token");
@@ -1130,6 +1131,7 @@ async function filesSmoke(page){
  progressReply={phase:"convert",completed:1,total:2,cancelled:false};await intervals[0]();await settle();
  ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress").value===1&&nodes.get("job-progress").max===2&&nodes.get("job-progress-label").textContent.includes("1/2"),"native progress not displayed");
  ensure(calls.some(c=>c.cmd==="image_operation_progress"&&c.args.operationId===active.operationId),"progress queried wrong operation");
+ unknownCancel=true;await nodes.get("cancel-operation").click();await settle();ensure(!nodes.get("cancel-operation").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown cancellation falsely acknowledged");unknownCancel=false;
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
  holdProgress=true;const lateProgress=intervals[0]();await settle();
@@ -1144,7 +1146,7 @@ async function filesSmoke(page){
  ensure(currentOcr.operationId!==active.operationId&&!nodes.get("cancel-operation").disabled,"OCR reused earlier operation identity");
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.filter(c=>c.cmd==="cancel_image_operation").at(-1).args.operationId===currentOcr.operationId,"OCR cancel targeted old job");
- resolveOcr({text:"partial recognition",token:"partial",recognized:1,empty:0,failed:[],cancelled:true});await ocrPending;await settle();
+ resolveOcr({text:"partial recognition",token:"partial",recognized:1,empty:0,failed:[],cancelled:true,operation_id:currentOcr.operationId});await ocrPending;await settle();
  ensure(nodes.get("status").textContent.startsWith("Cancelled · 1 recognized")&&!nodes.get("copy-ocr").disabled,"cancelled OCR did not retain completed recognition");
  holdOcr=true;const hiddenRecognition=nodes.get("ocr").click();await settle();
  const priorRow=nodes.get("files").children[0].children[3];
@@ -1152,7 +1154,7 @@ async function filesSmoke(page){
  ensure(nodes.get("files").children.length===0&&nodes.get("output").children.length===0&&nodes.get("ocr-result").value===""&&nodes.get("controls").disabled&&nodes.get("cancel-operation").disabled,"hidden image tools retained private DOM or active controls");
  const hiddenCalls=calls.length;await priorRow.click();await settle();
  ensure(calls.length===hiddenCalls,"hidden image row dispatched IPC");
- resolveOcr({text:"finished while minimized",token:"hidden-result",recognized:1,empty:0,failed:[],cancelled:false});await hiddenRecognition;holdOcr=false;
+ resolveOcr({text:"finished while minimized",token:"hidden-result",recognized:1,empty:0,failed:[],cancelled:false,operation_id:calls.filter(c=>c.cmd==="recognize_images").at(-1).args.operationId});await hiddenRecognition;holdOcr=false;
  ensure(nodes.get("ocr-result").value===""&&nodes.get("status").textContent==="Image tools hidden","late OCR response exposed hidden data");
  document.hidden=false;document.events.visibilitychange();await settle();
  ensure(nodes.get("ocr-result").value==="finished while minimized"&&!nodes.get("copy-ocr").disabled&&nodes.get("files").children.length===1,"revealing image tools discarded a completed OCR result");
@@ -1178,6 +1180,9 @@ async function filesSmoke(page){
  holdProcess=true;const wrongOutput=nodes.get("form").events.submit({preventDefault(){}});await settle();
  resolveProcess({saved:["unverified.png"],failed:[],cancelled:false,token:"other:9"});await wrongOutput;await settle();holdProcess=false;
  ensure(nodes.get("output").children.length===0&&nodes.get("copy-output-paths").disabled&&nodes.get("status").textContent.includes("Invalid processing response"),"foreign operation result became actionable");
+ holdOcr=true;const wrongOcr=nodes.get("ocr").click();await settle();
+ resolveOcr({text:"foreign result",token:"foreign",recognized:1,empty:19,failed:[],cancelled:false,operation_id:"other:9"});await wrongOcr;holdOcr=false;
+ ensure(nodes.get("ocr-result").value===""&&nodes.get("copy-ocr").disabled&&nodes.get("save-ocr").disabled&&nodes.get("status").textContent.includes("Invalid OCR result"),"foreign OCR operation result became actionable");
  const appendCount=calls.filter(c=>c.cmd==="append_images").length;await nodes.get("append-images").click();await settle();ensure(calls.filter(c=>c.cmd==="append_images").length===appendCount,"full batch attempted to append");
  return tally.count();
 }

@@ -595,7 +595,7 @@ mod tests{
 }
 
 #[derive(Default,Serialize)]
-pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>,token:Option<String>,cancelled:bool}
+pub struct OcrOutput{text:String,recognized:usize,empty:usize,failed:Vec<FileFailure>,token:Option<String>,cancelled:bool,operation_id:Option<String>}
 const OCR_LIMIT:usize=256*1024;
 fn ocr_timeout(elapsed:std::time::Duration)->Result<std::time::Duration,String>{
     use std::time::Duration;
@@ -670,7 +670,7 @@ pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected
         if stale(){return Err("Image window closed; OCR cancelled".into());}
         result.cancelled|=operation.cancelled();
         app.state::<Files>().publish_ocr(&token,&result.text)?;
-        result.token=Some(token);Ok(result)
+        result.token=Some(token);result.operation_id=Some(operation_id);Ok(result)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
