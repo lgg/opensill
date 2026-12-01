@@ -983,6 +983,8 @@ async function panelRaceSmoke(page){
  holdMic=true;const mic=nodes.get("microphone").click();await settle();
  const beforeMic=calls.filter(c=>c.cmd==="panel_context").length;
  await api.poll();ensure(calls.filter(c=>c.cmd==="panel_context").length===beforeMic,"poll started during microphone mutation");
+ const beforeConcurrent=calls.length;await nodes.get("timer").click();await nodes.get("capture").click();await settle();
+ ensure(calls.length===beforeConcurrent,"concurrent panel mutation bypassed active microphone operation");
  resolveMic({muted:true,device_token:"mic-a"});await mic;holdMic=false;
  ensure(nodes.get("microphone").textContent==="Mic muted","mic completion not reflected");
  ensure(calls.filter(c=>c.cmd==="microphone").every(c=>c.args.expectedDevice==="mic-a"&&typeof c.args.muted==="boolean"),"microphone mutation lost displayed endpoint or explicit mute state");
@@ -1007,6 +1009,10 @@ async function panelRaceSmoke(page){
   const beforeCancelled=calls.filter(c=>c.cmd==="speaker_volume").length;
   slider.events.pointerdown();slider.value="5";slider.events.input();slider.events.pointercancel();await slider.events.change();await settle();
   ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled,"cancelled panel slider dispatched a volume mutation");
+  slider.events.pointerdown();slider.value="9";windowEvents.pointercancel();await slider.events.change();await settle();
+  ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled,"global pointer cancellation dispatched stale volume");
+  slider.events.keydown({key:"ArrowRight"});slider.value="41";await slider.events.change();await settle();
+  ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled+1,"keyboard volume did not recover after global cancellation");
  await nodes.get("capture").click();await nodes.get("capture").click();
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
  await nodes.get("selection").click();await nodes.get("selection").click();

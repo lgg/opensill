@@ -29,13 +29,14 @@ let selection = true;
 let preferSelection = true;
 let signature = "";
 let pointerUntil = 0;
-let pointerPressed=false,pointerPressedAt=0;
-function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000){pointerPressed=false;speakerDragging=false;}return pointerPressed||speakerDragging;}
+let pointerPressed=false,pointerPressedAt=0,gestureEpoch=0;
+function cancelGesture(){gestureEpoch++;pointerPressed=false;speakerDragging=false;pointerUntil=0;}
+function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000)cancelGesture();return pointerPressed||speakerDragging;}
 let micBusy = false;
 let timerBusy=false,callTimer=null;
 function liveInteraction(epoch){return epoch===interactionEpoch&&!document.hidden&&!suspended;}
 async function run(work) {
-  if (busy||document.hidden) return;
+  if (busy||micBusy||timerBusy||document.hidden) return;
   busy = true;const epoch=++interactionEpoch;
   try { await work(); } catch (e) { if(liveInteraction(epoch))$("status").textContent = String(e); } finally { busy = false; }
 }
@@ -79,12 +80,12 @@ function renderVolume(){
       const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
       label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
       range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
-      let cancelled=false;
-      range.addEventListener("pointerdown",()=>{speakerDragging=true;cancelled=false;});
-      range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key))cancelled=false;});
+      let cancelled=false,gesture=gestureEpoch;
+      range.addEventListener("pointerdown",()=>{if(generation!==renderGeneration||suspended||document.hidden)return;speakerDragging=true;cancelled=false;gesture=gestureEpoch;pointerPressed=true;pointerPressedAt=Date.now();});
+      range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key)){cancelled=false;gesture=gestureEpoch;}});
       range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
       range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
-        if(cancelled||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
+        if(cancelled||gesture!==gestureEpoch||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
         await changeVolume(Number(range.value),null);
       });});
       range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
@@ -217,7 +218,7 @@ function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {ho
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
 window.addEventListener("blur",()=>{
-  pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;
+  cancelGesture();interactionEpoch++;
   // Revoke the visible selection and action strip synchronously. A pending
   // IPC read or native confirmation can defer the next poll.
   clearContext();render();
@@ -225,7 +226,7 @@ window.addEventListener("blur",()=>{
   poll();
 });
 document.addEventListener("visibilitychange",()=>{
-  pointerPressed=false;speakerDragging=false;pointerUntil=0;interactionEpoch++;
+  cancelGesture();interactionEpoch++;
   if(document.hidden){unavailable(true);$("status").textContent="Panel hidden";return;}
   poll();
 });
@@ -236,7 +237,7 @@ function showMic(value){
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
 $("microphone").addEventListener("click",async()=>{
- if(!ready||micBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
+ if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
  const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;const epoch=++interactionEpoch;$("microphone").disabled=true;
  try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch))showMic(value);}
  catch(e){if(liveInteraction(epoch)){showMic(null);$("status").textContent=String(e);}}
@@ -248,7 +249,7 @@ function showTimer(s){
  $("timer").textContent=!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop";
 }
 $("timer").addEventListener("click",async()=>{
- if(!ready||timerBusy||document.hidden||!callTimer)return;
+ if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!callTimer)return;
  const expectedToken=callTimer.token,running=callTimer.elapsed===null;
  timerBusy=true;const epoch=++interactionEpoch;$("timer").disabled=true;
  try{const value=await invoke("timer_set",{running,expectedToken});if(liveInteraction(epoch))showTimer(value);}
@@ -256,7 +257,7 @@ $("timer").addEventListener("click",async()=>{
  finally{const live=liveInteraction(epoch);interactionEpoch++;timerBusy=false;$("timer").disabled=!live||!ready||!callTimer;}
 });
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});
-window.addEventListener("pointercancel",()=>{pointerPressed=false;pointerUntil=0;speakerDragging=false;});
+window.addEventListener("pointercancel",cancelGesture);
 // Mouse wheels scroll horizontal tool strips without needing to drag the scrollbar.
 // On vertical panels normal vertical scrolling remains intact.
 for(const strip of [document.querySelector(".top"),document.querySelector(".action-strip")]){
