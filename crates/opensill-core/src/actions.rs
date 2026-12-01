@@ -5,7 +5,13 @@ pub type CompiledPattern=Regex;
 use crate::ContextKind;
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(tag="type",rename_all="snake_case")]
-pub enum Trigger{Always,Kind{kind:ContextKind},TextRegex{pattern:String},Application{executable:String},FileExtension{extension:String}}
+pub enum Trigger{Always,Kind{kind:ContextKind},TextRegex{pattern:String},Application{executable:String},FileExtension{extension:String},HasPaths,HasImage,Source{source:InputSource}}
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+pub enum InputSource{Selection,Clipboard}
+/// Context capabilities, not extra authority or a new data transport.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct InputFacts{pub source:Option<InputSource>,pub image:bool}
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(tag="type",rename_all="snake_case")]
 pub enum Action{Url{template:String},Program{executable:String,args:Vec<String>},PowerShell{template:String},Copy{template:String},Ai{instruction:String},Http{url:String,method:HttpMethod},Shortcut{chord:String},Rpc{executable:String,args:Vec<String>,method:String}}
@@ -68,6 +74,9 @@ impl Rule{
     }
     pub fn matches_compiled(&self,c:&Context<'_>,compiled:Option<&Regex>)->bool{self.matches_files(c,compiled,&[])}
     pub fn matches_files(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String])->bool{
+        self.matches_with_facts(c,compiled,files,InputFacts::default())
+    }
+    pub fn matches_with_facts(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String],facts:InputFacts)->bool{
         if !self.enabled{return false;}
         let paths=effective_paths(c.text,c.kind,files);
         if requires_single_path(&self.action)&&paths.len()!=1{return false;}
@@ -75,7 +84,11 @@ impl Rule{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
             Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
             Trigger::Application{executable}=>!c.executable.is_empty()&&executable.eq_ignore_ascii_case(c.executable),
-            Trigger::FileExtension{extension}=>paths.iter().any(|path|crate::builtins::has_extension(path,&[extension.as_str()]))
+            Trigger::FileExtension{extension}=>paths.iter().any(|path|crate::builtins::has_extension(path,&[extension.as_str()])),
+            Trigger::HasPaths=>!paths.is_empty(),
+            Trigger::HasImage=>facts.image&&facts.source==Some(InputSource::Clipboard),
+            Trigger::Source{source}=>facts.source==Some(*source)
+                &&(c.kind!=ContextKind::Empty||!paths.is_empty()||facts.image)
         }
     }
 }
@@ -280,5 +293,55 @@ mod selected_path_tests{
         assert!(rule.validate().is_err());
         rule.action=Action::PowerShell{template:"Get-Date\r\nGet-Location".into()};
         assert!(rule.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod context_fact_tests{
+    use super::*;
+    fn rule(trigger:Trigger)->Rule{Rule{id:"r".into(),name:"Context".into(),enabled:true,trigger,action:Action::Copy{template:"value".into()}}}
+    #[test]fn source_trigger_distinguishes_selected_text_from_clipboard_and_unknown(){
+        let c=Context{text:"same text",kind:ContextKind::Text,executable:"editor.exe"};
+        let selection=InputFacts{source:Some(InputSource::Selection),image:false};
+        let clipboard=InputFacts{source:Some(InputSource::Clipboard),image:false};
+        let r=rule(Trigger::Source{source:InputSource::Selection});
+        assert!(r.matches_with_facts(&c,None,&[],selection));
+        assert!(!r.matches_with_facts(&c,None,&[],clipboard));
+        assert!(!r.matches(&c));
+        let r=rule(Trigger::Source{source:InputSource::Clipboard});
+        assert!(r.matches_with_facts(&c,None,&[],clipboard));
+        assert!(!r.matches_with_facts(&c,None,&[],selection));
+        let empty=Context{text:"",kind:ContextKind::Empty,executable:"editor.exe"};
+        assert!(!r.matches_with_facts(&empty,None,&[],clipboard));
+        assert!(r.matches_with_facts(&empty,None,&["C:/a.txt".into()],clipboard));
+    }
+    #[test]fn image_and_paths_are_distinct_contexts_without_granting_payload_access(){
+        let empty=Context{text:"",kind:ContextKind::Empty,executable:""};
+        let image=InputFacts{source:Some(InputSource::Clipboard),image:true};
+        let paths=rule(Trigger::HasPaths);
+        let img=rule(Trigger::HasImage);
+        assert!(img.matches_with_facts(&empty,None,&[],image));
+        assert!(!img.matches_with_facts(&empty,None,&[],InputFacts{source:Some(InputSource::Selection),image:true}));
+        assert!(!img.matches_files(&empty,None,&["C:/a.png".into()]));
+        assert!(!paths.matches_with_facts(&empty,None,&[],image));
+        assert!(paths.matches_files(&empty,None,&["C:/a.png".into()]));
+        let selected=Context{text:"C:/a.png",kind:ContextKind::Path,executable:""};
+        assert!(paths.matches(&selected));assert!(!img.matches(&selected));
+        let mut single=rule(Trigger::HasImage);single.action=Action::Copy{template:"{file}".into()};
+        assert!(!single.matches_with_facts(&empty,None,&[],image));
+    }
+    #[test]fn new_trigger_manifests_round_trip_with_legacy_schema(){
+        for value in [
+            r#"{"type":"has_paths"}"#,
+            r#"{"type":"has_image"}"#,
+            r#"{"type":"source","source":"selection"}"#,
+            r#"{"type":"source","source":"clipboard"}"#,
+        ]{
+            let trigger:Trigger=serde_json::from_str(value).unwrap();
+            let r=rule(trigger.clone());assert!(r.validate().is_ok());
+            let saved=serde_json::to_string(&r).unwrap();
+            assert_eq!(serde_json::from_str::<Rule>(&saved).unwrap().trigger,trigger);
+        }
+        assert!(serde_json::from_str::<Trigger>(r#"{"type":"source","source":"unknown"}"#).is_err());
     }
 }

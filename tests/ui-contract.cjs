@@ -248,6 +248,25 @@ async function actionSmoke(page){
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"failed reload submitted stale extensions");
  failReload=false;await nodes.get("reload-extensions").click();await settle();
  ensure(!nodes.get("editor").disabled&&nodes.get("rules").children.length===1,"extensions editor did not recover");
+ nodes.get("name").value="Source action";nodes.get("template").value="value";nodes.get("action").value="copy";nodes.get("trigger").value="source";
+ await nodes.get("trigger").events.change();
+ ensure(nodes.get("condition").disabled&&!nodes.get("source-condition").disabled&&!nodes.get("source-label").hidden,"source trigger editor controls incorrect");
+ nodes.get("source-condition").value="clipboard";
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ let validated=calls.filter(c=>c.cmd==="validate_rule").at(-1).args.rule;
+ ensure(validated.trigger.type==="source"&&validated.trigger.source==="clipboard","source trigger not serialized");
+ const sourceRow=nodes.get("rules").children.find(li=>li.children[0].textContent.includes("Source action"));
+ await sourceRow.children.find(b=>b.textContent==="Edit").click();
+ ensure(nodes.get("trigger").value==="source"&&nodes.get("source-condition").value==="clipboard","source trigger edit did not restore value");
+ nodes.get("trigger").value="has_image";await nodes.get("trigger").events.change();
+ ensure(nodes.get("source-condition").disabled&&nodes.get("trigger-help").textContent.includes("raw image bytes"),"image trigger authority not explained");
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ validated=calls.filter(c=>c.cmd==="validate_rule").at(-1).args.rule;
+ ensure(validated.trigger.type==="has_image"&&Object.keys(validated.trigger).length===1,"image trigger retained stale source condition");
+ nodes.get("name").value="Path action";nodes.get("template").value="{files}";nodes.get("trigger").value="has_paths";await nodes.get("trigger").events.change();
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ validated=calls.filter(c=>c.cmd==="validate_rule").at(-1).args.rule;
+ ensure(validated.trigger.type==="has_paths"&&Object.keys(validated.trigger).length===1,"file presence trigger not serialized");
  return tally.count();
 }
 async function historySmoke(page){

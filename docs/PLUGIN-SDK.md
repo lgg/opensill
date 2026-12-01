@@ -41,3 +41,7 @@ On Windows the process host also creates a kill-on-close Job Object (maximum eig
 File-extension triggers also match copied multi-file lists (at least one matching extension). URL, copy and program arguments may use `{file}` for exactly one path or `{files}` for newline-separated paths; expansion is bounded and non-recursive. HTTP POST and RPC receive a `files` array; HTTP GET receives repeated `file` query parameters. Explicit consent covers path disclosure as well as text. Fixed PowerShell scripts cannot interpolate any placeholder.
 
 When the selection or current clipboard is a single path in text form, it supplies the same path parameters as a copied file list. An explicit file list wins over text; actions requiring `{file}` are hidden when there is no single path. These are path strings, not proof of existence or permission. Native filesystem actions must still perform their own local-path checks.
+
+### Additional context triggers
+
+Schema 1 also accepts `{"type":"has_paths"}`, `{"type":"has_image"}`, and `{"type":"source","source":"selection"}` or `clipboard`. Paths include an explicit copied file list or a single selected textual path. `has_image` means native clipboard image availability, not image-file extension. It does not expose image bytes, grant filesystem access or upload an image; existing action payloads remain text, application name and path strings. Source triggers require actual content (text, paths or an available image); a paused/empty capture does not qualify. Older manifests remain valid.

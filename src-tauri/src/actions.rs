@@ -32,19 +32,31 @@ struct Catalog{
     // A small bounded cache shared by panels; no raw clipboard/selection is retained.
     matches:std::collections::VecDeque<([u8;32],Vec<Available>)>,
 }
-fn context_key(text:&str,files:&[String],executable:&str)->[u8;32]{
+fn input_facts(snapshot:&crate::clipboard::Snapshot)->actions::InputFacts{
+    let source=match snapshot.source.as_str(){
+        "selection"=>Some(actions::InputSource::Selection),
+        "clipboard"=>Some(actions::InputSource::Clipboard),
+        _=>None,
+    };
+    actions::InputFacts{source,image:snapshot.image_available}
+}
+fn context_key(text:&str,files:&[String],executable:&str,facts:actions::InputFacts)->[u8;32]{
     use sha2::{Sha256,Digest};
     let mut h=Sha256::new();
     let mut field=|s:&str|{h.update((s.len() as u64).to_le_bytes());h.update(s.as_bytes());};
     field(text);field(executable);for file in files{field(file);}
+    h.update([match facts.source{None=>0,Some(actions::InputSource::Selection)=>1,Some(actions::InputSource::Clipboard)=>2},u8::from(facts.image)]);
     h.finalize().into()
 }
 pub(crate) fn matching_actions(app:&AppHandle,text:&str,files:&[String],executable:&str)->Vec<Available>{
     if text.len()>256*1024{return Vec::new();}
     let (settings,revision)=app.state::<Preferences>().shared();
-    matching_actions_at(app,&settings,revision,text,files,executable)
+    matching_actions_at(app,&settings,revision,text,files,executable,actions::InputFacts::default())
 }
-pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,files:&[String],executable:&str)->Vec<Available>{
+pub(crate) fn matching_snapshot(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,snapshot:&crate::clipboard::Snapshot,executable:&str)->Vec<Available>{
+    matching_actions_at(app,settings,revision,&snapshot.text,&snapshot.files,executable,input_facts(snapshot))
+}
+fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settings::Settings,revision:u64,text:&str,files:&[String],executable:&str,facts:actions::InputFacts)->Vec<Available>{
     if text.len()>256*1024||executable.len()>260||files.len()>100||files.iter().map(|s|s.len()).sum::<usize>()>256*1024{return Vec::new();}
     let c=Context{text,kind:classify(text),executable};
     let catalog=app.state::<ActionCatalog>();
@@ -54,10 +66,10 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
         let compiled=current.iter().map(|(_,r)|match &r.trigger{actions::Trigger::TextRegex{pattern}=>actions::compile_pattern(pattern).ok(),_=>None}).collect();
         *cache=Catalog{revision:Some(revision),rules:current,compiled,matches:Default::default()};
     }
-    let key=context_key(text,files,executable);
+    let key=context_key(text,files,executable,facts);
     if let Some((_,result))=cache.matches.iter().find(|(k,_)|*k==key){return result.clone();}
     let paths=actions::effective_paths(text,c.kind,files);
-    let result:Vec<_>=cache.rules.iter().zip(&cache.compiled).filter(|((_,r),regex)|r.matches_files(&c,regex.as_ref(),&paths)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect();
+    let result:Vec<_>=cache.rules.iter().zip(&cache.compiled).filter(|((_,r),regex)|r.matches_with_facts(&c,regex.as_ref(),&paths,facts)).map(|((key,r),_)|Available{key:key.clone(),name:r.name.clone()}).collect();
     if cache.matches.len()>=8{cache.matches.pop_front();}
     cache.matches.push_back((key,result.clone()));result
 }
@@ -65,6 +77,7 @@ pub(crate) fn matching_actions_at(app:&AppHandle,settings:&opensill_core::settin
 pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String)->Result<(),String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
     let context=crate::panel_context::checked_action_context(&app,&window,&expected_context,&key)?;
+    let facts=input_facts(&context.snapshot);
     let text=context.snapshot.text;
     let files=actions::effective_paths(&text,context.snapshot.kind,&context.snapshot.files).into_owned();
     let executable=context.executable;
@@ -73,7 +86,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     let r=rules(&app).into_iter().find(|(k,_)|k==&key).map(|(_,r)|r).ok_or("Action was removed")?;
     r.validate()?;
     let compiled=match &r.trigger{actions::Trigger::TextRegex{pattern}=>Some(actions::compile_pattern(pattern)?),_=>None};
-    if !r.matches_files(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files){return Err("Context no longer matches".into());}
+    if !r.matches_with_facts(&Context{text:&text,kind:classify(&text),executable:&executable},compiled.as_ref(),&files,facts){return Err("Context no longer matches".into());}
     let exact_target=if matches!(&r.trigger,actions::Trigger::Application{..})||matches!(&r.action,Action::Shortcut{..}){
         let (target,pid)=crate::panel_context::checked_target(&app,&window,target_token.as_deref())?;
         if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
@@ -220,10 +233,20 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
 mod cache_tests{
     use super::*;
     #[test]fn context_hash_includes_files_and_target_without_ambiguous_boundaries(){
-        assert_eq!(context_key("a",&["b".into()],"x"),context_key("a",&["b".into()],"x"));
-        assert_ne!(context_key("a",&["b".into()],"x"),context_key("a",&["c".into()],"x"));
-        assert_ne!(context_key("ab",&[],"c"),context_key("a",&[],"bc"));
-        assert_ne!(context_key("a",&[],"x"),context_key("a",&[],"y"));
+        let facts=actions::InputFacts::default();
+        assert_eq!(context_key("a",&["b".into()],"x",facts),context_key("a",&["b".into()],"x",facts));
+        assert_ne!(context_key("a",&["b".into()],"x",facts),context_key("a",&["c".into()],"x",facts));
+        assert_ne!(context_key("ab",&[],"c",facts),context_key("a",&[],"bc",facts));
+        assert_ne!(context_key("a",&[],"x",facts),context_key("a",&[],"y",facts));
+    }
+    #[test]fn source_and_image_changes_invalidate_cached_action_matches(){
+        use actions::{InputFacts,InputSource};
+        let selection=InputFacts{source:Some(InputSource::Selection),image:false};
+        let clipboard=InputFacts{source:Some(InputSource::Clipboard),image:false};
+        let image=InputFacts{image:true,..clipboard};
+        assert_ne!(context_key("a",&[],"x",selection),context_key("a",&[],"x",clipboard));
+        assert_ne!(context_key("",&[],"x",clipboard),context_key("",&[],"x",image));
+        assert_ne!(context_key("",&[],"x",clipboard),context_key("",&[],"x",InputFacts::default()));
     }
 }
 

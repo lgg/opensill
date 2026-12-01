@@ -130,7 +130,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let snapshot=if app.state::<Preferences>().shared().0.capture_policy()!=policy{Snapshot::empty("capture policy changed")}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
-        let actions=if profile.show_context{actions::matching_actions_at(&app,&prefs,revision,&snapshot.text,&snapshot.files,&executable)}else{Vec::new()};
+        let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
         let call_control=if profile.enabled&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};

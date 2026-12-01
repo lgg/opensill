@@ -2,6 +2,14 @@
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let rules=[],plugins=[],busy=false,editing=null,pendingImport=null,loaded=false,token="",draftDirty=false;
 const fields={text_regex:"pattern",application:"executable",file_extension:"extension",kind:"kind"};
+const triggerHelp={always:"Show for every available context.",text_regex:"Match selected or copied text with a Rust regular expression.",application:"Match an executable basename, such as chrome.exe.",file_extension:"Match a path extension without the dot, such as png.",kind:"Use empty, text, url, path or json.",has_paths:"Match copied file lists or one selected/copied path.",has_image:"Match clipboard images. Only the availability flag is exposed; actions do not receive raw image bytes.",source:"Match non-empty selected text or current clipboard content."};
+function updateTrigger(){
+ const type=$("trigger").value,source=type==="source",hasCondition=Boolean(fields[type]);
+ $("condition-label").hidden=!hasCondition;$("condition").disabled=!hasCondition;
+ $("source-label").hidden=!source;$("source-condition").disabled=!source;
+ $("trigger-help").textContent=triggerHelp[type]||"Choose a trigger.";
+}
+$("trigger").addEventListener("change",()=>{updateTrigger();if(!busy)draftDirty=true;});
 async function run(fn){if(busy)return;busy=true;$("editor").disabled=true;$("reload-extensions").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("editor").disabled=!loaded;$("reload-extensions").disabled=false;}}
 function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.addEventListener("click",()=>{if(!busy&&loaded)return fn();});return b;}
 function row(label,enabled,toggle,remove,extra){
@@ -13,11 +21,11 @@ function render(){
  $("plugins").replaceChildren(...plugins.map((p,i)=>row(p.name+" · v"+p.version+" · "+p.actions.length+" actions",p.enabled,()=>{p.enabled=p.enabled===false;render();},()=>{plugins.splice(i,1);render();},[button("Inspect",()=>{clearImport();$("preview").textContent=JSON.stringify(p,null,2);}),button("Export",()=>run(async()=>{$("status").textContent=await invoke("export_manifest",{manifest:p})?"Exported":"Cancelled";}))])));
 }
 function hasDraft(){return editing!==null||draftDirty||$("name").value.trim()||$("template").value.trim();}
-function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";}
+function reset(){editing=null;draftDirty=false;$("form").reset();$("submit").textContent="Add action";$("cancel-edit").textContent="Clear draft";updateTrigger();}
 for(const event of ["input","change"])$("form").addEventListener(event,()=>{if(!busy)draftDirty=true;});
 function edit(r){
  if(hasDraft()&&!window.confirm("Discard current action draft?"))return;
- editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";
+ editing=r.id;$("name").value=r.name;$("trigger").value=r.trigger.type;$("condition").value=r.trigger[fields[r.trigger.type]]||"";$("source-condition").value=r.trigger.source||"selection";updateTrigger();
  const a=r.action;$("action").value=a.type;$("template").value=a.template??a.executable??a.instruction??a.url??a.chord??"";
  $("args").value=JSON.stringify(a.args||[]);$("method").value=a.method==="post"?"post":"get";$("rpcmethod").value=a.type==="rpc"?a.method:"transform";
  $("submit").textContent="Apply edit";$("cancel-edit").textContent="Cancel edit";
@@ -25,7 +33,7 @@ function edit(r){
 $("cancel-edit").addEventListener("click",()=>{if(!busy)reset();});
 $("form").addEventListener("submit",e=>{e.preventDefault();run(async()=>{
  if(!loaded)return;
- const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;
+ const type=$("trigger").value,c=$("condition").value,trigger={type};if(fields[type])trigger[fields[type]]=c;else if(type==="source")trigger.source=$("source-condition").value;
  const a=$("action").value,t=$("template").value,action={type:a};
  if(a==="program"||a==="rpc"){action.executable=t;action.args=JSON.parse($("args").value);if(!Array.isArray(action.args)||action.args.some(x=>typeof x!=="string"))throw Error("Arguments must be an array of strings");if(a==="rpc")action.method=$("rpcmethod").value;}
  else if(a==="ai")action.instruction=t;else if(a==="http"){action.url=t;action.method=$("method").value;}else if(a==="shortcut")action.chord=t;else action.template=t;
