@@ -34,7 +34,7 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
                 }
                 "pause-selection"=>{
                     let state=app.state::<crate::selection::SelectionState>();
-                    state.set_enabled(!state.enabled());
+                    state.toggle();
                 }
                 "quit"=>crate::quit(app.clone()),
                 _=>{}
