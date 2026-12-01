@@ -1,22 +1,30 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null,outputEpoch=0;
+let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false;
+function status(message){statusMessage=message;if(!document.hidden)$("status").textContent=message;}
+function updateControls(){
+ $("controls").disabled=busy||document.hidden;
+ $("process").disabled=$("ocr").disabled=document.hidden||!hasImages;
+ $("copy-ocr").disabled=document.hidden||ocrToken===null||!$("ocr-result").value.trim();
+ $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
+}
 async function job(work){
  const id=expected()+":"+(++jobCounter);
- activeJob=id;$("cancel-operation").disabled=false;
+ activeJob=id;cancelPending=false;updateControls();
  try{return await work(id);}
- finally{activeJob=null;$("cancel-operation").disabled=true;}
+ finally{activeJob=null;cancelPending=false;updateControls();}
 }
 $("cancel-operation").addEventListener("click",async()=>{
  const id=activeJob;
- if(id===null||$("cancel-operation").disabled)return;
- $("cancel-operation").disabled=true;
+ if(document.hidden||id===null||cancelPending||$("cancel-operation").disabled)return;
+ cancelPending=true;updateControls();
  try{
   const accepted=await invoke("cancel_image_operation",{operationId:id});
   if(activeJob!==id)return;
-  $("status").textContent=accepted?"Cancellation requested…":"Operation has not started or already completed";
-  if(!accepted)$("cancel-operation").disabled=false;
- }catch(e){if(activeJob===id){$("status").textContent=String(e);$("cancel-operation").disabled=false;}}
+  status(accepted?"Cancellation requested…":"Operation has not started or already completed");
+  if(!accepted){cancelPending=false;updateControls();}
+ }catch(e){if(activeJob===id){status(String(e));cancelPending=false;updateControls();}}
 });
 async function loadLanguages(){
  const previous=$("ocr-language").value;
@@ -39,8 +47,12 @@ async function loadLanguages(){
  }
 }
 $("reload-ocr-languages").addEventListener("click",()=>run(loadLanguages));
-$("ocr-language").addEventListener("change",()=>{if(!busy){resetOcr();$("copy-ocr").disabled=true;}});
-function resetOcr(){ocrToken=null;$("ocr-result").value="";list("ocr-errors",[]);}
+$("ocr-language").addEventListener("change",()=>{if(!busy&&!document.hidden){resetOcr();updateControls();}});
+function resetOcr(){ocrToken=null;ocrModel=null;$("ocr-result").value="";list("ocr-errors",[]);}
+function renderOcr(){
+ if(document.hidden||!ocrModel){$("ocr-result").value="";list("ocr-errors",[]);return;}
+ $("ocr-result").value=ocrModel.text;list("ocr-errors",ocrModel.failed.map(f=>f.file+" — "+f.error));
+}
 function updateOptions(){
  const resize=$("resize-enabled").checked;
  $("width").disabled=$("height").disabled=!resize;
@@ -50,40 +62,47 @@ $("resize-enabled").addEventListener("change",updateOptions);
 $("format").addEventListener("change",updateOptions);
 updateOptions();
 $("copy-ocr").disabled=true;
-function clearOutput(){outputEpoch++;list("output",[]);}
+function clearOutput(){outputEpoch++;outputModel=null;list("output",[]);}
 function resetSelection(){
- token=null;hasImages=false;
+ token=null;hasImages=false;selectionModel=null;viewEpoch++;
  list("files",[]);clearOutput();resetOcr();
 }
 function applySelection(selection){
- token=selection.token;hasImages=selection.files.length>0;
- const reviewed=token;
+ if(typeof selection?.token!=="string"||!Array.isArray(selection.files)||!selection.files.every(f=>typeof f?.path==="string")){resetSelection();throw Error("Invalid image selection");}
+ token=selection.token;hasImages=selection.files.length>0;selectionModel=selection;viewEpoch++;
+ clearOutput();resetOcr();renderSelection();status(selection.files.length+" images selected");
+}
+function renderSelection(){
+ const selection=selectionModel;
+ if(document.hidden||!selection){list("files",[]);return;}
+ const reviewed=token,epoch=viewEpoch;
  $("files").replaceChildren(...selection.files.map((file,index)=>{
   const li=document.createElement("li"),label=document.createElement("span");
   label.textContent=(index+1)+". "+file.path;li.append(label);
   for(const [operation,title,disabled] of [["up","Up",index===0],["down","Down",index===selection.files.length-1],["remove","Remove",false]]){
    const b=document.createElement("button");b.type="button";b.textContent=title;b.disabled=disabled;
    b.addEventListener("click",()=>run(async()=>{
-    if(token!==reviewed)throw Error("Selection changed; reload images");
+    if(token!==reviewed||epoch!==viewEpoch)throw Error("Selection changed; reload images");
     try{applySelection(await invoke("edit_image_batch",{expectedToken:reviewed,index,operation}));}
     catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
    }));li.append(b);
   }return li;
- }));clearOutput();resetOcr();
- $("status").textContent=selection.files.length+" images selected";
+ }));
 }
 function expected(){if(!hasImages||token===null)throw Error("Choose or reload images first");return token;}
 function list(id,values){$(id).replaceChildren(...values.map(v=>{const li=document.createElement("li");li.textContent=v;return li;}));}
-async function run(fn){if(busy)return;busy=true;$("controls").disabled=true;try{await fn();}catch(e){$("status").textContent=String(e);}finally{busy=false;$("controls").disabled=false;$("process").disabled=$("ocr").disabled=!hasImages;$("copy-ocr").disabled=ocrToken===null||!$("ocr-result").value.trim();}}
+async function run(fn,initial=false){if(busy||document.hidden&&!initial)return;busy=true;updateControls();try{await fn();}catch(e){status(String(e));}finally{busy=false;updateControls();}}
 $("choose").addEventListener("click",()=>run(async()=>{
  let picked;
  try{picked=await invoke("choose_images");}
  catch(e){resetSelection();try{await reload();}catch(_){}throw e;}
- if(picked===null){$("status").textContent="Cancelled";return;}applySelection(picked);
+ if(picked===null){status("Cancelled");return;}applySelection(picked);
 }));
-$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{$("status").textContent="Processing locally…";clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);$("status").textContent=(out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed";});});
-function showOutput(out){
- const epoch=++outputEpoch,reviewed=token;
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
+function showOutput(out){outputModel=out;renderOutput();}
+function renderOutput(){
+ const epoch=++outputEpoch,reviewed=token,out=outputModel;
+ if(document.hidden||!out){list("output",[]);return;}
  const outputToken=typeof out.token==="string"&&out.token?out.token:null;
  const rows=out.saved.map((path,index)=>{
   const li=document.createElement("li"),label=document.createElement("span"),b=document.createElement("button");
@@ -99,12 +118,23 @@ function showOutput(out){
 }
 async function reload(){resetSelection();applySelection(await invoke("image_files"));}
 $("reload-images").addEventListener("click",()=>run(reload));
-run(async()=>{try{await reload();}finally{await loadLanguages();}});
+run(async()=>{try{await reload();}finally{await loadLanguages();}},true);
 
-$("ocr").addEventListener("click",()=>run(async()=>{$("status").textContent="Recognizing…";resetOcr();const language=$("ocr-language").value||null;if(language!==null&&!knownLanguages.some(x=>x.tag===language))throw Error("Choose an installed OCR language");
- const result=await job(operationId=>invoke("recognize_images",{expectedToken:expected(),language,operationId}));if(typeof result.token!=="string")throw Error("OCR result identity unavailable");ocrToken=result.token;$("ocr-result").value=result.text;list("ocr-errors",result.failed.map(f=>f.file+" — "+f.error));$("status").textContent=(result.cancelled?"Cancelled · ":"")+result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed";}));
+$("ocr").addEventListener("click",()=>run(async()=>{status("Recognizing…");resetOcr();const language=$("ocr-language").value||null;if(language!==null&&!knownLanguages.some(x=>x.tag===language))throw Error("Choose an installed OCR language");
+ const result=await job(operationId=>invoke("recognize_images",{expectedToken:expected(),language,operationId}));if(typeof result.token!=="string")throw Error("OCR result identity unavailable");ocrToken=result.token;ocrModel=result;renderOcr();status((result.cancelled?"Cancelled · ":"")+result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed");}));
 $("copy-ocr").addEventListener("click",()=>run(async()=>{
  if(ocrToken===null||!$("ocr-result").value.trim())throw Error("No recognized text to copy");
- if(await invoke("copy_ocr_text",{expectedToken:ocrToken})){$("status").textContent="Copied";return;}
- resetOcr();$("status").textContent="OCR result changed; recognize the images again";
+ if(await invoke("copy_ocr_text",{expectedToken:ocrToken})){status("Copied");return;}
+ resetOcr();status("OCR result changed; recognize the images again");
 }));
+
+// A minimized job may finish normally; keep its exact native result token
+// and completed results in the live editor model, not in hidden DOM nodes.
+// Recreating the DOM revokes detached controls without restarting a job or
+// rotating the native batch revision (which would discard completed output).
+document.addEventListener("visibilitychange",()=>{
+ viewEpoch++;
+ renderSelection();renderOutput();renderOcr();
+ $("status").textContent=document.hidden?"Image tools hidden":statusMessage;
+ updateControls();
+});

@@ -826,6 +826,29 @@ async function filesSmoke(page){
  ensure(calls.filter(c=>c.cmd==="cancel_image_operation").at(-1).args.operationId===currentOcr.operationId,"OCR cancel targeted old job");
  resolveOcr({text:"partial recognition",token:"partial",recognized:1,empty:0,failed:[],cancelled:true});await ocrPending;await settle();
  ensure(nodes.get("status").textContent.startsWith("Cancelled · 1 recognized")&&!nodes.get("copy-ocr").disabled,"cancelled OCR did not retain completed recognition");
+ holdOcr=true;const hiddenRecognition=nodes.get("ocr").click();await settle();
+ const priorRow=nodes.get("files").children[0].children[3];
+ document.hidden=true;document.events.visibilitychange();
+ ensure(nodes.get("files").children.length===0&&nodes.get("output").children.length===0&&nodes.get("ocr-result").value===""&&nodes.get("controls").disabled&&nodes.get("cancel-operation").disabled,"hidden image tools retained private DOM or active controls");
+ const hiddenCalls=calls.length;await priorRow.click();await settle();
+ ensure(calls.length===hiddenCalls,"hidden image row dispatched IPC");
+ resolveOcr({text:"finished while minimized",token:"hidden-result",recognized:1,empty:0,failed:[],cancelled:false});await hiddenRecognition;holdOcr=false;
+ ensure(nodes.get("ocr-result").value===""&&nodes.get("status").textContent==="Image tools hidden","late OCR response exposed hidden data");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("ocr-result").value==="finished while minimized"&&!nodes.get("copy-ocr").disabled&&nodes.get("files").children.length===1,"revealing image tools discarded a completed OCR result");
+ await nodes.get("copy-ocr").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="copy_ocr_text").at(-1).args.expectedToken==="hidden-result","revealed OCR lost its native result token");
+ const beforeRow=calls.length;await priorRow.click();await settle();
+ ensure(calls.length===beforeRow,"obsolete image row remained actionable after reveal");
+ holdProcess=true;const hiddenConversion=nodes.get("form").events.submit({preventDefault(){}});await settle();
+ const operation=calls.filter(c=>c.cmd==="process_images").at(-1).args.operationId;
+ document.hidden=true;document.events.visibilitychange();
+ resolveProcess({saved:["minimized-output.png"],failed:[],cancelled:false,token:operation});await hiddenConversion;holdProcess=false;
+ ensure(nodes.get("output").children.length===0,"late conversion exposed hidden paths");
+ document.hidden=false;document.events.visibilitychange();await settle();
+ ensure(nodes.get("output").children[0].children[0].textContent==="minimized-output.png"&&!nodes.get("output").children[0].children[1].disabled,"revealing image tools discarded completed files");
+ await nodes.get("output").children[0].children[1].click();await settle();
+ ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===operation,"revealed output lost native operation identity");
  return tally.count();
 }
 async function panelRaceSmoke(page){
