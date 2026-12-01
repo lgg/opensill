@@ -1345,6 +1345,13 @@ async function panelRaceSmoke(page){
  resolveBuiltin("obsolete operation result");await hiddenAction;holdBuiltin=false;
  ensure(nodes.get("status").textContent==="Panel hidden"&&nodes.get("actions").children.length===0,"hidden panel exposed delayed action status");
  await reveal();ensure(nodes.get("actions").children.length===1,"action strip failed to reload after reveal");
+ holdBuiltin=true;const confirmed=nodes.get("actions").children[0].click();await settle();windowEvents.blur();
+ resolveBuiltin("Saved: C:/private/file.png");await confirmed;await settle();holdBuiltin=false;
+ ensure(nodes.get("status").textContent==="File saved"&&nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"native confirmation blur lost receipt or exposed private path");
+ await api.poll();holdBuiltin=true;const declined=nodes.get("actions").children[0].click();await settle();windowEvents.blur();
+ resolveBuiltin("Cancelled");await declined;await settle();holdBuiltin=false;
+ ensure(nodes.get("status").textContent==="Cancelled","native confirmation blur lost cancellation receipt");
+ await api.poll();
  const savedContext=context.context;
  context.context=null;context.context_stamp="unmatched";await api.poll();
  ensure(nodes.get("actions").children.length===0&&nodes.get("capture").disabled,"changed context stamp without payload retained old controls");

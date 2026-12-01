@@ -10,7 +10,7 @@ let microphoneDevice=null,microphoneMuted=null;
 let mediaTitle="";let mediaPlaying=null;let mediaSession=null;let metrics=null,countdown=null;let speaker=null;let speakerDragging=false;
 let snapshot = {preview:null,kind:"empty"};
 let busy = false;
-let interactionEpoch=0;
+let interactionEpoch=0,visibilityEpoch=0;
 let polling = false,ready=false,suspended=false;
 function contextStatus(text){$("context-status").textContent=text;$("context-status").title=text;}
 function actionStatus(text){$("status").textContent=text;$("status").title=text;$("status").hidden=!text;}
@@ -46,6 +46,18 @@ function pointerHeld(){if(pointerPressed&&Date.now()-pointerPressedAt>5000)cance
 let micBusy = false;
 let timerBusy=false,callTimer=null;
 function liveInteraction(epoch){return epoch===interactionEpoch&&!document.hidden&&!suspended;}
+// Native dialogs and opening another app cause blur, not necessarily
+// hiding. Keep a generic receipt for an already dispatched operation,
+// without restoring the reviewed context or exposing paths after blur.
+async function actionReceipt(work){
+ const interaction=interactionEpoch,visibility=visibilityEpoch;
+ const visible=()=>visibility===visibilityEpoch&&!document.hidden&&!suspended;
+ try{
+  const result=await work();
+  if(typeof result!=="string"||!result)throw Error("Action result unavailable");
+  if(visible())actionStatus(interaction===interactionEpoch?result:result==="Cancelled"?"Cancelled":result.startsWith("Saved: ")?"File saved":"Action completed");
+ }catch(e){if(visible()&&interaction!==interactionEpoch)actionStatus("Action failed; refresh and retry");throw e;}
+}
 async function run(work) {
   if (busy||micBusy||timerBusy||document.hidden) return;
   busy = true;const epoch=++interactionEpoch;actionStatus("");
@@ -118,7 +130,7 @@ function render() {
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
-    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{const epoch=interactionEpoch;const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(liveInteraction(epoch)){if(typeof sent!=="boolean")throw Error("Call control outcome unavailable");actionStatus(sent?"Shortcut sent to "+executable:"Cancelled");}});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
+    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,()=>actionReceipt(async()=>{const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(typeof sent!=="boolean")throw Error("Call control outcome unavailable");return sent?"Shortcut sent to "+executable:"Cancelled";}));}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
@@ -139,17 +151,9 @@ function render() {
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
   const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
   const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
-  for(const a of customActions){button(a.name,async baseline=>{
-    const epoch=interactionEpoch;
-    const status=await invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)});
-    if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Custom action result unavailable");actionStatus(status);}
-  },a.key);}
+  for(const a of customActions){button(a.name,baseline=>actionReceipt(()=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)})),a.key);}
   for(const a of builtinActions){
-    button(a.label,async baseline=>{
-      const epoch=interactionEpoch;
-      const status=await invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)});
-      if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Action result unavailable");actionStatus(status);}
-    },a.id+":"+a.value);
+    button(a.label,baseline=>actionReceipt(()=>invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)})),a.id+":"+a.value);
   }
   restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
 }
@@ -245,7 +249,7 @@ window.addEventListener("blur",()=>{
   poll();
 });
 document.addEventListener("visibilitychange",()=>{
-  cancelGesture();interactionEpoch++;
+  cancelGesture();interactionEpoch++;visibilityEpoch++;
   if(document.hidden){unavailable(true);contextStatus("Panel hidden");actionStatus("Panel hidden");return;}
   actionStatus("");poll();
 });
