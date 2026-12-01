@@ -13,6 +13,7 @@ pub struct DisplayState {last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec
 impl DisplayState {
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
+    pub fn usable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&visible_status(&d.panel_status))}
     fn invalidate_identities(&self){self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();}
     fn identity(&self,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
         let key=(name.to_owned(),x,y,w,h);
@@ -36,7 +37,7 @@ impl DisplayState {
         tauri::async_runtime::spawn(async move{
             let builder_app=handle.clone();let label=id.clone();
             let result=tauri::async_runtime::spawn_blocking(move||{
-                if builder_app.get_webview_window(&label).is_some(){return Ok(());}
+                if builder_app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire)||builder_app.get_webview_window(&label).is_some(){return Ok(());}
                 WebviewWindowBuilder::new(&builder_app,&label,WebviewUrl::App("index.html".into()))
                     .title("OpenSill").decorations(false).resizable(false).skip_taskbar(true)
                     .always_on_top(true).focusable(false).focused(false).visible(false).transparent(true)
@@ -199,6 +200,11 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     *state.displays.lock().unwrap_or_else(|e|e.into_inner())=inventory;
     for (label, panel) in app.webview_windows() {
         if label.starts_with("panel-") && !desired.contains(&label) {
+            // Destroy is fallible. Revoke the retained target and hide the
+            // obsolete window first, even if the native destroy fails.
+            app.state::<crate::panel_context::KeyboardContext>().clear(&label);
+            let _=panel.set_focusable(false);
+            let _=panel.hide();
             #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
             if let Err(e)=panel.destroy(){eprintln!("Remove panel {label}: {e}");}
         }
@@ -206,12 +212,21 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn visible_status(status:&str)->bool{matches!(status,"visible"|"visible (reservation unavailable; overlay)")}
 fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->bool{
-    !tray_ready&&!statuses.into_iter().any(|s|s.starts_with("visible")||matches!(s,"pending"|"creating"))
+    !tray_ready&&!statuses.into_iter().any(|s|visible_status(s)||matches!(s,"pending"|"creating"))
 }
 #[cfg(test)]
 mod recovery_tests{
     use super::*;
+    #[test]fn only_successfully_visible_panels_can_expose_context(){
+        let state=DisplayState::default();
+        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","visible","visible (reservation unavailable; overlay)"]{
+            *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),width:1920,height:1080,scale:1.,focused:true,panel_status:status.into()}];
+            assert_eq!(state.usable("panel-a"),visible_status(status));
+            assert!(!state.usable("panel-b"));
+        }
+    }
     #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
         assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
         assert!(!needs_recovery(false,["disabled","creating"].into_iter()));
@@ -296,7 +311,9 @@ fn cursor_point()->Option<(i32,i32)>{
 fn cursor_point()->Option<(i32,i32)>{None}
 pub fn keyboard_focus(app:&AppHandle){
     let point=cursor_point();
-    let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&w.is_visible().unwrap_or(false)).collect();
+    if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
+    let state=app.state::<DisplayState>();
+    let mut panels:Vec<_>=app.webview_windows().into_iter().filter(|(label,w)|label.starts_with("panel-")&&state.usable(label)&&w.is_visible().unwrap_or(false)).collect();
     panels.sort_by_key(|(label,w)|{
         let contains=point.is_some_and(|(x,y)|w.current_monitor().ok().flatten().is_some_and(|m|in_rect(x,y,Rect{x:m.position().x,y:m.position().y,width:m.size().width,height:m.size().height})));
         (!contains,label.clone())

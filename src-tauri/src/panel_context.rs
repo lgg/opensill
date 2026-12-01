@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle,Manager,WebviewWindow};
 use crate::{actions::{self,Available},clipboard::{ClipboardState,Snapshot},selection::SelectionState,settings::Preferences};
 
-#[derive(Clone)]
+#[derive(Clone,PartialEq,Eq)]
 struct Frozen{panel:String,target:isize,pid:u32,selection_epoch:u64,policy:u64,selection:Option<Snapshot>}
 #[derive(Default)]
 pub struct KeyboardContext(Mutex<Option<Frozen>>);
@@ -31,10 +31,24 @@ impl KeyboardContext{
         self.0.lock().unwrap_or_else(|e|e.into_inner()).as_ref()
             .filter(|s|s.panel==window.label()&&crate::foreground::window_pid(s.target)==Some(s.pid)).cloned()
     }
+    fn still_current(&self,window:&WebviewWindow,expected:&Frozen)->bool{
+        let focused=window.is_focused().unwrap_or(false);
+        let slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        frozen_matches(focused,window.label(),slot.as_ref(),expected)
+            &&crate::foreground::window_pid(expected.target)==Some(expected.pid)
+    }
+}
+fn frozen_matches(focused:bool,label:&str,current:Option<&Frozen>,expected:&Frozen)->bool{
+    focused&&expected.panel==label&&current==Some(expected)
+}
+fn usable_panel(app:&AppHandle,window:&WebviewWindow)->bool{
+    window.label().starts_with("panel-")
+        &&app.state::<crate::displays::DisplayState>().usable(window.label())
+        &&window.is_visible().unwrap_or(false)
 }
 /// Target-sensitive actions may use a retained HWND only from the actual focused panel.
 pub fn action_target(app:&AppHandle,caller:&WebviewWindow)->Option<isize>{
-    if !caller.label().starts_with("panel-"){return None;}
+    if !usable_panel(app,caller){return None;}
     if let Some(target)=crate::foreground::target(){return Some(target);}
     // The calling webview, not an arbitrary focused panel, owns its frozen
     // target. A click on a different no-activate panel must not borrow it.
@@ -88,14 +102,15 @@ fn stamp(snapshot:&Snapshot,executable:&str,target:Option<&str>,revision:u64,sho
 pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<String>)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
     let selected=app.state::<SelectionState>();
-    let live=crate::foreground::target();
-    let frozen=if live.is_none(){app.state::<KeyboardContext>().for_panel(&window)}else{None};
+    let usable=usable_panel(&app,&window);
+    let live=if usable{crate::foreground::target()}else{None};
+    let frozen=if usable&&live.is_none(){app.state::<KeyboardContext>().for_panel(&window)}else{None};
     let target=live.or_else(||frozen.as_ref().map(|s|s.target));
     let identity=target.and_then(token);
     let mut executable=target.map(crate::foreground::window_executable).unwrap_or_default();
     let (prefs,revision)=app.state::<Preferences>().shared();let policy=prefs.capture_policy();
     let mut profile=prefs.profile(window.label()).clone();
-    if !profile.enabled{profile.show_context=false;}
+    if !profile.enabled||!usable{profile.show_context=false;}
     if matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&frozen.is_none()&&!app.state::<crate::displays::DisplayState>().focused(window.label()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
     let selection_epoch=selected.generation();
@@ -103,7 +118,12 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         match &frozen{Some(s)if s.selection_epoch==selected.generation()&&s.policy==policy=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target,policy)}
     }else{None};
     let selection=selection.filter(|_|selected.enabled()&&selected.generation()==selection_epoch);
-    let same=live==crate::foreground::target()&&target.and_then(token)==identity&&frozen.as_ref().is_none_or(|s|crate::foreground::window_pid(s.target)==Some(s.pid));
+    // Focus can move to another OpenSill utility while the external HWND
+    // remains alive and foreground::target() still returns None.
+    let still_usable=usable&&usable_panel(&app,&window);
+    let same=still_usable&&live==crate::foreground::target()&&target.and_then(token)==identity
+        &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s));
+    if !still_usable||(!same&&frozen.is_some()&&matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label())){profile.show_context=false;}
     let target_token=if same{identity}else{executable.clear();None};
     let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
         else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
@@ -162,6 +182,15 @@ mod tests{
         assert!(take_action_context(context(false),stamp,"custom:one").is_err());
         assert!(take_action_context(context(true),"0000000000000000","custom:one").is_err());
         assert!(take_action_context(context(true),stamp,"custom:other").is_err());
+    }
+    #[test]fn frozen_selection_requires_same_focused_panel_and_current_slot(){
+        let old=Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:None};
+        assert!(frozen_matches(true,"panel-a",Some(&old),&old));
+        assert!(!frozen_matches(false,"panel-a",Some(&old),&old));
+        assert!(!frozen_matches(true,"panel-b",Some(&old),&old));
+        assert!(!frozen_matches(true,"panel-a",None,&old));
+        let next=Frozen{selection_epoch:5,..old.clone()};
+        assert!(!frozen_matches(true,"panel-a",Some(&next),&old));
     }
     #[test]fn identity_token_includes_the_validated_process(){
         assert_eq!(identity_token(16,32),"10:20");
