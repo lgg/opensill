@@ -137,7 +137,7 @@ function render() {
   restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
 }
 function metricLabel(m){const gib=n=>(n/1073741824).toFixed(1);return "CPU "+m.cpu.toFixed(0)+"% · RAM "+gib(m.memory_used)+"/"+gib(m.memory_total)+" GiB";}
-function countdownLabel(c){return c.remaining===null?(c.expired?"Time is up!":"Countdown"):Math.floor(c.remaining/60)+":"+String(c.remaining%60).padStart(2,"0");}
+function countdownLabel(c){return c.remaining===null?(c.expired?"Time is up!":"Countdown"):Math.floor(c.remaining/60)+":"+String(c.remaining%60).padStart(2,"0")+(c.paused?" · Paused":"");}
 function updateWidgets(){
  for(const n of $("widgets").children){
   if(n.dataset.widget==="metrics"&&metrics)n.textContent=metricLabel(metrics);

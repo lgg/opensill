@@ -1,13 +1,14 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-let timerPolling=false,timerBusy=false,timerEpoch=0,timerToken=null;
+let timerPolling=false,timerBusy=false,timerEpoch=0,timerToken=null,timerRemaining=null,timerPaused=false;
 function showCountdown(s){
  if(typeof s?.token!=="string"||!(s.remaining===null||Number.isSafeInteger(s.remaining)&&s.remaining>=0))throw Error("Countdown unavailable");
- timerToken=s.token;const left=s.remaining;
- $("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0");
- $("start").disabled=$("stop").disabled=timerBusy;
+ timerToken=s.token;const left=s.remaining;timerRemaining=left;timerPaused=s.paused===true;
+ $("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0")+(timerPaused?" · Paused":"");
+ timerControls();
 }
-function unavailableCountdown(){timerToken=null;$("timer").textContent="Unavailable";$("start").disabled=$("stop").disabled=true;}
+function timerControls(){const disabled=timerBusy||timerToken===null||document.hidden;$("start").disabled=$("stop").disabled=disabled;$("pause-countdown").disabled=disabled||timerRemaining===null||timerRemaining===0;$("pause-countdown").textContent=timerPaused?"Resume":"Pause";}
+function unavailableCountdown(){timerToken=null;timerRemaining=null;timerPaused=false;$("timer").textContent="Unavailable";timerControls();}
 
 function dateKey(d){return [String(d.getFullYear()).padStart(4,"0"),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");}
 function parseDate(value){
@@ -93,14 +94,15 @@ async function tick(){
 }
 async function changeTimer(command,args){
  if(timerBusy||timerToken===null||document.hidden)return;const expectedToken=timerToken;
- timerBusy=true;timerEpoch++;$("start").disabled=$("stop").disabled=true;
+ timerBusy=true;timerEpoch++;timerControls();
  const epoch=timerEpoch;
- try{const result=await invoke(command,{...args,expectedToken});if(epoch===timerEpoch&&!document.hidden){showCountdown(result);$("status").textContent=command==="countdown_start"?"Countdown running in OpenSill":"Countdown stopped";}}
+ try{const result=await invoke(command,{...args,expectedToken});if(epoch===timerEpoch&&!document.hidden){showCountdown(result);$("status").textContent=command==="countdown_start"?"Countdown running in OpenSill":command==="countdown_set_paused"?(result.paused?"Countdown paused":"Countdown resumed"):"Countdown stopped";}}
  catch(e){if(epoch===timerEpoch&&!document.hidden){unavailableCountdown();$("status").textContent=String(e);}}
- finally{timerBusy=false;$("start").disabled=$("stop").disabled=timerToken===null;tick();}
+ finally{timerBusy=false;timerControls();tick();}
 }
 $("start").addEventListener("click",()=>changeTimer("countdown_start",{minutes:Number($("minutes").value)}));
 $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
+$("pause-countdown").addEventListener("click",()=>{if(!$("pause-countdown").disabled&&timerRemaining>0)return changeTimer("countdown_set_paused",{paused:!timerPaused});});
 let polling=false,metricsEpoch=0;async function metrics(){if(polling||document.hidden)return;polling=true;const epoch=metricsEpoch;try{const m=await invoke("system_metrics");if(epoch!==metricsEpoch||document.hidden)return;$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){if(epoch===metricsEpoch&&!document.hidden)$("metrics").textContent="System metrics unavailable";}finally{polling=false;if(epoch!==metricsEpoch&&!document.hidden)void metrics();}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
 

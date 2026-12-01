@@ -47,12 +47,13 @@ use std::time::SystemTime;
 #[derive(Default)]
 pub struct Countdown(Mutex<CountdownInner>);
 #[derive(Default)]
-struct CountdownInner{deadline:Option<SystemTime>,expired:bool,generation:u64}
+struct CountdownInner{deadline:Option<SystemTime>,paused:Option<Duration>,expired:bool,generation:u64}
 #[derive(Clone,serde::Serialize)]
-pub struct CountdownStatus{pub remaining:Option<u64>,pub expired:bool,pub token:String}
+pub struct CountdownStatus{pub remaining:Option<u64>,pub expired:bool,pub paused:bool,pub token:String}
 impl CountdownInner{
     fn status(&self)->CountdownStatus{
-        CountdownStatus{remaining:self.deadline.map(|d|d.duration_since(SystemTime::now()).map(|t|t.as_secs()+u64::from(t.subsec_nanos()>0)).unwrap_or(0)),expired:self.expired,token:self.generation.to_string()}
+        let remaining=self.paused.or_else(||self.deadline.map(|d|d.duration_since(SystemTime::now()).unwrap_or_default()));
+        CountdownStatus{remaining:remaining.map(|t|t.as_secs()+u64::from(t.subsec_nanos()>0)),expired:self.expired,paused:self.paused.is_some(),token:self.generation.to_string()}
     }
     fn check(&self,expected:&str)->Result<(),String>{
         if self.generation.to_string()!=expected{return Err("Countdown changed; refresh and retry".into());}Ok(())
@@ -64,12 +65,25 @@ impl Countdown{
         let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());
         state.check(expected)?;
         state.generation=state.generation.wrapping_add(1);
-        state.deadline=Some(SystemTime::now()+Duration::from_secs(u64::from(minutes)*60));state.expired=false;Ok(state.status())
+        state.deadline=Some(SystemTime::now()+Duration::from_secs(u64::from(minutes)*60));state.paused=None;state.expired=false;Ok(state.status())
     }
     pub fn stop(&self,expected:&str)->Result<CountdownStatus,String>{
         let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());
         state.check(expected)?;
         let generation=state.generation.wrapping_add(1);*state=CountdownInner{generation,..Default::default()};Ok(state.status())
+    }
+    pub fn set_paused(&self,paused:bool,expected:&str)->Result<CountdownStatus,String>{
+        let mut state=self.0.lock().unwrap_or_else(|e|e.into_inner());state.check(expected)?;
+        let now=SystemTime::now();
+        if paused{
+            if state.paused.is_some(){return Ok(state.status());}
+            let remaining=state.deadline.and_then(|d|d.duration_since(now).ok()).filter(|t|!t.is_zero()).ok_or("Countdown is no longer running")?;
+            state.deadline=None;state.paused=Some(remaining);
+        }else{
+            let Some(remaining)=state.paused else{return Err("Countdown is not paused".into());};
+            state.deadline=Some(now.checked_add(remaining).ok_or("Countdown deadline unavailable")?);state.paused=None;
+        }
+        state.generation=state.generation.wrapping_add(1);Ok(state.status())
     }
     pub fn status(&self)->CountdownStatus{self.0.lock().unwrap_or_else(|e|e.into_inner()).status()}
     fn expire(&self)->Option<u64>{
@@ -113,6 +127,26 @@ mod countdown_tests{
         assert!(t.status().remaining.unwrap()>0);
         let stopped=t.stop(&next.token).unwrap();assert!(stopped.remaining.is_none());
         assert!(t.start(1,&next.token).is_err());
+    }
+    #[test]fn pause_freezes_remaining_and_resume_revokes_old_generation(){
+        let t=Countdown::default();let running=t.start(5,"0").unwrap();
+        let paused=t.set_paused(true,&running.token).unwrap();
+        assert!(paused.paused&&paused.remaining.unwrap()>0&&!paused.expired);
+        assert!(t.0.lock().unwrap().deadline.is_none());
+        assert_eq!(t.status().remaining,paused.remaining);assert!(t.expire().is_none());
+        assert!(t.set_paused(false,&running.token).is_err());
+        let resumed=t.set_paused(false,&paused.token).unwrap();assert!(!resumed.paused&&resumed.remaining.unwrap()>0);
+        assert_ne!(resumed.token,paused.token);assert!(t.stop(&paused.token).is_err());
+        let paused_again=t.set_paused(true,&resumed.token).unwrap();
+        let restarted=t.start(2,&paused_again.token).unwrap();assert!(!restarted.paused);
+        assert!(t.set_paused(false,&paused_again.token).is_err());
+    }
+    #[test]fn cannot_pause_elapsed_or_resume_stopped_timer(){
+        let t=Countdown::default();assert!(t.set_paused(true,"0").is_err());assert!(t.set_paused(false,"0").is_err());
+        let running=t.start(1,"0").unwrap();
+        t.0.lock().unwrap().deadline=Some(SystemTime::now()-Duration::from_secs(1));
+        assert!(t.set_paused(true,&running.token).is_err());
+        assert!(t.expire().is_some());assert!(t.status().expired&&!t.status().paused);
     }
     #[test]fn expires_once(){let t=Countdown::default();t.0.lock().unwrap().deadline=Some(SystemTime::now()-Duration::from_secs(1));assert!(t.expire().is_some());assert!(t.expire().is_none());assert!(t.status().expired);}
     #[test]fn stop_or_restart_invalidates_queued_expiry(){

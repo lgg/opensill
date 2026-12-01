@@ -675,7 +675,7 @@ async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000;class TestDate extends Date{static now(){return clock;}}
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,resolveCommand,timerToken="0",pausedTimer=false,holdTimerState=false,speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
@@ -687,8 +687,9 @@ async function desktopSmoke(page){
    if(cmd==="countdown_status"){
      if(failTimer)throw Error("timer error");
      timerReads++;if(timerReads===2)return new Promise(r=>resolveOldTimer=r);
-     return {remaining:null,expired:false,token:timerToken};
+     return {remaining:holdTimerState?60:null,expired:false,paused:pausedTimer,token:timerToken};
    }
+   if(cmd==="countdown_set_paused"){if(args.expectedToken!==timerToken)throw Error("Wrong pause generation");pausedTimer=args.paused;timerToken=String(Number(timerToken)+1);return {remaining:60,expired:false,paused:pausedTimer,token:timerToken};}
    if(cmd==="countdown_stop"||cmd==="countdown_start"){
      if(failTimerChange)throw Error("Countdown changed");
      if(args.expectedToken!==timerToken)throw Error("Wrong timer generation");
@@ -738,6 +739,11 @@ async function desktopSmoke(page){
  ensure(nodes.get("status").textContent.includes("Countdown changed"),"countdown conflict not surfaced");
  failTimerChange=false;await nodes.get("start").click();await settle();
  ensure(calls.filter(c=>c.cmd==="countdown_start").at(-1).args.expectedToken==="1","countdown recovery lost current token");
+ holdTimerState=true;await intervals[0]();await settle();const pauseToken=timerToken;
+ await nodes.get("pause-countdown").click();await settle();ensure(nodes.get("timer").textContent.includes("Paused")&&nodes.get("pause-countdown").textContent==="Resume","pause state not displayed");
+ ensure(calls.some(c=>c.cmd==="countdown_set_paused"&&c.args.paused===true&&c.args.expectedToken===pauseToken),"pause did not use reviewed timer generation");
+ await nodes.get("pause-countdown").click();await settle();ensure(nodes.get("pause-countdown").textContent==="Pause"&&!nodes.get("timer").textContent.includes("Paused")&&calls.filter(c=>c.cmd==="countdown_set_paused").at(-1).args.paused===false,"resume did not restore running state");
+ holdTimerState=false;await intervals[0]();await settle();ensure(nodes.get("pause-countdown").disabled,"stopped countdown offered pause");
  const actionStatus=nodes.get("status").textContent;
  failMetrics=true;await intervals[1]();ensure(nodes.get("metrics").textContent==="System metrics unavailable","failed metrics read retained stale values");
  ensure(nodes.get("status").textContent===actionStatus,"background metrics failure overwrote action status");
