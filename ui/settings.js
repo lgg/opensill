@@ -26,8 +26,17 @@ function statusFor(epoch,message){if(epoch===displayEpoch&&!document.hidden)$("s
 function invalidateEditor(){settings=null;token="";current="";monitorIds=[];orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
 const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
 function profile(){return current?(settings.profiles[current]||settings.default_profile):settings.default_profile;}
-function editableProfile(){return current?(settings.profiles[current]??=structuredClone(settings.default_profile)):settings.default_profile;}
-function capture(){const p=structuredClone(profile());for(const key of flags)p[key]=$(key).checked;p.edge=$("edge").value;p.thickness=Number($("thickness").value);p.theme=$("theme").value;p.accent=$("accent").value;p.density=$("density").value;p.surface=$("surface").value;if(!validProfile(p))throw Error("Invalid profile: choose 64–320 whole pixels and either auto-hide or reserved space, not both");if(!current){p.enabled=true;settings.default_profile=p;}else if(settings.profiles[current]||JSON.stringify(p)!==JSON.stringify(settings.default_profile)){settings.profiles[current]=p;}}
+function ensureProfileSlot(id){if(id&&!Object.hasOwn(settings.profiles,id)&&Object.keys(settings.profiles).length>=64)throw Error("Display profile limit reached; reset an unused profile first");}
+function editableProfile(){ensureProfileSlot(current);return current?(settings.profiles[current]??=structuredClone(settings.default_profile)):settings.default_profile;}
+function capture(){const p=structuredClone(profile());for(const key of flags)p[key]=$(key).checked;p.edge=$("edge").value;p.thickness=Number($("thickness").value);p.theme=$("theme").value;p.accent=$("accent").value;p.density=$("density").value;p.surface=$("surface").value;if(!validProfile(p))throw Error("Invalid profile: choose 64–320 whole pixels and either auto-hide or reserved space, not both");if(!current){p.enabled=true;settings.default_profile=p;}else if(settings.profiles[current]||JSON.stringify(p)!==JSON.stringify(settings.default_profile)){ensureProfileSlot(current);settings.profiles[current]=p;}}
+function validLanguage(s){return typeof s==="string"&&s.length<=16&&/^[A-Za-z]+(?:-[A-Za-z]+)*$/.test(s);}
+function validGlobalDraft(s){
+ if(!choices.mode.includes(s.mode)||!choices.shortener.includes(s.shortener))throw Error("Choose a supported mode and URL shortening service");
+ if(!validLanguage(s.translation_language)||s.extra_translation_languages.length>8||s.extra_translation_languages.some(x=>!validLanguage(x)))throw Error("Use language codes such as ru, en, zh-CN; up to eight additional languages");
+ if(s.excluded_apps.length>100||s.excluded_apps.some(x=>x.length>260||/[\\/\u0000-\u001f\u007f-\u009f]/.test(x)))throw Error("Use up to 100 executable basenames for capture exclusions");
+ if(!s.shortcut.trim()||s.shortcut.length>80||/[\u0000-\u001f\u007f-\u009f]/.test(s.shortcut))throw Error("Enter a valid global shortcut");
+ if([s.browser,s.terminal_directory].some(x=>x.length>1024||/[\u0000-\u001f\u007f-\u009f]/.test(x)))throw Error("Invalid browser or terminal path");
+}
 function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showModeHelp();renderOrder();renderCopyTargets();}
 const modeHelp={
  mirrored:"Every enabled panel uses the default profile and shares the current context.",
@@ -108,7 +117,7 @@ async function load(){
  finally{loading=false;editorControls();if(reloadOnReveal&&!document.hidden){reloadOnReveal=false;if(!settings)void load();}}
 }
 $("profile").addEventListener("change",()=>{if(document.hidden||!settings||saving||loading||picking)return;const next=$("profile").value;try{if(next&&!monitorIds.includes(next)&&!Object.hasOwn(settings.profiles,next))throw Error("Unknown display profile");capture();current=next;display();}catch(e){$("profile").value=current;$("status").textContent=String(e);}});
-$("form").addEventListener("submit",async e=>{e.preventDefault();if(document.hidden||!settings||saving||loading||picking)return;saving=true;const epoch=displayEpoch;editorControls();try{capture();for(const k of ["mode","translation_language","browser","terminal_directory","shortcut","shortener"])settings[k]=$(k).value;for(const k of startupFlags)settings[k]=$(k).checked;settings.disabled_builtin_groups=["text","links","files","developer","ai"].filter(g=>!$("builtin-"+g).checked);settings.extra_translation_languages=$("extra_translation_languages").value.split(",").map(x=>x.trim()).filter(Boolean);settings.excluded_apps=$("excluded_apps").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(!settings.default_profile.enabled&&settings.mode==="mirrored")throw Error("Keep the default mirrored panel enabled");const next=await invoke("save_settings",{value:structuredClone(settings),expectedToken:token});if(typeof next!=="string"||!next){invalidateEditor();throw Error("Save response unavailable; reload settings before editing");}token=next;statusFor(epoch,"Saved");}catch(e){statusFor(epoch,String(e));}finally{saving=false;editorControls();}});
+$("form").addEventListener("submit",async e=>{e.preventDefault();if(document.hidden||!settings||saving||loading||picking)return;saving=true;const epoch=displayEpoch;editorControls();try{capture();for(const k of ["mode","translation_language","browser","terminal_directory","shortcut","shortener"])settings[k]=$(k).value;for(const k of startupFlags)settings[k]=$(k).checked;settings.disabled_builtin_groups=["text","links","files","developer","ai"].filter(g=>!$("builtin-"+g).checked);settings.extra_translation_languages=$("extra_translation_languages").value.split(",").map(x=>x.trim()).filter(Boolean);settings.excluded_apps=$("excluded_apps").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);validGlobalDraft(settings);const next=await invoke("save_settings",{value:structuredClone(settings),expectedToken:token});if(typeof next!=="string"||!next){invalidateEditor();throw Error("Save response unavailable; reload settings before editing");}token=next;statusFor(epoch,"Saved");}catch(e){statusFor(epoch,String(e));}finally{saving=false;editorControls();}});
 $("reload-settings").addEventListener("click",async()=>{if(document.hidden||saving||loading||picking||!window.confirm("Reload settings and discard unsaved changes?"))return;await load();});
 $("reset-profile").addEventListener("click",()=>{if(document.hidden||saving||loading||picking||!current||!settings)return;delete settings.profiles[current];display();$("status").textContent="Profile will inherit defaults after saving";});
 // Initial load is started after all listeners are registered.
@@ -119,7 +128,7 @@ function renderOrder(){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=name;li.append(label);
   for(const [title,delta] of [["Move up",-1],["Move down",1]]){
    const b=document.createElement("button");b.type="button";b.textContent=title;b.disabled=i+delta<0||i+delta>=order.length;
-   b.addEventListener("click",()=>{if(document.hidden||epoch!==orderEpoch||saving||loading||picking||!settings)return;const j=i+delta;const editable=editableProfile().widget_order;[editable[i],editable[j]]=[editable[j],editable[i]];$("reset-profile").disabled=!current;renderOrder();});li.append(b);
+   b.addEventListener("click",()=>{if(document.hidden||epoch!==orderEpoch||saving||loading||picking||!settings)return;const j=i+delta;if(j<0||j>=order.length)return;try{const editable=editableProfile().widget_order;[editable[i],editable[j]]=[editable[j],editable[i]];$("reset-profile").disabled=!current;renderOrder();}catch(e){$("status").textContent=String(e);}});li.append(b);
   }root.append(li);
  }
 }
@@ -129,18 +138,18 @@ async function diagnostics(copy=false){
  if(document.hidden||diagnosticsBusy)return;diagnosticsBusy=true;const epoch=diagnosticsEpoch;$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=true;
  $("diagnostics").value="";
  try{
-  const report=await invoke("diagnostics");const text=JSON.stringify(report,null,2);
+  const report=await invoke("diagnostics");if(!object(report))throw Error("Diagnostic report unavailable");const text=JSON.stringify(report,null,2);
   if(epoch!==diagnosticsEpoch||document.hidden)return;
   if(!text)throw Error("Diagnostic report unavailable");
   $("diagnostics").value=text;
   if(copy){await invoke("copy_text",{text});if(epoch===diagnosticsEpoch&&!document.hidden)$("status").textContent="Diagnostic report copied";}
   else $("status").textContent="Diagnostic report refreshed";
  }catch(e){if(epoch===diagnosticsEpoch&&!document.hidden)$("status").textContent=String(e);}
- finally{diagnosticsBusy=false;$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=false;}
+ finally{diagnosticsBusy=false;$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=document.hidden;}
 }
 $("diagnostics-refresh").addEventListener("click",()=>diagnostics());
 $("diagnostics-copy").addEventListener("click",()=>diagnostics(true));
-document.addEventListener("visibilitychange",()=>{if(document.hidden){displayEpoch++;diagnosticsEpoch++;$("diagnostics").value="";orderEpoch++;reloadOnReveal=false;}else if(settings){renderOrder();renderCopyTargets();}else if(loading){reloadOnReveal=true;}else if(!saving){void load();}editorControls();});
+document.addEventListener("visibilitychange",()=>{$("diagnostics-refresh").disabled=$("diagnostics-copy").disabled=document.hidden||diagnosticsBusy;if(document.hidden){displayEpoch++;diagnosticsEpoch++;$("diagnostics").value="";orderEpoch++;reloadOnReveal=false;}else if(settings){renderOrder();renderCopyTargets();}else if(loading){reloadOnReveal=true;}else if(!saving){void load();}editorControls();});
 
 async function choosePath(kind){
  if(document.hidden||!settings||saving||loading||picking)return;
@@ -148,7 +157,7 @@ async function choosePath(kind){
  try{
   const path=await invoke("choose_setting_path",{kind});
   if(epoch!==displayEpoch||document.hidden)return;
-  if(path!==null&&path!==undefined){if(typeof path!=="string"||!path)throw Error("Invalid picked path");$(kind).value=path;$("status").textContent="Path selected; save to apply";}
+  if(path!==null){if(typeof path!=="string"||!path||path.length>1024)throw Error("Invalid picked path");$(kind).value=path;$("status").textContent="Path selected; save to apply";}
  }catch(e){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=String(e);}
  finally{picking=false;editorControls();}
 }

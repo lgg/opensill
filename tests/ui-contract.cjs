@@ -728,6 +728,10 @@ async function settingsSmoke(page){
  nodes.get("thickness").value="0";nodes.get("profile").value="";await nodes.get("profile").events.change();ensure(nodes.get("profile").value==="panel-new"&&nodes.get("status").textContent.includes("Invalid profile"),"invalid draft lost during profile switch");
  nodes.get("thickness").value="160";nodes.get("autohide").checked=true;nodes.get("reserve_space").checked=true;const invalidSave=calls.filter(c=>c.cmd==="save_settings").length;await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===invalidSave,"mutually exclusive settings dispatched");
  nodes.get("reserve_space").checked=false;
+ nodes.get("translation_language").value="bad language";await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===invalidSave&&nodes.get("status").textContent.includes("language codes"),"invalid language reached native save");
+ nodes.get("translation_language").value="ru";nodes.get("extra_translation_languages").value="en,de,fr,es,it,pt,nl,pl,ja";await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===invalidSave,"too many languages reached save");
+ nodes.get("extra_translation_languages").value="en";nodes.get("excluded_apps").value="C:/private.exe";await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===invalidSave,"path entered as excluded executable");
+ nodes.get("excluded_apps").value="";
  holdSave=true;const pendingSave=nodes.get("form").events.submit({preventDefault(){}});await settle();ensure(nodes.get("reload-settings").disabled,"pending save allowed reload");document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveSave("recovered");await pendingSave;holdSave=false;ensure(!nodes.get("editor-fields").disabled&&nodes.get("status").textContent!=="Saved","obsolete save status published");
  fail=true;await nodes.get("form").events.submit({preventDefault(){}});await settle();
  ensure(nodes.get("status").textContent.includes("changed elsewhere"),"stale settings conflict not surfaced");
@@ -750,6 +754,12 @@ async function settingsSmoke(page){
  failLoad=false;await nodes.get("reload-settings").click();await settle();
  ensure(!nodes.get("editor-fields").disabled&&!nodes.get("save-settings").disabled,"settings reload did not recover");
  malformed=true;await nodes.get("reload-settings").click();await settle();ensure(nodes.get("editor-fields").disabled&&nodes.get("widget-order").children.length===0,"malformed settings snapshot left actionable profile");malformed=false;
+ value.profiles=Object.fromEntries(Array.from({length:64},(_,i)=>["panel-old"+i,clone(profile)]));await nodes.get("reload-settings").click();await settle();
+ nodes.get("profile").value="panel-new";await nodes.get("profile").events.change();
+ const beforeOrder=nodes.get("widget-order").children[0].children[0].textContent;await nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down").click();
+ ensure(nodes.get("widget-order").children[0].children[0].textContent===beforeOrder&&nodes.get("status").textContent.includes("profile limit"),"widget reordering exceeded profile limit");
+ nodes.get("thickness").value="160";const beforeCapacity=calls.filter(c=>c.cmd==="save_settings").length;await nodes.get("form").events.submit({preventDefault(){}});ensure(calls.filter(c=>c.cmd==="save_settings").length===beforeCapacity,"profile capacity exceeded in save");
+ value.profiles={};
  persistence=false;await nodes.get("reload-settings").click();await settle();
  ensure(nodes.get("editor-fields").disabled&&nodes.get("save-settings").disabled,"invalid settings left editable");
  ensure(nodes.get("status").textContent.includes("repair the file"),"invalid settings repair instructions missing");
