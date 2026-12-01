@@ -92,10 +92,12 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
         }
         Id::Images=>{
             let paths=if value=="clipboard"{snapshot.files}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
-            files::context_images(app,window,paths,snapshot.sequence,review).await?;Ok("Image tools opened".into())
+            let opened=files::context_images(app,window,paths,snapshot.sequence,review).await?;
+            Ok(if opened{"Image tools opened"}else{"Cancelled"}.into())
         }
         Id::ClipboardImage=>{
-            files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;Ok("Image tools opened".into())
+            let opened=files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;
+            Ok(if opened{"Image tools opened"}else{"Cancelled"}.into())
         }
         Id::SaveImage=>{
             let path=files::save_clipboard_image(app,window,snapshot.sequence,review).await?;

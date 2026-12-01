@@ -106,6 +106,11 @@ impl Files{
         Ok(batch.selection())
     }
     fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Files unavailable")?.revision)}
+    fn has_batch(&self,revision:u64)->Result<bool,String>{
+        let batch=self.0.lock().map_err(|_|"Files unavailable")?;
+        if batch.revision!=revision{return Err("Image selection changed; choose again".into());}
+        Ok(!batch.paths.is_empty()||batch.output.is_some()||batch.ocr_result.is_some())
+    }
     fn replace(&self,value:FileBatch)->Result<ImageSelection,String>{self.replace_at(value,None)}
     fn replace_at(&self,mut value:FileBatch,expected:Option<u64>)->Result<ImageSelection,String>{
         let mut batch=self.0.lock().map_err(|_|"Files unavailable")?;
@@ -566,12 +571,27 @@ pub async fn show_files(app:AppHandle,window:tauri::WebviewWindow)->Result<(),St
     let _lease=app.state::<Files>().1.acquire()?;
     show_files_at(&app,crate::utility::anchor(&app,Some(&window)),false)
 }
+/// Replacing an existing nonempty editor requires consent, rather than
+/// silently losing the selected batch and its reviewed results. The caller
+/// holds the image lease and must still revalidate its source after consent.
+fn approve_image_replacement(app:&AppHandle,revision:u64)->Result<bool,String>{
+    if app.get_webview_window("utility-files").is_none()||!app.state::<Files>().has_batch(revision)?{return Ok(true);}
+    crate::confirm_native(app,"OpenSill — replace image batch","Replace the current image selection? Unsaved editor changes and previews will be discarded. Already saved files will remain on disk.")
+}
 fn show_files_at(app:&AppHandle,monitor:Option<tauri::window::Monitor>,reload:bool)->Result<(),String>{
     crate::utility::show(app,monitor,"utility-files","files.html","OpenSill — Images",560.,600.,reload)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn replacement_consent_is_bound_to_the_current_nonempty_batch(){
+        let state=Files::default();let empty=state.revision().unwrap();
+        assert!(!state.has_batch(empty).unwrap());
+        state.replace(FileBatch::local(vec!["input.png".into()])).unwrap();
+        assert!(state.has_batch(empty).is_err());
+        let current=state.revision().unwrap();assert!(state.has_batch(current).unwrap());
+        state.clear();assert!(state.has_batch(current).is_err());assert!(!state.has_batch(state.revision().unwrap()).unwrap());
+    }
     #[test]fn rejects_ambiguous_output_name(){
         let dir=tempfile::tempdir().unwrap();
         assert!(write_new(dir.path(),"../escaped","png",b"data").is_err());
@@ -805,20 +825,23 @@ pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(exp
 fn is_image(p:&Path)->bool{
     local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
 }
-pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let _lease=app.state::<Files>().1.acquire()?;
+pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<bool,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         review.check(&app,&window)?;
         let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
         if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
+        if !approve_image_replacement(&app,revision)?{return Ok(false);}
         review.check(&app,&window)?;
         if expected_sequence.is_some()&&crate::clipboard::sequence()!=expected_sequence{return Err("Clipboard changed; select the images again".into());}
+        if paths.iter().any(|p|!is_image(p)){return Err("Image selection changed; choose again".into());}
         app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
-        Ok(())
+        Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
@@ -846,22 +869,24 @@ pub(crate) async fn save_clipboard_image(app:AppHandle,window:tauri::WebviewWind
         Ok(Some(write_new_checked(&folder,"Clipboard-opensill","png",&data,||review.check(&app,&window))?))
     }).await.map_err(|e|e.to_string())?
 }
-pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let _lease=app.state::<Files>().1.acquire()?;
+pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<bool,String>{
+    let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         review.check(&app,&window)?;
         let data=clipboard_png(&app,expected_sequence)?;
         let temp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
         // In-flight OCR/convert tasks retain an Arc to the temporary input.
+        if !approve_image_replacement(&app,revision)?{return Ok(false);}
         review.check(&app,&window)?;
         if crate::clipboard::sequence()!=expected_sequence{return Err("Clipboard changed; select the image again".into());}
         app.state::<Files>().replace_at(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()},Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
-        Ok(())
+        Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -988,6 +1013,9 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
                 let revision=app.state::<Files>().revision()?;
                 if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
                 current()?;
+                if !approve_image_replacement(&app,revision)?{return Ok("Cancelled".into());}
+                current()?;
+                if paths.iter().any(|p|!is_image(p)){return Err("Image selection changed; choose again".into());}
                 app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
                 if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
                 Ok("Image tools opened".into())
@@ -1045,6 +1073,9 @@ pub async fn selected_subset_action(app:AppHandle,window:tauri::WebviewWindow,ex
                 let revision=app.state::<Files>().revision()?;
                 if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
                 current()?;
+                if !approve_image_replacement(&app,revision)?{return Ok("Cancelled".into());}
+                current()?;
+                if paths.iter().any(|p|!is_image(p)){return Err("Image selection changed; choose again".into());}
                 app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
                 if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
                 Ok("Image tools opened".into())
@@ -1057,12 +1088,13 @@ fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),
     crate::utility::show(app,monitor,"utility-paths","paths.html","OpenSill — Selected files",640.,510.,true)
 }
 pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_token:String,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let _lease=app.state::<SelectedPaths>().1.acquire()?;
+    let lease=app.state::<SelectedPaths>().1.acquire()?;
     let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe"){return Err("Focus File Explorer and select files or folders".into());}
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         review.check(&app,&window)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         let context=explorer_context(hwnd,true)?;
@@ -1075,7 +1107,7 @@ pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,tar
     }).await.map_err(|e|e.to_string())?
 }
 pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let _lease=app.state::<SelectedPaths>().1.acquire()?;
+    let lease=app.state::<SelectedPaths>().1.acquire()?;
     let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let clipboard=app.state::<crate::clipboard::ClipboardState>();
@@ -1083,6 +1115,7 @@ pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,ex
     let paths=clipboard.checked_current(expected_sequence,policy)?.files;
     if paths.is_empty(){return Err("No current clipboard files".into());}
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         review.check(&app,&window)?;
         let total=paths.len();
         let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|local(p)&&(p.is_file()||p.is_dir())).collect();
