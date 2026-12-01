@@ -333,6 +333,11 @@ mod tests{
         assert_eq!(hidden.pointer("/snapshot/preview"),Some(&serde_json::Value::Null));
         assert!(hidden.pointer("/snapshot/text").is_none());assert!(hidden.pointer("/snapshot/files").is_none());
         assert!(!hidden.to_string().contains("private"));
+        data.view=SnapshotView::new(&data.snapshot,true);
+        let files=serde_json::to_value(&data).unwrap();
+        assert_eq!(files.pointer("/snapshot/preview").and_then(serde_json::Value::as_str),Some("1 file(s)"));
+        assert!(!files.to_string().contains("private"));
+        data.snapshot.files.clear();
         data.snapshot.text=format!("{} secret tail","漢".repeat(100));
         data.view=SnapshotView::new(&data.snapshot,true);
         let visible=serde_json::to_value(&data).unwrap();

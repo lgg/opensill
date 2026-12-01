@@ -56,11 +56,11 @@ async function loadProvider(selected,invalidateOnError=false){
  $("key").value="";credentialUnknown();
  try{
   const saved=await invoke("get_ai_config",selected?{provider:selected}:undefined);
-  if(!providers.includes(saved.provider)||(selected&&saved.provider!==selected))throw Error("Provider settings do not match selection");
+  if(!providers.includes(saved?.provider)||(selected&&saved.provider!==selected)||typeof saved.endpoint!=="string"||typeof saved.model!=="string")throw Error("Provider settings do not match selection");
   $("provider").value=saved.provider;$("endpoint").value=saved.endpoint;$("model").value=saved.model;loadedProvider=saved.provider;loadedConfig={endpoint:saved.endpoint,model:saved.model};
   invalidateResult();status("Loaded provider settings");await checkKey();
  }catch(e){
-  if(invalidateOnError){loadedProvider=null;loadedConfig=null;$("endpoint").value="";$("model").value="";invalidateResult();}
+  if(invalidateOnError||loadedProvider===null){loadedProvider=null;loadedConfig=null;$("endpoint").value="";$("model").value="";invalidateResult();}
   else if(loadedProvider!==null)$("provider").value=loadedProvider;
   else{$("endpoint").value="";$("model").value="";}
   throw e;
@@ -110,7 +110,7 @@ $("save").addEventListener("click",()=>run(async()=>{const saved=config();await 
 run(async()=>{
  let seedError=null;
  try{
-  const seed=await invoke("ai_seed");if(typeof seed.editor_token!=="string")throw Error("AI editor identity unavailable");editorToken=seed.editor_token;setField("text",seed.text);setField("instruction",seed.instruction||$("preset").value);
+  const seed=await invoke("ai_seed");if(typeof seed?.editor_token!=="string"||!seed.editor_token||typeof seed.text!=="string"||typeof seed.instruction!=="string")throw Error("AI editor identity unavailable");editorToken=seed.editor_token;setField("text",seed.text);setField("instruction",seed.instruction||$("preset").value);
   if(seed.instruction){$("preset").value=Array.from($("preset").options).some(o=>o.value===seed.instruction)?seed.instruction:"";}
  }catch(e){seedError=e;setField("instruction",$("preset").value);}
  await loadProvider(null);

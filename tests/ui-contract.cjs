@@ -1172,7 +1172,7 @@ async function panelRaceSmoke(page){
 }
 async function aiSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true,holdKeyStatus=false,resolveKeyStatus;
+ const {document,nodes}=mockDom(page.html),calls=[];let failInitial=true,failSwitch=true,approve=true,failStore=true,holdRun=false,resolveRun,failCurrent=false,lastRequest=null,copyAvailable=true,holdKeyStatus=false,resolveKeyStatus,malformedConfig=false;
  nodes.get("preset").value="Translate";
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
   if(cmd==="ai_seed")return {text:"selected text",instruction:"",editor_token:"7"};
@@ -1180,7 +1180,7 @@ async function aiSmoke(page){
    if(!args&&failInitial){failInitial=false;throw Error("initial load failed");}
    if(args?.provider==="open_ai"&&failSwitch)throw Error("switch failed");
    if(args?.provider==="open_ai"&&failCurrent)throw Error("current provider unavailable");
-   const provider=args?.provider||"ollama";return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
+   const provider=args?.provider||"ollama";if(malformedConfig)return {provider,endpoint:null,model:42};return {provider,endpoint:"https://"+provider+".example/v1",model:provider+"-model"};
   }
   if(cmd==="ai_run"){lastRequest=args.requestId;if(holdRun)return new Promise(r=>resolveRun=r);return {token:lastRequest,text:"answer\r\nnext"};}
   if(cmd==="ai_cancel")return true;
@@ -1251,7 +1251,9 @@ async function aiSmoke(page){
  const oldRequests=calls.filter(c=>c.cmd==="ai_run").length;
  await nodes.get("run").click();await settle();
  ensure(calls.filter(c=>c.cmd==="ai_run").length===oldRequests,"unavailable provider submitted a request");
- failCurrent=false;await nodes.get("reload-provider").click();await settle();
+ failCurrent=false;malformedConfig=true;await nodes.get("reload-provider").click();await settle();
+ ensure(nodes.get("run").disabled&&nodes.get("endpoint").value===""&&nodes.get("model").value==="","malformed provider response enabled controls");
+ malformedConfig=false;await nodes.get("reload-provider").click();await settle();
  ensure(!nodes.get("run").disabled,"provider reload did not recover");
  ensure(calls.filter(c=>c.cmd==="ai_key_status").every(c=>c.args.editorToken==="7"),"credential status not bound to editor");
  await nodes.get("delete").click();await settle();
@@ -1279,7 +1281,7 @@ async function aiSmoke(page){
  ensure(nodes.get("result").value===""&&nodes.get("copy").disabled,"cancel after reveal accepted obsolete result");
  const failed=mockDom(page.html),failedCalls=[];
  new Function("window","document",page.js)({__TAURI__:{core:{invoke:async(cmd,args)=>{failedCalls.push({cmd,args});
-  if(cmd==="ai_seed")throw Error("editor unavailable");
+  if(cmd==="ai_seed")return {editor_token:"",text:"unexpected",instruction:""};
   if(cmd==="get_ai_config")return {provider:"ollama",endpoint:"http://localhost:11434",model:"model"};
  }}},confirm:()=>true},failed.document);await settle();
  ensure(["run","store","delete","check-key","save"].every(id=>failed.nodes.get(id).disabled),"missing editor identity enabled provider/credential mutations");

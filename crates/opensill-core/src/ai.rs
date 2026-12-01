@@ -23,7 +23,7 @@ pub fn default_endpoint(p:Provider)->&'static str{
     }
 }
 pub fn endpoint(config:&AiConfig)->Result<Url,String>{
-    if config.endpoint.len()>2048||config.endpoint.chars().any(char::is_control){return Err("Invalid endpoint length or control character".into());}
+    if config.endpoint.len()>2048||config.endpoint.chars().any(|c|c.is_control()||crate::hidden_review_char(c)){return Err("Invalid endpoint length or control character".into());}
     let input=config.endpoint.trim();
     let (_,authority)=input.split_once("://").ok_or("Endpoint needs an explicit HTTP(S) authority")?;
     if authority.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty())||input.contains('\\'){return Err("Invalid endpoint authority".into());}
@@ -44,7 +44,7 @@ pub fn endpoint(config:&AiConfig)->Result<Url,String>{
 }
 /// Empty model is allowed in stored settings, but not in an AI request.
 pub fn validate_model_name(model:&str)->Result<(),String>{
-    if model.len()>256||model.chars().any(char::is_control){return Err("Invalid AI model name".into());}
+    if model.len()>256||model.chars().any(|c|c.is_control()||crate::hidden_review_char(c)){return Err("Invalid AI model name".into());}
     Ok(())
 }
 pub fn request(config:&AiConfig,instruction:&str,text:&str)->Result<Value,String>{
@@ -85,7 +85,7 @@ mod tests{
         let mut c=AiConfig::default();
         assert!(validate_model_name("").is_ok());
         assert!(request(&c,"Rewrite","text").is_err());
-        for model in ["bad\nmodel".to_owned(),"x".repeat(257)]{
+        for model in ["bad\nmodel".to_owned(),"bad\u{202e}model".to_owned(),"model\u{200b}".to_owned(),"x".repeat(257)]{
             c.model=model;
             assert!(validate_model_name(&c.model).is_err());
             assert!(request(&c,"Rewrite","text").is_err());
@@ -127,6 +127,7 @@ mod endpoint_regression_tests{
         let mut c=AiConfig{endpoint:"https://example.org/v1/chat/completions/".into(),..Default::default()};
         assert_eq!(endpoint(&c).unwrap().as_str(),"https://example.org/v1/chat/completions");
         c.endpoint="https://exam\nple.org/v1".into();assert!(endpoint(&c).is_err());
+        for v in ["https://example.org/v1/\u{202e}hidden","https://exam\u{200b}ple.org/v1","https://example.org/\u{feff}v1"]{c.endpoint=v.into();assert!(endpoint(&c).is_err(),"{v}");}
         for v in ["https:example.org/v1","https:///example.org/v1","https://example.org\\v1"]{c.endpoint=v.into();assert!(endpoint(&c).is_err(),"{v}");}
     }
     #[test]fn rejects_nul_in_provider_output(){
