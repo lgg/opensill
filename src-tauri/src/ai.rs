@@ -149,14 +149,14 @@ pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiCo
     // Initial WebView loading can precede the native show() call. This is
     // a boolean-only read, never a credential mutation or outbound request.
     crate::require_utility_label(window.label(),"utility-ai")?;
-    crate::ensure_running(&app)?;
+    crate::require_current_window(&app,&window)?;
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
+        crate::require_current_window(&app,&window)?;
         let state=app.state::<AiState>();state.check_editor(&editor_token)?;
-        #[cfg(windows)]{let stored=key(&config)?.is_some();state.check_editor(&editor_token)?;Ok(stored)}
+        #[cfg(windows)]{let stored=key(&config)?.is_some();state.check_editor(&editor_token)?;crate::require_current_window(&app,&window)?;Ok(stored)}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
     }).await.map_err(|e|e.to_string())?
 }
@@ -211,7 +211,7 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
 }
 
 #[tauri::command]
-pub fn get_ai_config(window:tauri::WebviewWindow,state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->Result<AiConfig,String>{crate::require_utility_label(window.label(),"utility-ai")?;let s=state.get();Ok(provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai))}
+pub fn get_ai_config(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->Result<AiConfig,String>{crate::require_utility_label(window.label(),"utility-ai")?;crate::require_current_window(&app,&window)?;let s=state.get();Ok(provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai))}
 #[tauri::command]
 pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
     crate::require_utility(&app,&window,"utility-ai")?;

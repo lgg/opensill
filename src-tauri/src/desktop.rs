@@ -69,7 +69,7 @@ fn local_exe(path:&std::path::Path)->bool{
 }
 #[tauri::command]
 pub fn quick_apps(app:AppHandle,window:tauri::WebviewWindow)->Result<QuickAppsView,String>{
-    crate::require_utility_label(window.label(),"utility-desktop")?;
+    crate::require_utility_label(window.label(),"utility-desktop")?;crate::require_current_window(&app,&window)?;
     let prefs=app.state::<crate::settings::Preferences>().shared().0;
     Ok(QuickAppsView{token:review_token(&prefs.quick_apps),items:prefs.quick_apps.iter().map(|item|QuickAppView{item:item.clone(),review_token:review_token(item)}).collect()})
 }

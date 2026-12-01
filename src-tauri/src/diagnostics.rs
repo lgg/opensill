@@ -12,7 +12,7 @@ pub struct Report{
 }
 #[tauri::command]
 pub fn diagnostics(app:AppHandle,window:tauri::WebviewWindow)->Result<Report,String>{
-    crate::require_utility_label(window.label(),"utility-settings")?;
+    crate::require_utility_label(window.label(),"utility-settings")?;crate::require_current_window(&app,&window)?;
     let selection=app.state::<crate::selection::SelectionState>();
     let monitors=app.state::<crate::displays::DisplayState>().list().into_iter().map(|d|Monitor{
         x:d.x,y:d.y,width:d.width,height:d.height,work_x:d.work_x,work_y:d.work_y,work_width:d.work_width,work_height:d.work_height,scale:d.scale,focused:d.focused,

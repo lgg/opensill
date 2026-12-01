@@ -369,11 +369,13 @@ fn ocr_batch_until(paths:&[PathBuf],mut recognize:impl FnMut(&Path)->Result<Stri
 }
 #[tauri::command]
 pub async fn ocr_languages(app:AppHandle,window:tauri::WebviewWindow)->Result<Vec<crate::winrt::OcrLanguage>,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can query OCR languages".into());}
+    crate::require_utility_label(window.label(),"utility-files")?;crate::require_current_window(&app,&window)?;
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::winrt_worker::Worker::default().ocr_languages()
+        crate::require_current_window(&app,&window)?;
+        let languages=crate::winrt_worker::Worker::default().ocr_languages()?;
+        crate::require_current_window(&app,&window)?;Ok(languages)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -615,9 +617,10 @@ pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
 }
 #[tauri::command]
 pub async fn selected_paths(app:AppHandle,window:tauri::WebviewWindow)->Result<PathContext,String>{
-    if window.label()!="utility-paths"{return Err("Only the selected files window can read its selection".into());}
+    crate::require_utility_label(window.label(),"utility-paths")?;crate::require_current_window(&app,&window)?;
     let (paths,folder,total,revision)=app.state::<SelectedPaths>().begin_view()?;
     tauri::async_runtime::spawn_blocking(move||{
+        crate::require_current_window(&app,&window)?;
         let items:Vec<_>=paths.iter().filter(|p|local(p)&&(p.is_file()||p.is_dir())).filter_map(|p|Some(PathItem{
             path:p.to_str()?.to_owned(),name:p.file_name().unwrap_or_default().to_str()?.to_owned(),
             directory:p.is_dir(),image:is_image(p),document:checked_document(p).is_ok()
@@ -625,6 +628,7 @@ pub async fn selected_paths(app:AppHandle,window:tauri::WebviewWindow)->Result<P
         let omitted=total.saturating_sub(items.len());
         let folder=folder.filter(|p|local(p)&&p.is_dir()).and_then(|p|p.to_str().map(str::to_owned));
         let token=revision.to_string();
+        crate::require_current_window(&app,&window)?;
         app.state::<SelectedPaths>().publish_view(PathContext{items,folder,omitted,token})
     }).await.map_err(|e|e.to_string())?
 }

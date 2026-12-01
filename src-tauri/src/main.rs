@@ -291,8 +291,8 @@ fn show_qr(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>,text:&st
     Ok(())
 }
 #[tauri::command]
-fn qr_data(window:tauri::WebviewWindow,state: tauri::State<'_, QrPreview>) -> Result<String,String> {
-    require_utility_label(window.label(),"utility-qr")?;
+fn qr_data(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, QrPreview>) -> Result<String,String> {
+    require_utility_label(window.label(),"utility-qr")?;require_current_window(&app,&window)?;
     state.0.lock().map_err(|_| "QR state unavailable".to_string())?.clone().ok_or("QR unavailable".into())
 }
 
@@ -337,9 +337,9 @@ async fn show_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-history","history.html","OpenSill — Clipboard",470.,520.,false)
 }
 #[tauri::command]
-fn history_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<bool,String> {require_utility_label(window.label(),"utility-history")?;Ok(state.enabled())}
+fn history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<bool,String> {require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.enabled())}
 #[tauri::command]
-fn history_available(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.available())}
+fn history_available(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.available())}
 #[tauri::command]
 async fn set_history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, enabled: bool) -> Result<(),String> {
     require_utility_label(window.label(),"utility-history")?;
@@ -349,7 +349,7 @@ async fn set_history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,st
     tauri::async_runtime::spawn_blocking(move || {if enabled{require_utility(&app,&window,"utility-history")?;}h.set_enabled(enabled)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn history_policy(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<opensill_core::settings::HistoryPolicy,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.policy())}
+fn history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<opensill_core::settings::HistoryPolicy,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.policy())}
 #[derive(Default)]
 struct HistoryPolicySave(utility::Busy);
 #[tauri::command]
@@ -366,18 +366,24 @@ async fn save_history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,po
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn history_revision(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<String,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.revision().to_string())}
+fn history_revision(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<String,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.revision().to_string())}
 #[tauri::command]
-async fn history_entries(window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<Vec<history::Entry>,String> {
-    require_utility_label(window.label(),"utility-history")?;
+async fn history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<Vec<history::Entry>,String> {
+    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.entries()).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        require_current_window(&app,&window)?;
+        let entries=h.entries()?;require_current_window(&app,&window)?;Ok(entries)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_search(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,query:String)->Result<Vec<history::Entry>,String>{
-    require_utility_label(window.label(),"utility-history")?;
+async fn history_search(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,query:String)->Result<Vec<history::Entry>,String>{
+    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||h.search(&query)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        require_current_window(&app,&window)?;
+        let entries=h.search(&query)?;require_current_window(&app,&window)?;Ok(entries)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64,mode:Option<clipboard_formats::CopyMode>)->Result<(),String>{
@@ -392,10 +398,14 @@ async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tau
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn history_detail(window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{
-    require_utility_label(window.label(),"utility-history")?;
+async fn history_detail(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{
+    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
     let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||Ok(h.get(id)?.detail())).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        require_current_window(&app,&window)?;
+        let detail=h.get(id)?.detail();h.check_restore(id)?;
+        require_current_window(&app,&window)?;Ok(detail)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn history_remove(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
@@ -480,7 +490,7 @@ struct SettingsEditor{value:opensill_core::settings::Settings,token:String,persi
 #[derive(Default)]
 struct SettingsSave(utility::Busy);
 #[tauri::command]
-fn get_settings_editor(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<SettingsEditor,String>{require_utility_label(window.label(),"utility-settings")?;let value=state.get();let token=settings::editor_token(&value);Ok(SettingsEditor{value,token,persistence_available:state.persistence_available()})}
+fn get_settings_editor(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<SettingsEditor,String>{require_utility_label(window.label(),"utility-settings")?;require_current_window(&app,&window)?;let value=state.get();let token=settings::editor_token(&value);Ok(SettingsEditor{value,token,persistence_available:state.persistence_available()})}
 #[tauri::command]
 async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:opensill_core::settings::Settings,expected_token:String)->Result<String,String>{
     require_utility(&app,&window,"utility-settings")?;
@@ -533,7 +543,7 @@ async fn set_panel_source(app:tauri::AppHandle,window:tauri::WebviewWindow,prefe
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn display_info(window:tauri::WebviewWindow,state:tauri::State<'_,displays::DisplayState>)->Result<Vec<displays::DisplayInfo>,String>{require_utility_label(window.label(),"utility-settings")?;Ok(state.list())}
+fn display_info(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,displays::DisplayState>)->Result<Vec<displays::DisplayInfo>,String>{require_utility_label(window.label(),"utility-settings")?;require_current_window(&app,&window)?;Ok(state.list())}
 #[tauri::command]
 async fn show_settings(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
     require_recovery_panel(&app,&window)?;
@@ -554,8 +564,8 @@ struct ExtensionsEditor{
     token:String,
 }
 #[tauri::command]
-fn get_extensions_editor(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<ExtensionsEditor,String>{
-    require_utility_label(window.label(),"utility-actions")?;
+fn get_extensions_editor(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<ExtensionsEditor,String>{
+    require_utility_label(window.label(),"utility-actions")?;require_current_window(&app,&window)?;
     let value=state.shared().0;
     Ok(ExtensionsEditor{actions:value.actions.clone(),plugins:value.plugins.clone(),token:settings::extensions_token(&value)})
 }
@@ -568,7 +578,7 @@ async fn save_extensions(app:tauri::AppHandle,window:tauri::WebviewWindow,action
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn system_metrics(window:tauri::WebviewWindow,state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{require_utility_label(window.label(),"utility-desktop")?;state.metrics().ok_or("System metrics not yet available".into())}
+fn system_metrics(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{require_utility_label(window.label(),"utility-desktop")?;require_current_window(&app,&window)?;state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,expected_pin:Option<String>)->Result<(),String>{
     panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
@@ -619,8 +629,8 @@ impl ResultSlot{
     }
 }
 #[tauri::command]
-fn action_result(window:tauri::WebviewWindow,state:tauri::State<'_,ActionResult>)->Result<Option<ResultView>,String>{
-    if window.label()!="utility-result"{return Err("Only the result window can read this result".into());}
+fn action_result(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,ActionResult>)->Result<Option<ResultView>,String>{
+    require_utility_label(window.label(),"utility-result")?;require_current_window(&app,&window)?;
     Ok(state.0.lock().map_err(|_|"Result unavailable")?.view())
 }
 #[tauri::command]
@@ -672,8 +682,8 @@ async fn native_history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn native_history_hide(window:tauri::WebviewWindow,state:tauri::State<'_,system_clipboard::PreviewState>,token:String)->Result<bool,String>{
-    if window.label()!="utility-history"{return Err("Only the history window can hide Windows history".into());}
+fn native_history_hide(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,system_clipboard::PreviewState>,token:String)->Result<bool,String>{
+    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
     Ok(state.revoke(&token))
 }
 #[tauri::command]
