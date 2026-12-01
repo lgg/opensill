@@ -205,3 +205,8 @@ Baseline `04240d0`, source head `70f16ea`. Keep exported manifests within the im
 ## Migration and canonical validation checkpoint — 2026-12-01
 
 Baseline `fb7c34e`, source head `b37e6f1`. Preserve newer history duplicates during legacy migration, enforce normalized URL size limits, and align dotfile extension eligibility and native allowlists. Independent SQLite and Node reproductions passed. All 221 mock UI checks, five checker self-tests and static IPC checks passed. Three Rust tests written but not executed. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
+
+
+## Legacy migration and actual assertion counting checkpoint — 2026-12-01
+
+Baseline `b17c38b`, source head `f5daccf`. Migrate one legacy payload at a time while preserving transactional rollback and ordering; align quick-launch path and AI model validation with runtime constraints; report actual mock assertion counts. Independent SQLite rollback/order reproduction passed. 236 actual mock assertions, five checker self-checks and static IPC checks passed. The previous manual total undercounted by 15; no 15-test addition is claimed. Three new Rust tests written but not executed, plus expanded quick-launch test. No CI/runner used. Native compilation and Windows acceptance remain pending. See [PRE-CI-AUDIT.md](PRE-CI-AUDIT.md).
