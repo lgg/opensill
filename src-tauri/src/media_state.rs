@@ -16,24 +16,48 @@ impl Status{
 pub struct MediaState{value:Arc<Mutex<Status>>,audio_worker:Arc<Mutex<crate::winrt_worker::Worker>>,media_worker:Arc<Mutex<crate::winrt_worker::Worker>>}
 impl MediaState{
     pub fn get(&self)->Status{self.value.lock().unwrap_or_else(|e|e.into_inner()).clone()}
-    pub fn start(&self){
-        let audio=self.clone();
-        std::thread::spawn(move||loop{
-            {
-                let mut worker=audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner());
-                let (muted,speaker)=worker.audio_status().unwrap_or((None,None));
-                let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=muted;s.speaker=speaker;
+    pub fn start(&self,app:tauri::AppHandle){
+        let audio=self.clone();let audio_app=app.clone();
+        std::thread::spawn(move||{
+            let mut active=false;
+            while crate::ensure_running(&audio_app).is_ok(){
+                if !crate::displays::demand(&audio_app).audio{
+                    if active{
+                        let mut worker=audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner());worker.reset();
+                        let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=None;s.speaker=None;
+                        active=false;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));continue;
+                }
+                {
+                    let mut worker=audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner());
+                    let (muted,speaker)=worker.audio_status().unwrap_or((None,None));
+                    let mut s=audio.value.lock().unwrap_or_else(|e|e.into_inner());s.microphone=muted;s.speaker=speaker;
+                }
+                active=true;std::thread::sleep(Duration::from_secs(2));
             }
-            std::thread::sleep(Duration::from_secs(2));
+            audio.audio_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
         });
         let media=self.clone();
-        std::thread::spawn(move||loop{
-            {
-                let mut worker=media.media_worker.lock().unwrap_or_else(|e|e.into_inner());
-                let value=worker.media().ok();
-                media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
+        std::thread::spawn(move||{
+            let mut active=false;
+            while crate::ensure_running(&app).is_ok(){
+                if !crate::displays::demand(&app).media{
+                    if active{
+                        media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
+                        media.value.lock().unwrap_or_else(|e|e.into_inner()).media=None;
+                        active=false;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));continue;
+                }
+                {
+                    let mut worker=media.media_worker.lock().unwrap_or_else(|e|e.into_inner());
+                    let value=worker.media().ok();
+                    media.value.lock().unwrap_or_else(|e|e.into_inner()).media=value;
+                }
+                active=true;std::thread::sleep(Duration::from_secs(3));
             }
-            std::thread::sleep(Duration::from_secs(3));
+            media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
         });
     }
     pub fn control(&self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{

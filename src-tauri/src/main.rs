@@ -821,9 +821,9 @@ fn main() {
             let history = app.state::<history::History>();
             app.state::<clipboard::ClipboardState>().start(history.inner().clone(),app.handle().clone());
             app.state::<selection::SelectionState>().start(app.handle().clone());
-            app.state::<desktop::Desktop>().start();
+            app.state::<desktop::Desktop>().start(app.handle().clone());
             timer::Countdown::worker(app.handle().clone());
-            app.state::<media_state::MediaState>().start();
+            app.state::<media_state::MediaState>().start(app.handle().clone());
             Ok(())
         }).build(tauri::generate_context!()).expect("OpenSill startup failed");
     app.run(|handle,event|{

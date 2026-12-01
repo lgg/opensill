@@ -50,6 +50,9 @@ pub struct Worker{
     client:crate::worker_ipc::Client<Request,Reply>,
 }
 impl Worker{
+    pub(crate) fn reset(&mut self){
+        #[cfg(windows)]self.client.reset();
+    }
     fn ask(&mut self,request:Request,seconds:u64)->Result<Response,String>{
         self.ask_cancellable(request,Duration::from_secs(seconds),||false)
     }

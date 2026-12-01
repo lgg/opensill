@@ -9,18 +9,25 @@ fn sample(cpu:f32,memory_used:u64,memory_total:u64)->Option<Metrics>{
     Some(Metrics{cpu,memory_used,memory_total})
 }
 impl Desktop{
-    pub fn start(&self){
+    pub fn start(&self,app:tauri::AppHandle){
         let state=self.clone();
         std::thread::spawn(move||{
             let mut system=sysinfo::System::new();
-            // CPU usage is a delta. Establish a baseline before publishing
-            // the first sample, instead of displaying invented zero usage.
-            system.refresh_cpu_usage();
-            std::thread::sleep(Duration::from_secs(2));
-            loop{
-                system.refresh_cpu_usage();system.refresh_memory();
-                let next=sample(system.global_cpu_usage(),system.used_memory(),system.total_memory());
-                *state.0.lock().unwrap_or_else(|e|e.into_inner())=next;
+            let mut active=false;
+            while crate::ensure_running(&app).is_ok(){
+                if !crate::displays::demand(&app).metrics{
+                    if active{*state.0.lock().unwrap_or_else(|e|e.into_inner())=None;active=false;}
+                    std::thread::sleep(Duration::from_secs(1));continue;
+                }
+                // CPU usage is a delta. Establish a new baseline after
+                // idle time rather than reporting a long-period average.
+                system.refresh_cpu_usage();
+                if active{
+                    system.refresh_memory();
+                    let next=sample(system.global_cpu_usage(),system.used_memory(),system.total_memory());
+                    *state.0.lock().unwrap_or_else(|e|e.into_inner())=next;
+                }
+                active=true;
                 std::thread::sleep(Duration::from_secs(2));
             }
         });

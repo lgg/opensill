@@ -8,6 +8,27 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 
 #[derive(Clone,Serialize)]
 pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
+/// Poll only the shared data that has a consumer on a connected display
+/// or in the open Desktop utility. Collapsed/autohide panels remain
+/// consumers so expanding them does not have to cold-start native audio.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(crate) struct WidgetDemand{pub audio:bool,pub media:bool,pub metrics:bool}
+fn widget_demand<'a>(prefs:&opensill_core::settings::Settings,ids:impl IntoIterator<Item=&'a str>,desktop:bool)->WidgetDemand{
+    let mut result=WidgetDemand{audio:desktop,media:false,metrics:desktop};
+    for id in ids{
+        let profile=prefs.profile(id);
+        if !profile.enabled{continue;}
+        result.audio|=profile.show_call||profile.show_media;
+        result.media|=profile.show_media;
+        result.metrics|=profile.show_metrics;
+    }
+    result
+}
+pub(crate) fn demand(app:&AppHandle)->WidgetDemand{
+    let prefs=app.state::<Preferences>().shared().0;
+    let displays=app.state::<DisplayState>().list();
+    widget_demand(&prefs,displays.iter().filter(|d|d.panel_status!="monitor inventory unavailable").map(|d|d.id.as_str()),app.get_webview_window("utility-desktop").is_some())
+}
 #[derive(Default)]
 pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(u64,String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
@@ -519,5 +540,27 @@ mod keyboard_reveal_tests{
         state.keyboard_reveal.lock().unwrap().insert("panel-a".into(),Instant::now()-Duration::from_secs(3));
         assert!(!state.keyboard_revealing("panel-a"));
         assert!(state.keyboard_reveal.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod demand_tests{
+    use super::*;
+    use opensill_core::settings::{Settings,Profile};
+    #[test]fn no_connected_consumers_means_no_polling(){
+        let prefs=Settings::default();assert_eq!(widget_demand(&prefs,[],false),WidgetDemand::default());
+        assert_eq!(widget_demand(&prefs,[],true),WidgetDemand{audio:true,media:false,metrics:true});
+        assert_eq!(widget_demand(&prefs,["panel-a"],false),WidgetDemand{audio:true,media:true,metrics:false});
+    }
+    #[test]fn independent_profiles_only_request_enabled_connected_widgets(){
+        let mut prefs=Settings::default();prefs.mode=Mode::Independent;
+        prefs.default_profile.show_call=false;prefs.default_profile.show_media=false;
+        prefs.profiles.insert("panel-a".into(),Profile{show_call:true,show_media:false,show_metrics:true,..Default::default()});
+        prefs.profiles.insert("panel-b".into(),Profile{enabled:false,..Default::default()});
+        prefs.profiles.insert("panel-c".into(),Profile{show_call:false,show_media:true,..Default::default()});
+        assert_eq!(widget_demand(&prefs,["panel-b"],false),WidgetDemand::default());
+        assert_eq!(widget_demand(&prefs,["panel-a","panel-b"],false),WidgetDemand{audio:true,media:false,metrics:true});
+        assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand{audio:true,media:true,metrics:true});
+        prefs.mode=Mode::Mirrored;assert_eq!(widget_demand(&prefs,["panel-a","panel-c"],false),WidgetDemand::default());
     }
 }
