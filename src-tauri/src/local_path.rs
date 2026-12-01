@@ -38,6 +38,18 @@ pub fn existing(path:&Path)->bool{
     }
     #[cfg(not(windows))]{path.is_absolute()&&path.exists()}
 }
+/// The original parent can be a remote junction even when the executable's
+/// canonical target is local. Check both before using it as a working directory.
+/// Also reject .exe aliases to files with a different canonical extension.
+pub fn executable_directory(path:&Path)->Result<std::path::PathBuf,String>{
+    let exe=|p:&Path|p.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"));
+    if !existing(path)||!path.is_file()||!exe(path){return Err("Choose an existing local .exe file".into());}
+    let actual=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
+    if !exe(&actual){return Err("Executable target is not an .exe file".into());}
+    let parent=path.parent().ok_or("Executable has no parent directory")?;
+    if !existing(parent)||!parent.is_dir(){return Err("Executable working directory is not local".into());}
+    Ok(parent.to_owned())
+}
 /// Validate a destination before creating a new file. The caller must use
 /// non-clobbering creation; this check does not eliminate filesystem races.
 pub fn new_file(path:&Path)->bool{
@@ -52,6 +64,23 @@ mod name_tests{
     #[test]fn rejects_aliases_and_ambiguous_names(){
         for n in ["NUL.txt","con","AUX .json","COM1.log","LPT²","CONIN$","a.txt:stream","report.","report ","a?b","a\0b"]{assert!(!normal_name(n),"{n}");}
         for n in ["COM10.txt","normal.json","отчёт.json","conifer.txt"]{assert!(normal_name(n),"{n}");}
+    }
+    #[test]fn executable_directory_requires_file_and_valid_extension(){
+        let dir=tempfile::tempdir().unwrap();
+        let executable=dir.path().join("test.EXE");std::fs::write(&executable,b"test").unwrap();
+        assert_eq!(executable_directory(&executable).unwrap(),dir.path());
+        assert!(executable_directory(&dir.path().join("missing.exe")).is_err());
+        let folder=dir.path().join("folder.exe");std::fs::create_dir(&folder).unwrap();
+        assert!(executable_directory(&folder).is_err());
+        let document=dir.path().join("file.txt");std::fs::write(&document,b"test").unwrap();
+        assert!(executable_directory(&document).is_err());
+    }
+    #[cfg(unix)]
+    #[test]fn executable_alias_to_document_is_rejected(){
+        let dir=tempfile::tempdir().unwrap();let target=dir.path().join("data.txt");
+        std::fs::write(&target,b"data").unwrap();let alias=dir.path().join("alias.exe");
+        std::os::unix::fs::symlink(&target,&alias).unwrap();
+        assert!(executable_directory(&alias).is_err());
     }
     #[test]fn new_destination_does_not_need_to_exist(){
         let dir=tempfile::tempdir().unwrap();

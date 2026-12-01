@@ -69,8 +69,8 @@ async fn open_link(text:String,prefs:tauri::State<'_,settings::Preferences>)->Re
 fn open_browser(url:String,browser:&str)->Result<(),String>{
     if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
     let path=std::path::Path::new(browser);
-    if !local_path::existing(path) || !path.is_file() || !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Browser must be an existing absolute .exe path".into());}
-    std::process::Command::new(path).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
+    let cwd=local_path::executable_directory(path)?;
+    std::process::Command::new(path).current_dir(cwd).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 #[tauri::command]
 async fn translate(text:String,target:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{

@@ -50,7 +50,7 @@ pub fn labels(settings:&opensill_core::settings::Settings)->Vec<LaunchLabel>{
     settings.quick_apps.iter().map(|a|LaunchLabel{id:a.id.clone(),name:a.name.clone()}).collect()
 }
 fn local_exe(path:&std::path::Path)->bool{
-    crate::local_path::existing(path)&&path.is_file()&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe"))
+    crate::local_path::executable_directory(path).is_ok()
 }
 #[tauri::command]
 pub fn quick_apps(app:AppHandle)->Vec<QuickApp>{app.state::<crate::settings::Preferences>().get().quick_apps}
@@ -121,8 +121,6 @@ pub fn launch_configured(app:&AppHandle,id:&str)->Result<(),String>{
     let item=prefs.quick_apps.iter().find(|a|a.id==id).ok_or("Pinned app no longer exists")?;
     item.validate()?;
     let path=std::path::Path::new(&item.executable);
-    if !local_exe(path){return Err("Pinned executable moved or is unavailable".into());}
-    let mut command=std::process::Command::new(path);
-    if let Some(parent)=path.parent(){command.current_dir(parent);}
-    command.spawn().map(|_|()).map_err(|e|e.to_string())
+    let cwd=crate::local_path::executable_directory(path)?;
+    std::process::Command::new(path).current_dir(cwd).spawn().map(|_|()).map_err(|e|e.to_string())
 }

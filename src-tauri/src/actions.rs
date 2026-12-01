@@ -137,13 +137,13 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
-                    if !crate::local_path::existing(path)||!path.is_file()||!path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")){return Err("Select an absolute .exe path".into());}
+                    crate::local_path::executable_directory(path)?;
                     let args=args.iter().map(|a|actions::expand(a,&text,&files,128*1024)).collect::<Result<Vec<_>,_>>()?;
                     let preview=format!("Executable:\n{executable}\n\nArguments:\n{:?}",args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
-                    if !crate::local_path::existing(path)||!path.is_file(){return Err("Executable changed or is no longer local".into());}
-                    let mut command=std::process::Command::new(path);command.args(args);if let Some(parent)=path.parent(){command.current_dir(parent);}command.spawn().map(|_|()).map_err(|e|e.to_string())
+                    let cwd=crate::local_path::executable_directory(path)?;
+                    std::process::Command::new(path).current_dir(cwd).args(args).spawn().map(|_|()).map_err(|e|e.to_string())
                 }
                 _=>Err("Invalid action".into())
             }
