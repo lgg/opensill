@@ -12,6 +12,17 @@ let snapshot = {preview:null,kind:"empty"};
 let busy = false;
 let interactionEpoch=0;
 let polling = false,ready=false,suspended=false;
+function contextStatus(text){$("context-status").textContent=text;$("context-status").title=text;}
+function actionStatus(text){$("status").textContent=text;$("status").title=text;$("status").hidden=!text;}
+function validMetrics(m){return m&&Number.isFinite(m.cpu)&&m.cpu>=0&&m.cpu<=100&&Number.isSafeInteger(m.memory_used)&&m.memory_used>=0&&Number.isSafeInteger(m.memory_total)&&m.memory_total>0&&m.memory_used<=m.memory_total?m:null;}
+function validCountdown(c){return c&&(c.remaining===null||Number.isSafeInteger(c.remaining)&&c.remaining>=0)&&typeof c.expired==="boolean"&&(c.paused===undefined||typeof c.paused==="boolean")&&!(c.expired&&c.remaining!==null)&&!(c.paused&&!(c.remaining>0))?c:null;}
+function validContext(ctx,stamp){
+ const snapshot=ctx?.snapshot;
+ return typeof stamp==="string"&&stamp&&snapshot&&typeof snapshot.kind==="string"&&typeof ctx.executable==="string"&&
+  Array.isArray(ctx.actions)&&ctx.actions.length<=250&&ctx.actions.every(a=>typeof a?.name==="string"&&typeof a.key==="string"&&a.key)&&
+  Array.isArray(ctx.builtins)&&ctx.builtins.every(a=>typeof a?.id==="string"&&typeof a.label==="string"&&typeof a.value==="string")&&
+  (ctx.quick_apps===undefined||Array.isArray(ctx.quick_apps)&&ctx.quick_apps.length<=30&&ctx.quick_apps.every(a=>typeof a?.name==="string"&&typeof a.id==="string"&&typeof a.review_token==="string"&&a.review_token));
+}
 const stateControls=["capture","selection","source","microphone","timer"];
 for(const id of stateControls)$(id).disabled=true;
 function unavailable(collapsed=false){
@@ -37,8 +48,8 @@ let timerBusy=false,callTimer=null;
 function liveInteraction(epoch){return epoch===interactionEpoch&&!document.hidden&&!suspended;}
 async function run(work) {
   if (busy||micBusy||timerBusy||document.hidden) return;
-  busy = true;const epoch=++interactionEpoch;
-  try { await work(); } catch (e) { if(liveInteraction(epoch))$("status").textContent = String(e); } finally { busy = false; }
+  busy = true;const epoch=++interactionEpoch;actionStatus("");
+  try { await work(); } catch (e) { if(liveInteraction(epoch))actionStatus(String(e)); } finally { busy = false; }
 }
 let group="widgets",renderGeneration=0;
 function clearContext(){snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
@@ -56,7 +67,7 @@ function button(name, fn, identity=name) {
         // The native reply may have been queued before a blur invalidated
         // the UI. Never dispatch a captured closure after that invalidation.
         if(generation!==renderGeneration||expected!==signature||document.hidden)throw Error("Context changed; refresh and retry");
-      }catch(e){clearContext();render();throw e;}
+      }catch(e){if(generation===renderGeneration&&!document.hidden){clearContext();render();}throw e;}
     }
     await fn(baseline);
   })); $(group).append(b);
@@ -107,7 +118,7 @@ function render() {
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
     files:()=>{if(profile.show_files!==false)button("Images / PDF",()=>invoke("show_files"));},
-    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{const epoch=interactionEpoch;const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(liveInteraction(epoch))$("status").textContent=sent?"Shortcut sent to "+executable:"Cancelled";});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
+    call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,async()=>{const epoch=interactionEpoch;const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(liveInteraction(epoch)){if(typeof sent!=="boolean")throw Error("Call control outcome unavailable");actionStatus(sent?"Shortcut sent to "+executable:"Cancelled");}});}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(ready&&profile.show_media){
       if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
@@ -131,13 +142,13 @@ function render() {
   for(const a of customActions){button(a.name,async baseline=>{
     const epoch=interactionEpoch;
     const status=await invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)});
-    if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Custom action result unavailable");$("status").textContent=status;}
+    if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Custom action result unavailable");actionStatus(status);}
   },a.key);}
   for(const a of builtinActions){
     button(a.label,async baseline=>{
       const epoch=interactionEpoch;
       const status=await invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)});
-      if(status&&liveInteraction(epoch))$("status").textContent=status;
+      if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Action result unavailable");actionStatus(status);}
     },a.id+":"+a.value);
   }
   restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
@@ -170,8 +181,9 @@ async function poll(){
       // A native auto-hide strip or failed topology is not an actionable
       // webview. Revoke stale previews and widget handlers even if a CSS
       // breakpoint has not yet been applied by WebView2.
-      unavailable(true);$("status").textContent="Panel collapsed or unavailable";for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
+      unavailable(true);contextStatus("Panel collapsed or unavailable");actionStatus("");for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
     }
+    if(!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context&&!validContext(data.context,data.context_stamp)))throw Error("Invalid panel snapshot");
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
      if(data.context){
@@ -190,17 +202,18 @@ async function poll(){
     }
     if(!micBusy)showMic(data.media?.microphone??null);
     if(!timerBusy)showTimer(data.call_timer??null);
-    if(Boolean(metrics)!==Boolean(data.metrics)||Boolean(countdown)!==Boolean(data.countdown))redraw=true;
-    metrics=data.metrics||null;countdown=data.countdown||null;
+    const nextMetrics=validMetrics(data.metrics),nextCountdown=validCountdown(data.countdown);
+    if(Boolean(metrics)!==Boolean(nextMetrics)||Boolean(countdown)!==Boolean(nextCountdown))redraw=true;
+    metrics=nextMetrics;countdown=nextCountdown;
     if(redraw)render();else updateWidgets();
     const nextStatus=JSON.stringify([signature,data.history_enabled,data.selection_status]);
     if(nextStatus!==statusKey){
       statusKey=nextStatus;
       let status=snapshot.status==="ready"?(snapshot.source==="selection"?"Selected text · local only":"Current clipboard · local only · "+(data.history_enabled?"history enabled":"history disabled")):(snapshot.status||"waiting");
       if(preferSelection&&snapshot.source!=="selection"&&/timed out|unavailable/.test(data.selection_status||""))status+=" · "+data.selection_status;
-      $("status").textContent=status;
+      contextStatus(status);
     }
-  }catch(e){if(epoch===interactionEpoch){unavailable();$("status").textContent=String(e);}}
+  }catch(e){if(epoch===interactionEpoch&&!document.hidden){unavailable();contextStatus("Panel unavailable");actionStatus(String(e));}}
   finally{polling=false;}
 }
 $("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
@@ -228,13 +241,13 @@ window.addEventListener("blur",()=>{
   // Revoke the visible selection and action strip synchronously. A pending
   // IPC read or native confirmation can defer the next poll.
   clearContext();render();
-  if(!busy&&!micBusy&&!timerBusy)$("status").textContent="Refreshing context…";
+  contextStatus("Refreshing context…");if(!busy&&!micBusy&&!timerBusy)actionStatus("");
   poll();
 });
 document.addEventListener("visibilitychange",()=>{
   cancelGesture();interactionEpoch++;
-  if(document.hidden){unavailable(true);$("status").textContent="Panel hidden";return;}
-  poll();
+  if(document.hidden){unavailable(true);contextStatus("Panel hidden");actionStatus("Panel hidden");return;}
+  actionStatus("");poll();
 });
 function showMic(value){
   microphoneDevice=typeof value?.device_token==="string"&&value.device_token.length>0?value.device_token:null;
@@ -246,7 +259,7 @@ $("microphone").addEventListener("click",async()=>{
  if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
  const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;const epoch=++interactionEpoch;$("microphone").disabled=true;
  try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch)){if(value?.device_token!==expectedDevice||typeof value.muted!=="boolean")throw Error("Microphone endpoint changed or response unavailable; refresh before retrying");showMic(value);}}
- catch(e){if(liveInteraction(epoch)){showMic(null);$("status").textContent=String(e);}}
+ catch(e){if(liveInteraction(epoch)){showMic(null);actionStatus(String(e));}}
  finally{const live=liveInteraction(epoch);interactionEpoch++;micBusy=false;$("microphone").disabled=!live||!ready||$("microphone").textContent==="Mic unavailable";}
 });
 function showTimer(s){
@@ -259,7 +272,7 @@ $("timer").addEventListener("click",async()=>{
  const expectedToken=callTimer.token,running=callTimer.elapsed===null;
  timerBusy=true;const epoch=++interactionEpoch;$("timer").disabled=true;
  try{const value=await invoke("timer_set",{running,expectedToken});if(liveInteraction(epoch))showTimer(value);}
- catch(e){if(liveInteraction(epoch)){showTimer(null);$("status").textContent=String(e);}}
+ catch(e){if(liveInteraction(epoch)){showTimer(null);actionStatus(String(e));}}
  finally{const live=liveInteraction(epoch);interactionEpoch++;timerBusy=false;$("timer").disabled=!live||!ready||!callTimer;}
 });
 window.addEventListener("pointerup",()=>{pointerPressed=false;pointerUntil=Date.now()+100;speakerDragging=false;});

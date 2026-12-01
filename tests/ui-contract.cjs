@@ -224,6 +224,9 @@ async function panelSmoke(page){
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
  ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,key"),"custom action trusted webview-supplied selection or target");
  ensure(nodes.get("status").textContent==="Result copied to clipboard","custom action result discarded");
+ const afterCustom=responses.panel_context;responses.panel_context={...afterCustom,context_stamp:"after-copy",context:{...afterCustom.context,snapshot:{...afterCustom.context.snapshot,source:"clipboard",status:"ready"}}};await api.poll();
+ ensure(nodes.get("status").textContent==="Result copied to clipboard"&&nodes.get("context-status").textContent.includes("Current clipboard"),"clipboard poll overwrote completed action acknowledgement");
+ responses.panel_context=afterCustom;await api.poll();
  const customVersion=calls.filter(c=>c.cmd==="run_action").at(-1).args.expectedVersion;
  ensure(customVersion?.sequence===123&&customVersion.owner==="ab","custom action lost observed clipboard version");
  responses.validate_panel_context={sequence:999,owner:"cd"};responses.run_action="Clipboard changed or unavailable; result opened for manual copy";await click("Custom rule");
