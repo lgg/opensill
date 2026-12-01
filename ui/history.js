@@ -145,19 +145,29 @@ $("full-search").addEventListener("click",()=>run(fullSearch));
 $("search").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();run(fullSearch);}});
 run(async()=>{try{await load();}finally{await loadPolicy();}});
 
-let nativeEpoch=0;
-function hideNative(){nativeEpoch++;$("native-items").replaceChildren();}
+let nativeEpoch=0,nativeToken=null;
+async function revokeNative(token){
+    if(token===null)return;
+    await invoke("native_history_hide",{token});
+}
+async function hideNative(){
+    nativeEpoch++;const token=nativeToken;nativeToken=null;$("native-items").replaceChildren();
+    try{await revokeNative(token);}catch(e){$("status").textContent=String(e);}
+}
 $("native-hide").addEventListener("click",hideNative);
 $("native-load").addEventListener("click",()=>run(async()=>{
-    hideNative();const epoch=nativeEpoch;
-    const items=await invoke("native_history_entries");
+    const hiding=hideNative(),epoch=nativeEpoch;await hiding;
     if(epoch!==nativeEpoch)return;
-    for(const item of items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
-        if(epoch!==nativeEpoch)throw Error("Windows history preview changed; load it again");
-        try{await invoke("native_history_restore",{id:item.id});$("status").textContent="Restored Windows history item";}
-        catch(e){hideNative();throw e;}
+    const view=await invoke("native_history_entries");
+    if(typeof view?.token!=="string"||!Array.isArray(view.items))throw Error("Invalid Windows history preview");
+    if(epoch!==nativeEpoch){await revokeNative(view.token);return;}
+    nativeToken=view.token;
+    for(const item of view.items){const li=document.createElement("li"),span=document.createElement("span"),b=document.createElement("button");span.textContent=item.preview;b.textContent="Copy";b.addEventListener("click",()=>run(async()=>{
+        if(epoch!==nativeEpoch||nativeToken!==view.token)throw Error("Windows history preview changed; load it again");
+        try{await invoke("native_history_restore",{id:item.id,token:view.token});if(epoch===nativeEpoch)$("status").textContent="Restored Windows history item";}
+        catch(e){if(epoch===nativeEpoch)await hideNative();throw e;}
     }));li.append(span,b);$("native-items").append(li);}
-    $("status").textContent=items.length+" Windows history items";
+    $("status").textContent=view.items.length+" Windows history items";
 }));
 
 async function loadPolicy(epoch=dataEpoch){

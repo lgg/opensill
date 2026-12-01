@@ -383,10 +383,12 @@ async function historySmoke(page){
  broken.nodes.get("enabled").checked=false;await broken.nodes.get("enabled").events.change();await settle();
  ensure(brokenCalls.some(c=>c.cmd==="set_history_enabled"&&!c.args.enabled),"database error blocked recording command");
  const unavailable=mockDom(page.html),unavailableCalls=[];
+ let nativeCounter=0,holdNative=false,finishNative;
  const unavailableWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{unavailableCalls.push({cmd,args});
   if(cmd==="history_available")return false;
   if(cmd==="history_revision")return "0";
-  if(cmd==="native_history_entries")return [{id:"windows",preview:"independent"}];
+  if(cmd==="native_history_entries"){const view={token:String(++nativeCounter),items:[{id:"windows",preview:"independent"}]};if(holdNative)await new Promise(r=>finishNative=r);return view;}
+  if(cmd==="native_history_hide")return true;
  }}},confirm:()=>true};
  new Function("window","document","setInterval","Date",page.js)(unavailableWindow,unavailable.document,()=>0,TestDate);await settle();
  ensure(unavailable.nodes.get("enabled").disabled&&unavailable.nodes.get("save-limits").disabled,"unavailable store left mutation controls active");
@@ -396,10 +398,17 @@ async function historySmoke(page){
  const nativeCopy=unavailable.nodes.get("native-items").children[0].children[1];
  await unavailable.nodes.get("native-hide").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===0,"native preview hide retained private content");
+ ensure(unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="1"),"native preview was only hidden in UI, not revoked");
  await nativeCopy.click();await settle();
  ensure(!unavailableCalls.some(c=>c.cmd==="native_history_restore"),"hidden native preview remained actionable");
  await unavailable.nodes.get("native-load").click();await settle();
  ensure(unavailable.nodes.get("native-items").children.length===1,"native preview could not reload");
+ await unavailable.nodes.get("native-items").children[0].children[1].click();await settle();
+ ensure(unavailableCalls.some(c=>c.cmd==="native_history_restore"&&c.args.id==="windows"&&c.args.token==="2"),"Windows restore not bound to current preview");
+ holdNative=true;const pendingNative=unavailable.nodes.get("native-load").click();await settle();
+ await unavailable.nodes.get("native-hide").click();finishNative();await pendingNative;await settle();
+ ensure(unavailable.nodes.get("native-items").children.length===0,"late native preview restored hidden content");
+ ensure(unavailableCalls.some(c=>c.cmd==="native_history_hide"&&c.args.token==="3"),"late native preview was not revoked");
  const recovery=mockDom(page.html),recoveryCalls=[],recoveryIntervals=[];
  let availableFails=true,policyFails=true,saveFails=true,policy={max_items:75,retention_days:3,max_megabytes:32},finishSave,holdSave=false,holdDetail=false,finishDetail,copiedAt=1;
  const recoveryWindow={__TAURI__:{core:{invoke:async(cmd,args)=>{recoveryCalls.push({cmd,args});
