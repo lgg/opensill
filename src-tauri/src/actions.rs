@@ -95,7 +95,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
                     if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
-                    crate::open_browser(url,&app.state::<Preferences>().get().browser)
+                    crate::open_browser(url,&app.state::<Preferences>().get().browser,crate::launch::position(&app,monitor))
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
@@ -146,7 +146,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
                     let cwd=crate::local_path::executable_directory(path)?;
-                    std::process::Command::new(path).current_dir(cwd).args(args).spawn().map(|_|()).map_err(|e|e.to_string())
+                    let args:Vec<_>=args.iter().map(String::as_str).collect();
+                    crate::launch::spawn(path,Some(&cwd),&args,false,crate::launch::position(&app,monitor))
                 }
                 _=>Err("Invalid action".into())
             }

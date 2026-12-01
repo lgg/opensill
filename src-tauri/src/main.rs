@@ -63,20 +63,22 @@ async fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState
 }
 
 #[tauri::command]
-async fn open_link(text:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
+async fn open_link(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
     let browser=prefs.shared().0.browser.clone();
-    tauri::async_runtime::spawn_blocking(move||open_browser(safe_http_url(&text)?,&browser)).await.map_err(|e|e.to_string())?
+    let monitor=utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||open_browser(safe_http_url(&text)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
-fn open_browser(url:String,browser:&str)->Result<(),String>{
+fn open_browser(url:String,browser:&str,position:Option<(i32,i32)>)->Result<(),String>{
     if browser.trim().is_empty(){return open::that_detached(url).map_err(|e|e.to_string());}
     let path=std::path::Path::new(browser);
     let cwd=local_path::executable_directory(path)?;
-    std::process::Command::new(path).current_dir(cwd).arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
+    launch::spawn(path,Some(&cwd),&[&url],false,position)
 }
 #[tauri::command]
-async fn translate(text:String,target:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
+async fn translate(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,target:String,prefs:tauri::State<'_,settings::Preferences>)->Result<(),String>{
     let browser=prefs.shared().0.browser.clone();
-    tauri::async_runtime::spawn_blocking(move||open_browser(translation_url(&text,&target)?,&browser)).await.map_err(|e|e.to_string())?
+    let monitor=utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||open_browser(translation_url(&text,&target)?,&browser,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn open_folder(text:String)->Result<(),String>{
@@ -101,18 +103,20 @@ fn local_directory_for(path:&std::path::Path)->Result<std::path::PathBuf,String>
     Ok(directory.to_owned())
 }
 #[tauri::command]
-async fn reveal_path(text:String)->Result<(),String>{
-    tauri::async_runtime::spawn_blocking(move||reveal_local(&text)).await.map_err(|e|e.to_string())?
+async fn reveal_path(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
+    let monitor=utility::anchor(&app,Some(&window));
+    tauri::async_runtime::spawn_blocking(move||reveal_local(&text,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
 }
-fn reveal_local(text:&str)->Result<(),String>{
+fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
     let directory=local_directory_for(&path)?;
     if path.is_dir(){return open::that_detached(directory).map_err(|e|e.to_string());}
     #[cfg(windows)]{
         let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-        std::process::Command::new(std::path::PathBuf::from(root).join("explorer.exe")).arg("/select,").arg(path).spawn().map(|_|()).map_err(|e|e.to_string())
+        let path=path.to_str().ok_or("Unsupported path encoding")?;
+        launch::spawn(&std::path::PathBuf::from(root).join("explorer.exe"),None,&["/select,",path],false,position)
     }
-    #[cfg(not(windows))]{open::that_detached(directory).map_err(|e|e.to_string())}
+    #[cfg(not(windows))]{let _=position;open::that_detached(directory).map_err(|e|e.to_string())}
 }
 #[tauri::command]
 async fn open_document(app:tauri::AppHandle,text:String)->Result<(),String>{

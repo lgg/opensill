@@ -141,7 +141,7 @@ async function panelSmoke(page){
  await api.poll();ensure(nodes.get("actions").children===before,"unchanged context rebuilt the toolbar");
  ensure(calls.filter(c=>c.cmd==="panel_context").at(-1).args.knownContext==="paused","context fingerprint not returned");
  ensure(!calls.some(c=>["panel_config","media_info","timer_elapsed"].includes(c.cmd)),"extra polling requests remain");
- responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor"}]},profile:{...context.profile,show_quick_apps:true}};
+ responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor"}]},profile:{...context.profile,show_quick_apps:true}};
  await api.poll();
  responses.transform_text="Valid JSON";
  const copied=calls.filter(c=>c.cmd==="copy_text").length;
@@ -149,6 +149,8 @@ async function panelSmoke(page){
  ensure(calls.filter(c=>c.cmd==="copy_text").length===copied,"JSON validation overwrote clipboard");
  ensure(calls.some(c=>c.cmd==="transform_text"&&c.args.action==="json_validate"),"validation not dispatched");
  await click("Terminal");ensure(calls.some(c=>c.cmd==="confirm_terminal"&&c.args.targetToken==="1:2"),"terminal lost target identity");
+ await click("Review code…");ensure(calls.some(c=>c.cmd==="show_ai"&&c.args.text==='{"a":1}'&&c.args.instruction==="Review the selected code"),"code review did not open the optional AI utility with exact input");
+ ensure(!calls.some(c=>c.cmd==="ai_run"),"code review made an AI request without separate approval");
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
  ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,key"),"custom action trusted webview-supplied selection or target");
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();

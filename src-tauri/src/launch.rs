@@ -53,7 +53,9 @@ fn command_line(exe:&[u16],args:&[&str])->Result<Vec<u16>,String>{
     for arg in args{
         if arg.contains('\0'){return Err("Argument contains NUL".into());}
         out.push(b' ' as u16);
-        quote(&arg.encode_utf16().collect::<Vec<_>>(),&mut out);
+        let units:Vec<_>=arg.encode_utf16().collect();
+        if units.is_empty()||units.iter().any(|&u|matches!(u,9|32|34)){quote(&units,&mut out);}
+        else{out.extend_from_slice(&units);}
         if out.len()>=32767{return Err("Windows command line too long".into());}
     }
     if out.len()>=32767{return Err("Windows command line too long".into());}
@@ -109,10 +111,10 @@ mod tests{
     }
     #[test]fn quotes_empty_unicode_quotes_and_trailing_backslashes(){
         let exe:Vec<_>=r"C:\Program Files\tool.exe".encode_utf16().collect();
-        let line=command_line(&exe,&["", "Привет",r#"a"b"#,r"C:\folder\"]).unwrap();
+        let line=command_line(&exe,&["", "Привет",r#"a"b"#,r"C:\my folder\", "-EncodedCommand", "YWJj"]).unwrap();
         assert_eq!(line.last(),Some(&0));
         assert_eq!(String::from_utf16(&line[..line.len()-1]).unwrap(),
-            r#""C:\Program Files\tool.exe" "" "Привет" "a\"b" "C:\folder\\""#);
+            r#""C:\Program Files\tool.exe" "" Привет "a\"b" "C:\my folder\\" -EncodedCommand YWJj"#);
         assert!(command_line(&exe,&["a\0b"]).is_err());
         assert!(command_line(&exe,&[&"a".repeat(32767)]).is_err());
     }
