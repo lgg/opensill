@@ -56,9 +56,9 @@ impl MediaState{
             media.media_worker.lock().unwrap_or_else(|e|e.into_inner()).reset();
         });
     }
-    pub fn control(&self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
+    pub fn control(&self,action:&str,expected_app:Option<&str>,revoked:impl Fn()->bool)->Result<Option<bool>,String>{
         let mut worker=self.media_worker.try_lock().map_err(|_|"Media service is busy; retry")?;
-        let result=match worker.control(action,expected_app){
+        let result=match worker.control(action,expected_app,&revoked){
             Ok(result)=>result,
             Err(error)=>{
                 self.value.lock().unwrap_or_else(|e|e.into_inner()).media=None;
@@ -69,21 +69,21 @@ impl MediaState{
         // must invalidate the old title immediately, not leave stale controls
         // on every monitor until the next background poll.
         // Never hold the snapshot lock across native IPC.
-        let media=if result.is_some(){worker.media().ok()}else{None};
+        let media=if result.is_some()&&!revoked(){worker.media().ok()}else{None};
         self.value.lock().unwrap_or_else(|e|e.into_inner()).media=media;
         Ok(result)
     }
-    pub fn change_speaker(&self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String)->Result<crate::audio::Speaker,String>{
+    pub fn change_speaker(&self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String,revoked:impl Fn()->bool)->Result<crate::audio::Speaker,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=match worker.change_speaker(volume,muted,delta,expected){
+        let value=match worker.change_speaker(volume,muted,delta,expected,revoked){
             Ok(value)=>value,
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=None;return Err(error);}
         };
         self.value.lock().unwrap_or_else(|e|e.into_inner()).speaker=Some(value.clone());Ok(value)
     }
-    pub fn change_mic(&self,muted:bool,expected:String)->Result<crate::audio::Microphone,String>{
+    pub fn change_mic(&self,muted:bool,expected:String,revoked:impl Fn()->bool)->Result<crate::audio::Microphone,String>{
         let mut worker=self.audio_worker.try_lock().map_err(|_|"Audio service is busy; retry")?;
-        let value=match worker.set_mic(muted,expected){
+        let value=match worker.set_mic(muted,expected,revoked){
             Ok(value)=>value,
             Err(error)=>{self.value.lock().unwrap_or_else(|e|e.into_inner()).microphone=None;return Err(error);}
         };

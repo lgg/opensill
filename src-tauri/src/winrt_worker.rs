@@ -71,20 +71,34 @@ impl Worker{
         }
         #[cfg(not(windows))]{Err("Windows adapter only".into())}
     }
+    fn ask_preflight(&mut self,request:Request,seconds:u64,revoked:impl Fn()->bool)->Result<Response,String>{
+        if !valid(&request){return Err("Invalid native request".into());}
+        if revoked(){return Err("Windows operation cancelled before dispatch".into());}
+        #[cfg(windows)]{
+            use crate::worker_ipc::TransportError;
+            self.client.request_preflight("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,Duration::from_secs(seconds),revoked)
+                .map_err(|e|match e{
+                    TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
+                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
+                    TransportError::Cancelled=>"Windows operation cancelled before dispatch",
+                }.to_owned())?
+        }
+        #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
+    }
     pub fn audio_status(&mut self)->Result<(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),String>{
         match self.ask(Request::AudioStatus,3)?{Response::AudioStatus(mic,speaker)=>Ok((mic,speaker)),_=>Err("Invalid audio response".into())}
     }
-    pub fn set_mic(&mut self,muted:bool,expected:String)->Result<crate::audio::Microphone,String>{
-        match self.ask(Request::MicrophoneSet(muted,expected),3)?{Response::Mic(v)=>Ok(v),_=>Err("Invalid audio response".into())}
+    pub fn set_mic(&mut self,muted:bool,expected:String,revoked:impl Fn()->bool)->Result<crate::audio::Microphone,String>{
+        match self.ask_preflight(Request::MicrophoneSet(muted,expected),3,revoked)?{Response::Mic(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
-    pub fn change_speaker(&mut self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String)->Result<crate::audio::Speaker,String>{
-        match self.ask(Request::Speaker(volume,muted,delta,expected),3)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
+    pub fn change_speaker(&mut self,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected:String,revoked:impl Fn()->bool)->Result<crate::audio::Speaker,String>{
+        match self.ask_preflight(Request::Speaker(volume,muted,delta,expected),3,revoked)?{Response::Speaker(v)=>Ok(v),_=>Err("Invalid audio response".into())}
     }
     pub fn media(&mut self)->Result<MediaInfo,String>{
         match self.ask(Request::Media,2)?{Response::Media(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
-    pub fn control(&mut self,action:&str,expected_app:Option<&str>)->Result<Option<bool>,String>{
-        match self.ask(Request::MediaControl(action.into(),expected_app.map(str::to_owned)),3)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
+    pub fn control(&mut self,action:&str,expected_app:Option<&str>,revoked:impl Fn()->bool)->Result<Option<bool>,String>{
+        match self.ask_preflight(Request::MediaControl(action.into(),expected_app.map(str::to_owned)),3,revoked)?{Response::Control(v)=>Ok(v),_=>Err("Invalid media response".into())}
     }
     pub fn ocr_languages(&mut self)->Result<Vec<OcrLanguage>,String>{
         match self.ask(Request::OcrLanguages,5)?{Response::OcrLanguages(v)=>Ok(v),_=>Err("Invalid OCR languages response".into())}
@@ -102,6 +116,13 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn revoked_audio_and_playback_operations_never_start_the_worker(){
+        let mut worker=Worker::default();let token="a".repeat(64);
+        assert!(worker.set_mic(true,token.clone(),||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(worker.change_speaker(None,None,Some(5),token,||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(worker.control("pause",Some("player.exe"),||true).unwrap_err().contains("cancelled before dispatch"));
+        assert!(worker.control("invalid",None,||false).unwrap_err().contains("Invalid native request"));
+    }
     #[test]fn expired_or_cancelled_ocr_does_not_start_native_worker(){
         let mut worker=Worker::default();
         let path=std::path::Path::new("image.png");

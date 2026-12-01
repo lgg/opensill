@@ -391,7 +391,7 @@ async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Optio
     let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh microphone before changing it")?;
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_widget(&app,&window,|p|p.show_call)?;
-        state.change_mic(muted,expected)
+        state.change_mic(muted,expected,||panel_context::require_widget(&app,&window,|p|p.show_call).is_err())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -403,7 +403,7 @@ async fn speaker_volume(app:tauri::AppHandle,window:tauri::WebviewWindow,state:t
     let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh speaker before changing it")?;
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media||p.show_call)?;
-        state.change_speaker(volume,muted,delta,expected)
+        state.change_speaker(volume,muted,delta,expected,||panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media||p.show_call).is_err())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -426,7 +426,7 @@ async fn media_key(app:tauri::AppHandle,window:tauri::WebviewWindow,action:Strin
     tauri::async_runtime::spawn_blocking(move||{
         panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
         if matches!(action.as_str(),"play"|"pause"|"play_pause"|"next"|"previous"){
-            match state.control(&action,expected_app.as_deref())?{
+            match state.control(&action,expected_app.as_deref(),||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_err())?{
                 Some(true)=>return Ok(()),
                 Some(false)=>return Err("The active media session rejected this action".into()),
                 None if expected_app.is_none()&&matches!(action.as_str(),"play_pause"|"next"|"previous")=>{}, // Generic system fallback only.
