@@ -48,6 +48,23 @@ fn requires_single_path(action:&Action)->bool{
         _=>false,
     }
 }
+/// Shared input budgets for catalog matching and dispatch. Fixed commands
+/// without input arguments remain usable even when the clipboard is large.
+pub fn payload_fits(text:&str,paths:&[String],limit:usize)->bool{
+    text.len()<=limit&&!text.contains('\0')&&paths.len()<=100
+        &&paths.iter().try_fold(0usize,|sum,path|if path.contains('\0'){None}else{sum.checked_add(path.len())}).is_some_and(|sum|sum<=limit)
+}
+fn input_available(action:&Action,text:&str,paths:&[String])->bool{
+    if requires_single_path(action)&&paths.len()!=1{return false;}
+    match action{
+        Action::Ai{instruction}=>!text.trim().is_empty()&&!instruction.trim().is_empty()&&payload_fits(text,&[],64*1024),
+        Action::Http{..}|Action::Rpc{..}=>payload_fits(text,paths,64*1024),
+        Action::Url{..}=>payload_fits(text,paths,8000),
+        Action::Copy{..}=>payload_fits(text,paths,64*1024),
+        Action::Program{args,..} if !args.is_empty()=>payload_fits(text,paths,64*1024),
+        _=>true,
+    }
+}
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=64&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))}
 impl Rule{
     pub fn validate(&self)->Result<(),String>{
@@ -79,7 +96,7 @@ impl Rule{
     pub fn matches_with_facts(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String],facts:InputFacts)->bool{
         if !self.enabled{return false;}
         let paths=effective_paths(c.text,c.kind,files);
-        if requires_single_path(&self.action)&&paths.len()!=1{return false;}
+        if !input_available(&self.action,c.text,&paths){return false;}
         match &self.trigger{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
             Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
@@ -128,7 +145,7 @@ pub fn render_url(template:&str,text:&str)->Result<String,String>{
 pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,String>{
     let origin=validate_url_template(template)?;
     let encode=|s:&str|percent_encoding::utf8_percent_encode(s,percent_encoding::NON_ALPHANUMERIC).to_string();
-    if text.len()>8000||text.contains('\0')||files.len()>100||files.iter().any(|s|s.contains('\0'))||files.iter().map(|s|s.len()).sum::<usize>()>8000{return Err("URL input too long".into());}
+    if !payload_fits(text,files,8000){return Err("URL input too long or contains NUL".into());}
     let encoded=encode(text);let files:Vec<_>=files.iter().map(|s|encode(s)).collect();
     let expanded=expand(template,&encoded,&files,32768)?.replace('\n',"%0A");
     reject_dot_segments(&expanded)?;
@@ -343,5 +360,31 @@ mod context_fact_tests{
             assert_eq!(serde_json::from_str::<Rule>(&saved).unwrap().trigger,trigger);
         }
         assert!(serde_json::from_str::<Trigger>(r#"{"type":"source","source":"unknown"}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod action_input_budget_tests{
+    use super::*;
+    fn matches(action:Action,text:&str,paths:&[String])->bool{
+        let rule=Rule{id:"r".into(),name:"R".into(),enabled:true,trigger:Trigger::Always,action};
+        rule.matches_files(&Context{text,kind:crate::classify(text),executable:"editor.exe"},None,paths)
+    }
+    #[test]fn ai_only_matches_usable_text_and_nonblank_instruction(){
+        let action=Action::Ai{instruction:"Rewrite".into()};
+        for text in [""," \n","a\0b"]{assert!(!matches(action.clone(),text,&[]));}
+        assert!(!matches(action.clone(),&"x".repeat(65537),&[]));
+        assert!(matches(action,"hello",&["C:/a".into()]));
+        assert!(!matches(Action::Ai{instruction:" ".into()},"hello",&[]));
+    }
+    #[test]fn payload_budgets_are_action_specific_and_fixed_actions_survive(){
+        let large="x".repeat(8001);
+        assert!(!matches(Action::Url{template:"https://example.org?q={selection}".into()},&large,&[]));
+        assert!(matches(Action::Http{url:"https://example.org".into(),method:HttpMethod::Post},&large,&[]));
+        let paths=vec!["x".repeat(65537)];
+        assert!(!matches(Action::Http{url:"https://example.org".into(),method:HttpMethod::Post},"",&paths));
+        assert!(matches(Action::Program{executable:"C:/app.exe".into(),args:vec![]},"",&paths));
+        assert!(!matches(Action::Program{executable:"C:/app.exe".into(),args:vec!["{files}".into()]},"",&paths));
+        assert!(!payload_fits("",&["a\0b".into()],64*1024));
     }
 }

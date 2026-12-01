@@ -123,12 +123,15 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 Action::Http{url,method}=>{
                     use std::{io::Read,time::Duration};
                     let mut url=actions::http_url(&url)?;
-                    if text.len()>64*1024||files.iter().map(|s|s.len()).sum::<usize>()>64*1024{return Err("HTTP action input too large".into());}
+                    if !actions::payload_fits(&text,&files,64*1024){return Err("HTTP action input too large or contains NUL".into());}
+                    // Review the canonical configured endpoint, including
+                    // any fixed query parameters, before appending content.
+                    let approval=http_approval(&url,method,text.len(),files.len());
                     if method==HttpMethod::Get{
                         url.query_pairs_mut().append_pair("selection",&text);for file in &files{url.query_pairs_mut().append_pair("file",file);}
                         if url.as_str().len()>32768{return Err("GET URL too long; configure a POST action".into());}
                     }
-                    if !confirm(&app,&format!("Send selected text ({} bytes) and {} file paths to {}{}?",text.len(),files.len(),url.origin().ascii_serialization(),url.path()))?{return Ok(());}
+                    if !confirm(&app,&approval)?{return Ok(());}
                     let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
                     let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
                     let client=if local{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
@@ -189,6 +192,10 @@ pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
     }).await.map_err(|e|e.to_string())?
 }
 
+fn http_approval(url:&url::Url,method:HttpMethod,text_bytes:usize,path_count:usize)->String{
+    let (verb,placement)=match method{HttpMethod::Get=>("GET","URL query parameters (may appear in server logs)"),HttpMethod::Post=>("POST","JSON request body")};
+    format!("Send captured text ({text_bytes} bytes) and {path_count} file paths?\n\nMethod: {verb}\nConfigured endpoint: {url}\nInput is sent as {placement}. No file contents or image bytes are included.")
+}
 fn decode_http_text(data:Vec<u8>)->Result<String,String>{
     let text=String::from_utf8(data).map_err(|_|"HTTP action response is not UTF-8 text")?;
     if text.contains('\0'){return Err("HTTP action response contains NUL; cannot copy as text".into());}
@@ -224,10 +231,14 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !path.extension().is_some_and(|e|e.eq_ignore_ascii_case("json"))||!crate::local_path::new_file(&path){return Err("Choose an unambiguous local .json output file".into());}
         let parent=path.parent().ok_or("No output directory")?;
-        if !crate::local_path::existing(parent)||!parent.is_dir(){return Err("Choose a local output directory".into());}
-        let mut file=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
+        let reviewed=crate::local_path::checked_directory(parent)?;
+        let resolved=crate::local_path::resolved_directory(parent)?;
+        let target=resolved.join(path.file_name().ok_or("Missing manifest filename")?);
+        if !crate::local_path::new_file(&target)||crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Invalid manifest output directory".into());}
+        let mut file=tempfile::NamedTempFile::new_in(&resolved).map_err(|e|e.to_string())?;
         file.write_all(&bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
-        file.persist_noclobber(path).map_err(|e|e.error.to_string())?;Ok(true)
+        if crate::local_path::checked_directory(parent)?!=reviewed||crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Manifest output directory changed; choose it again".into());}
+        file.persist_noclobber(target).map_err(|e|e.error.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -268,6 +279,14 @@ mod versioned_action_tests{
 #[cfg(test)]
 mod http_result_tests{
     use super::*;
+    #[test]fn http_consent_discloses_method_and_exact_configured_endpoint(){
+        let url=actions::http_url("https://example.org/path?mode=transform").unwrap();
+        let get=http_approval(&url,HttpMethod::Get,123,2);
+        let post=http_approval(&url,HttpMethod::Post,123,2);
+        assert!(get.contains("Method: GET")&&get.contains(url.as_str())&&get.contains("server logs"));
+        assert!(post.contains("Method: POST")&&post.contains(url.as_str())&&post.contains("JSON request body"));
+        assert!(get.contains("123 bytes")&&get.contains("2 file paths"));
+    }
     #[test]fn rejects_non_text_http_results(){
         assert!(decode_http_text(vec![255]).is_err());
         assert!(decode_http_text(b"a\0b".to_vec()).is_err());

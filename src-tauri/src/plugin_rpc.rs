@@ -5,7 +5,7 @@ const LIMIT:u64=256*1024;
 pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,args:&[String],method:&str,text:&str,app:&str,files:&[String])->Result<String,String>{
     let path=std::path::Path::new(executable);
     reviewed.check(path)?;
-    if text.len()>64*1024||app.len()>260||files.len()>100||files.iter().map(|p|p.len()).sum::<usize>()>64*1024{return Err("Plugin input too large".into());}
+    if app.len()>260||!opensill_core::actions::payload_fits(text,files,64*1024){return Err("Plugin input too large or contains NUL".into());}
     let payload=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"selection":text,"application":app,"files":files}})).map_err(|e|e.to_string())?;
     if payload.len()>LIMIT as usize{return Err("Encoded plugin input exceeds limit".into());}
     let mut command=Command::new(path);command.current_dir(&reviewed.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
