@@ -86,15 +86,33 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
             let ran=confirm_terminal_reviewed(app,window,snapshot.text,context.target_token,Some(review)).await?;
             Ok(if ran{"PowerShell launched"}else{"Cancelled"}.into())
         }
-        Id::Shorten|Id::Explorer|Id::ClipboardFiles|Id::Images|Id::ClipboardImage|Id::SaveImage=>Err("Use the specialized native action handler".into()),
-        _=>tauri::async_runtime::spawn_blocking(move||{
+        Id::Shorten=>shorten_reviewed(app,window,monitor,prefs.shortener,snapshot.text,version,review).await,
+        Id::Explorer=>{
+            let target=context.target_token.ok_or("Explorer target unavailable")?;
+            files::explorer_paths(app,window,target,review).await?;Ok(String::new())
+        }
+        Id::ClipboardFiles=>{
+            files::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok(String::new())
+        }
+        Id::Images=>{
+            let paths=if value=="clipboard"{snapshot.files}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
+            files::context_images(app,window,paths,snapshot.sequence,review).await?;Ok(String::new())
+        }
+        Id::ClipboardImage=>{
+            files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;Ok(String::new())
+        }
+        Id::SaveImage=>{
+            let path=files::save_clipboard_image(app,window,snapshot.sequence,review).await?;
+            Ok(path.map(|p|format!("Saved: {p}")).unwrap_or_else(||"Cancelled".into()))
+        }
+        Id::Copy|Id::CopyPaths|Id::Translate|Id::OpenLink|Id::GitHub|Id::Qr|Id::OpenFolder|Id::Reveal|Id::TerminalHere|Id::OpenDocument|Id::Transform=>tauri::async_runtime::spawn_blocking(move||{
             panel_context::checked_builtin_context(&app,&window,&expected_context,id,&value)?;
             review.check(&app,&window)?;
             let position=||launch::position(&app,monitor.clone());
             let text=&snapshot.text;
             match id{
                 Id::Copy|Id::CopyPaths=>{
-                    let output=if id==Id::Copy{text.clone()}else{snapshot.files.join("\n")};
+                    let output=if id==Id::Copy{text.to_string()}else{snapshot.files.join("\n")};
                     review.check(&app,&window)?;
                     clipboard_write::text(output)?;Ok("Copied".into())
                 }
@@ -627,47 +645,16 @@ async fn native_history_restore(app:tauri::AppHandle,window:tauri::WebviewWindow
         result
     }).await.map_err(|e|e.to_string())?
 }
-/// External disclosure keeps the reviewed snapshot across modal focus changes,
-/// but must stop when the user explicitly revokes capture or the Links group.
-fn shortening_allowed(settings:&opensill_core::settings::Settings,panel:&str,policy:u64,provider:opensill_core::shortener::Provider)->bool{
-    let profile=settings.profile(panel);
-    profile.enabled&&profile.show_context&&settings.capture_policy()==policy
-        &&settings.shortener==provider&&!settings.disabled_builtin_groups.contains(&opensill_core::builtins::Group::Links)
-}
-#[tauri::command]
-async fn shorten_url(app:tauri::AppHandle,window:tauri::WebviewWindow,provider:String,expected_context:String,expected_version:Option<clipboard::Version>)->Result<String,String>{
-    use opensill_core::{shortener,builtins::Id};
-    let prefs=app.state::<settings::Preferences>().shared().0;
-    let selected=prefs.shortener;
-    let policy=prefs.capture_policy();
+/// Keep consent, the external request and result publication in one native review.
+async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monitor:Option<tauri::window::Monitor>,selected:opensill_core::shortener::Provider,input:String,expected_version:Option<clipboard::Version>,review:actions::ReviewGuard)->Result<String,String>{
+    use opensill_core::shortener;
     let host=selected.host().ok_or("URL shortening is disabled in settings")?;
-    if provider!=host{return Err("Shortening provider changed; refresh the panel".into());}
-    let selection_epoch=app.state::<selection::SelectionState>().generation();
-    let clipboard_epoch=app.state::<clipboard::ClipboardState>().generation();
-    let baseline=clipboard::version();
-    let context=panel_context::checked_builtin_context(&app,&window,&expected_context,Id::Shorten,&provider)?;
-    let snapshot=context.snapshot;
-    let expected_version=expected_version.filter(|v|baseline.as_ref()==Some(v)&&clipboard::version().as_ref()==Some(v)
-        &&(snapshot.source!="clipboard"||snapshot.sequence==Some(v.sequence)));
-    let (text,url)=shortener::request(selected,&snapshot.text)?;
-    let monitor=utility::anchor(&app,Some(&window));
+    let (text,url)=shortener::request(selected,&input)?;
     let lease=app.state::<ActionResult>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         use std::{io::Read,time::Duration};
         let _lease=lease;
-        let check=||->Result<(),String>{
-            ensure_running(&app)?;
-            let settings=app.state::<settings::Preferences>().shared().0;
-            if app.get_webview_window(window.label()).is_none()||!shortening_allowed(&settings,window.label(),policy,selected){
-                return Err("URL action was disabled or changed; choose it again".into());
-            }
-            let valid=match snapshot.source.as_str(){
-                "selection"=>{let s=app.state::<selection::SelectionState>();s.enabled()&&s.generation()==selection_epoch},
-                "clipboard"=>{let s=app.state::<clipboard::ClipboardState>();s.enabled()&&s.generation()==clipboard_epoch},
-                _=>false,
-            };
-            if !valid{return Err("Capture was paused or refreshed; choose the action again".into());}Ok(())
-        };
+        let check=||review.check(&app,&window);
         check()?;
         if !confirm_native(&app,"OpenSill — external URL service",&format!("Send this URL to the public {host} shortening service?\n{text}"))?{return Err("Cancelled".into());}
         check()?;
@@ -769,7 +756,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![run_builtin, read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, reveal_path, copy_text, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_set, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::edit_image_batch, files::cancel_image_operation, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::explorer_images, files::explorer_paths, files::clipboard_paths, files::selected_paths, files::selected_path_action, files::context_images, files::save_clipboard_image, files::clipboard_image_tools, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, shorten_url, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, read_context, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, selection_enabled, set_selection_enabled, reveal_path, copy_text, qr_data, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_elapsed, timer_set, media_key, get_settings, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, panel_ids, display_info, show_settings, panel_config, files::show_files, files::choose_images, files::image_files, files::edit_image_batch, files::cancel_image_operation, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_default_endpoint, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::available_actions, actions::run_action, actions::import_manifest, actions::validate_rule, actions::export_manifest, active_application, show_actions, get_extensions_editor, save_extensions, media_info, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::selected_paths, files::selected_path_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, call_control, countdown_start, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){

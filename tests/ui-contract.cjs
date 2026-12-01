@@ -20,8 +20,10 @@ function contract(main,pages,builtins){
  }
  if(builtins&&pages.app){
    const enumBody=builtins.match(/pub enum Id\{([^}]+)\}/)[1];
-   const expected=enumBody.split(",").map(s=>s.trim().replace(/([a-z0-9])([A-Z])/g,"$1_$2").toLowerCase());
-   for(const id of expected)ensure(new RegExp("\\b"+id+"\\s*:").test(pages.app.js),"missing built-in dispatch: "+id);
+   const expected=enumBody.split(",").map(s=>s.trim());
+   ensure(pages.app.js.includes('invoke("run_builtin"'),"missing native built-in IPC");
+   const dispatch=main.slice(main.indexOf("async fn run_builtin("),main.indexOf("\nfn open_browser("));
+   for(const id of expected)ensure(new RegExp("\\bId::"+id+"\\b").test(dispatch),"missing native built-in dispatch: "+id);
  }
  return {pages:Object.keys(pages).length,commands,ids,handlers:handlers.size};
 }
@@ -123,7 +125,7 @@ async function panelSmoke(page){
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"https://github.com/lgg/opensill/issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
- const responses={panel_context:context,run_builtin:"Result copied to clipboard",shorten_url:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
+ const responses={panel_context:context,run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
@@ -133,8 +135,8 @@ async function panelSmoke(page){
  await click("Translate");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="translate"&&c.args.value==="de"),"configured translation language ignored");
  await click("SHA-256");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="transform"&&c.args.value==="sha256"),"transform missing");
  const priorPublications=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").length;
- await click("Shorten (v.gd)…");ensure(calls.some(c=>c.cmd==="shorten_url"&&c.args.provider==="v.gd"&&c.args.expectedContext==="first"&&!("text" in c.args)),"shortening did not use the exact native context");
- ensure(calls.some(c=>c.cmd==="shorten_url"&&c.args.expectedVersion?.sequence===123&&c.args.expectedVersion.owner==="ab"),"shortening result lost its clipboard baseline");
+ await click("Shorten (v.gd)…");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="shorten"&&c.args.value==="v.gd"&&c.args.expectedContext==="first"&&!("text" in c.args)),"shortening did not use the exact native context");
+ ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="shorten"&&c.args.expectedVersion?.sequence===123&&c.args.expectedVersion.owner==="ab"),"shortening result lost its clipboard baseline");
  ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").length===priorPublications,"shortening result was published outside its native review");
  ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="transform"&&c.args.value==="sha256"&&c.args.expectedVersion?.sequence===123&&c.args.expectedVersion.owner==="ab"),"transform lost its clipboard baseline");
  responses.validate_panel_context={sequence:124,owner:"cd"};responses.run_builtin="Clipboard changed; result opened for manual copy";
@@ -172,9 +174,11 @@ async function panelSmoke(page){
  ensure(nodes.get("preview").hidden,"private preview visible by default");
  responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
- await click("Copied files");ensure(calls.some(c=>c.cmd==="clipboard_paths"&&c.args.expectedSequence===456),"file action lost clipboard sequence");
- await click("Image tools");ensure(calls.some(c=>c.cmd==="clipboard_image_tools"&&c.args.expectedSequence===456),"image action lost clipboard sequence");
- await click("Save image");ensure(calls.some(c=>c.cmd==="save_clipboard_image"&&c.args.expectedSequence===456),"save action lost clipboard sequence");
+ await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
+ await click("Image tools");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_image"&&c.args.expectedContext==="file"),"image action lost clipboard sequence");
+ await click("Save image");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="save_image"&&c.args.expectedContext==="file"),"save action lost native clipboard identity");
+ ensure(calls.filter(c=>c.cmd==="run_builtin").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,id,value"),"a built-in trusted raw webview input");
+ ensure(!calls.some(c=>["clipboard_paths","clipboard_image_tools","save_clipboard_image","context_images","shorten_url","explorer_paths"].includes(c.cmd)),"legacy built-in IPC still used");
  responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_play:true,can_pause:true,can_toggle:true,can_next:true}}};
  await api.poll();const widgets=nodes.get("widgets").children;
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
