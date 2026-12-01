@@ -280,6 +280,18 @@ pub(crate) fn sequence() -> Option<u32> {
 #[cfg(not(windows))]
 pub(crate) fn sequence() -> Option<u32> { None }
 
+/// A clipboard version includes its owner because delayed rendering can
+/// postpone sequence-number changes. Encode the HWND as hex to avoid loss
+/// of pointer-sized values at the JavaScript IPC boundary.
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+pub struct Version{pub sequence:u32,pub owner:String}
+pub(crate) fn version()->Option<Version>{
+    let seq=sequence()?;
+    let hwnd=owner();
+    if sequence()!=Some(seq)||owner()!=hwnd{return None;}
+    Some(Version{sequence:seq,owner:format!("{:x}",hwnd as usize)})
+}
+
 #[cfg(windows)]
 pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};

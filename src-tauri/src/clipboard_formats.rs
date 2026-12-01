@@ -95,11 +95,11 @@ impl Allocation{
 }
 /// An absent condition means an explicit, unconditional user copy. A
 /// conditional write is permitted only with a known matching native sequence.
-fn sequence_allows_write(expected:Option<u32>,actual:Option<u32>)->bool{
-    expected.is_none_or(|n|n!=0&&actual==Some(n))
+fn version_allows_write(expected:Option<&crate::clipboard::Version>,actual:Option<&crate::clipboard::Version>)->bool{
+    expected.is_none_or(|v|v.sequence!=0&&actual==Some(v))
 }
 #[cfg(windows)]
-pub fn restore_checked(bundle:Bundle,owner:isize,expected_sequence:Option<u32>)->Result<bool,String>{
+pub fn restore_checked(bundle:Bundle,owner:isize,expected_version:Option<crate::clipboard::Version>)->Result<bool,String>{
     use windows_sys::Win32::{Foundation::HWND,System::DataExchange::*};
     bundle.validate()?;
     if owner==0{return Err("Clipboard owner window unavailable".into());}
@@ -116,7 +116,7 @@ pub fn restore_checked(bundle:Bundle,owner:isize,expected_sequence:Option<u32>)-
         let _lock=Lock;
         // Check under the same native clipboard lock as EmptyClipboard.
         // Another owner cannot replace the content between the check and write.
-        if !sequence_allows_write(expected_sequence,crate::clipboard::sequence()){return Ok(false);}
+        if expected_version.is_some()&&!version_allows_write(expected_version.as_ref(),crate::clipboard::version().as_ref()){return Ok(false);}
         if unsafe{EmptyClipboard()}==0{return Err("Cannot replace clipboard".into());}
         for (id,a) in &mut data{
             if unsafe{SetClipboardData(*id,a.0)}.is_null(){return Err("Clipboard restored only partially".into());}
@@ -127,7 +127,7 @@ pub fn restore_checked(bundle:Bundle,owner:isize,expected_sequence:Option<u32>)-
     Err("Clipboard busy".into())
 }
 #[cfg(not(windows))]
-pub fn restore_checked(_:Bundle,_:isize,_:Option<u32>)->Result<bool,String>{Err("Windows adapter only".into())}
+pub fn restore_checked(_:Bundle,_:isize,_:Option<crate::clipboard::Version>)->Result<bool,String>{Err("Windows adapter only".into())}
 #[cfg(all(test,windows))]
 mod allocation_tests{
     use super::*;
@@ -286,12 +286,17 @@ mod fallback_tests{
 #[cfg(test)]
 mod conditional_write_tests{
     use super::*;
-    #[test]fn conditional_write_requires_a_known_equal_sequence(){
-        assert!(sequence_allows_write(None,None));
-        assert!(sequence_allows_write(None,Some(12)));
-        assert!(sequence_allows_write(Some(12),Some(12)));
-        assert!(!sequence_allows_write(Some(12),Some(13)));
-        assert!(!sequence_allows_write(Some(12),None));
-        assert!(!sequence_allows_write(Some(0),Some(0)));
+    #[test]fn conditional_write_requires_a_known_equal_sequence_and_owner(){
+        let a=crate::clipboard::Version{sequence:12,owner:"ab".into()};
+        let b=crate::clipboard::Version{sequence:13,..a.clone()};
+        let c=crate::clipboard::Version{owner:"cd".into(),..a.clone()};
+        let zero=crate::clipboard::Version{sequence:0,..a.clone()};
+        assert!(version_allows_write(None,None));
+        assert!(version_allows_write(None,Some(&a)));
+        assert!(version_allows_write(Some(&a),Some(&a)));
+        assert!(!version_allows_write(Some(&a),Some(&b)));
+        assert!(!version_allows_write(Some(&a),Some(&c)));
+        assert!(!version_allows_write(Some(&a),None));
+        assert!(!version_allows_write(Some(&zero),Some(&zero)));
     }
 }

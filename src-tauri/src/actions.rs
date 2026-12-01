@@ -86,7 +86,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
         Action::PowerShell{template}=>crate::confirm_terminal(app,window,template,target_token).await.map(|_|()),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
-            crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
+            let _=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
             if let Some((target,pid))=exact_target{
                 if crate::foreground::window_pid(target)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(target)||!crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){
                     return Err("Target application changed".into());

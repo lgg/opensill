@@ -43,7 +43,8 @@ mod tests{
             assert_eq!(url.host_str(),provider.host());
             assert_eq!(url.path(),"/create.php");
             let pairs:Vec<_>=url.query_pairs().into_owned().collect();
-            assert_eq!(pairs,vec![("format".into(),"simple".into()),("url".into(),text)]);
+            let expected:Vec<(String,String)>=vec![("format".into(),"simple".into()),("url".into(),text)];
+            assert_eq!(pairs,expected);
             assert!(request(provider,"file:///C:/test").is_err());
             assert!(request(provider,&format!("https://example.org/{}","a".repeat(2000))).is_err());
         }

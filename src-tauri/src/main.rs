@@ -153,13 +153,13 @@ async fn copy_text(text: String) -> Result<(), String> {
 /// Keep computed results available without replacing a clipboard item that
 /// arrived while a transformation or external request was running.
 #[tauri::command]
-async fn publish_computed_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,expected_sequence:Option<u32>)->Result<String,String>{
+async fn publish_computed_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String,expected_version:Option<clipboard::Version>)->Result<String,String>{
     if text.len()>opensill_core::MAX_COPY_TEXT||text.contains('\0'){return Err("Invalid or oversized result".into());}
     let monitor=utility::anchor(&app,Some(&window));
     let lease=app.state::<ActionResult>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        let status=match clipboard_write::text_if_unchanged(&text,expected_sequence){
+        let status=match clipboard_write::text_if_unchanged(&text,expected_version){
             Ok(true)=>return Ok("Result copied to clipboard".to_owned()),
             Ok(false)=>"Clipboard changed or unavailable; result opened for manual copy",
             Err(_)=>"Clipboard write failed; check clipboard. Result opened for manual copy",

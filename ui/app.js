@@ -96,13 +96,13 @@ function render() {
   for(const a of builtinActions){
     const text=snapshot.text,paths=snapshot.files||[],targetTokenAtRender=targetToken,expectedSequence=snapshot.sequence??null,path=text.trim().replace(/^"(.*)"$/,"$1");
     const sourceAtRender=snapshot.source;
-    const outputSequence=baseline=>Number.isInteger(baseline)&&baseline>0&&(sourceAtRender!=="clipboard"||baseline===expectedSequence)?baseline:null;
+    const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
     const work={
       copy:async()=>{await invoke("copy_text",{text});$("status").textContent="Copied";},
       translate:async()=>{await invoke("translate",{text,target:a.value});$("status").textContent="Opened Google Translate";},
       ai:()=>invoke("show_ai",{text,instruction:a.value||null}),
       open_link:()=>invoke("open_link",{text}),qr:()=>invoke("show_qr",{text}),
-      shorten:async baseline=>{const result=await invoke("shorten_url",{text,provider:a.value});$("status").textContent=await invoke("publish_computed_text",{text:result,expectedSequence:outputSequence(baseline)});},
+      shorten:async baseline=>{const result=await invoke("shorten_url",{text,provider:a.value});$("status").textContent=await invoke("publish_computed_text",{text:result,expectedVersion:outputVersion(baseline)});},
       git_hub:()=>invoke("open_link",{text:a.value}),
       explorer:()=>invoke("explorer_paths",{targetToken:targetTokenAtRender}),
       clipboard_files:()=>invoke("clipboard_paths",{expectedSequence}),
@@ -114,7 +114,7 @@ function render() {
       reveal:()=>invoke("reveal_path",{text:path}),
       open_document:()=>invoke("open_document",{text:path}),
       terminal_here:()=>invoke("terminal_here",{text:path}),
-      transform:baseline=>change(a.value,text,outputSequence(baseline)),
+      transform:baseline=>change(a.value,text,outputVersion(baseline)),
       terminal:async()=>{$("status").textContent=await invoke("confirm_terminal",{text,targetToken:targetTokenAtRender})?"PowerShell launched":"Cancelled";}
     }[a.id];
     if(work)button(a.label,work,a.id+":"+a.value);
@@ -130,10 +130,10 @@ function updateWidgets(){
  }
 }
 function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
-async function change(action,text,expectedSequence) {
+async function change(action,text,expectedVersion) {
   const result = await invoke("transform_text",{action,text});
   if(action==="json_validate"){$("status").textContent=result;return;}
-  $("status").textContent=await invoke("publish_computed_text",{text:result,expectedSequence});
+  $("status").textContent=await invoke("publish_computed_text",{text:result,expectedVersion});
 }
 function applyProfile(p){
   const key=JSON.stringify(p);if(key===configKey)return false;
