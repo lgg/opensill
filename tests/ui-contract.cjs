@@ -832,7 +832,8 @@ async function pathsSmoke(page){
 }
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
- const {document,nodes}=mockDom(page.html),calls=[];
+ const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
+ let holdProgress=false,resolveProgress,progressReply=null;
  let holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,appendReply=null,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
@@ -840,6 +841,7 @@ async function filesSmoke(page){
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
  if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:[{file:"b.png",error:"decode failed"}]};}
+ if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);return progressReply;}
  if(cmd==="cancel_image_operation")return true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="preview_image_file"){if(holdImagePreview)return new Promise(r=>resolveImagePreview=r);return {width:720,height:440,input_bytes:2048,thumbnail:"data:image/png;base64,YQ=="};}
@@ -848,7 +850,7 @@ async function filesSmoke(page){
  if(cmd==="choose_images"){if(failChoose)throw Error("Picker response lost");chosen=true;return {files:[{path:"new.png"}],token:"2"};}
  if(cmd==="process_images"){if(holdProcess)return new Promise(r=>resolveProcess=r);return {saved:["output.png"],sizes:[{input_bytes:2048,output_bytes:1024,width:640,height:320}],failed:[],cancelled:false,token:args.operationId};}
  }}}};
- new Function("window","document",page.js)(window,document);await settle();
+ new Function("window","document","setInterval",page.js)(window,document,fn=>intervals.push(fn));await settle();
  ensure(nodes.get("width").disabled&&nodes.get("height").disabled,"conversion implicitly resized input by default");
  const previewButton=()=>nodes.get("files").children[0].children.find(b=>b.textContent==="Preview");
  await previewButton().click();await settle();ensure(!nodes.get("image-preview").hidden&&nodes.get("image-preview-info").textContent.includes("720 × 440")&&nodes.get("image-preview-photo").src.startsWith("data:image/png;base64,"),"image preview missing thumbnail and original dimensions");
@@ -929,9 +931,15 @@ async function filesSmoke(page){
  const processing=nodes.get("form").events.submit({preventDefault(){}});await settle();
  const active=calls.filter(c=>c.cmd==="process_images").at(-1).args;
  ensure(!nodes.get("cancel-operation").disabled&&nodes.get("controls").disabled,"cancel unavailable during processing");
+ progressReply={phase:"convert",completed:1,total:2,cancelled:false};await intervals[0]();await settle();
+ ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress").value===1&&nodes.get("job-progress").max===2&&nodes.get("job-progress-label").textContent.includes("1/2"),"native progress not displayed");
+ ensure(calls.some(c=>c.cmd==="image_operation_progress"&&c.args.operationId===active.operationId),"progress queried wrong operation");
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
+ holdProgress=true;const lateProgress=intervals[0]();await settle();
  resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null});await processing;await settle();holdProcess=false;
+ resolveProgress({phase:"convert",completed:2,total:2,cancelled:true});await lateProgress;holdProgress=false;await settle();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent==="","late progress replaced completed operation state");
  ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
  ensure(nodes.get("output").children[0].children.slice(1).every(b=>b.disabled),"unbound output still offered actions");
  ensure(nodes.get("output").children[0].children[0].textContent.includes("100.0% larger")&&!nodes.get("output").children[0].children[0].textContent.includes("×"),"larger PDF output mislabeled as compression or image dimensions");

@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null,outputEpoch=0;
-let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false,previewEpoch=0;
+let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false,previewEpoch=0,progressPolling=false;
 function status(message){statusMessage=message;if(!document.hidden)$("status").textContent=message;}
 function updateControls(){
  $("controls").disabled=busy||document.hidden;
@@ -10,11 +10,26 @@ function updateControls(){
  $("copy-ocr").disabled=document.hidden||ocrToken===null||!$("ocr-result").value.trim();
  $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
 }
+function clearProgress(){$("job-progress").hidden=true;$("job-progress-label").textContent="";}
+async function pollProgress(){
+ const id=activeJob,epoch=viewEpoch;if(id===null||progressPolling||document.hidden)return;
+ progressPolling=true;
+ try{
+  const result=await invoke("image_operation_progress",{operationId:id});
+  if(activeJob!==id||epoch!==viewEpoch||document.hidden)return;
+  const labels={choose_folder:"Choose output folder",prepare_pdf:"Processing PDF pages",save_pdf:"Saving PDF",convert:"Converting images",ocr:"Recognizing images"};
+  if(!result||!labels[result.phase]||!Number.isInteger(result.total)||result.total<1||result.total>20||!Number.isInteger(result.completed)||result.completed<0||result.completed>result.total)return;
+  $("job-progress").max=result.total;$("job-progress").value=result.completed;$("job-progress").hidden=false;
+  $("job-progress-label").textContent=(result.cancelled?"Cancellation requested · ":"")+labels[result.phase]+" · "+result.completed+"/"+result.total;
+ }catch(_){/* Progress is optional; the operation's final result is authoritative. */}
+ finally{progressPolling=false;}
+}
+setInterval(pollProgress,500);
 async function job(work){
  const id=expected()+":"+(++jobCounter);
- activeJob=id;cancelPending=false;updateControls();
+ activeJob=id;cancelPending=false;clearProgress();updateControls();
  try{return await work(id);}
- finally{activeJob=null;cancelPending=false;updateControls();}
+ finally{activeJob=null;cancelPending=false;clearProgress();updateControls();}
 }
 $("cancel-operation").addEventListener("click",async()=>{
  const id=activeJob;
@@ -181,7 +196,7 @@ $("copy-ocr").addEventListener("click",()=>run(async()=>{
 // Recreating the DOM revokes detached controls without restarting a job or
 // rotating the native batch revision (which would discard completed output).
 document.addEventListener("visibilitychange",()=>{
- viewEpoch++;closePreview();
+ viewEpoch++;closePreview();clearProgress();
  renderSelection();renderOutput();renderOcr();
  $("status").textContent=document.hidden?"Image tools hidden":statusMessage;
  updateControls();
