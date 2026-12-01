@@ -36,7 +36,7 @@ pub fn install(app:&tauri::AppHandle)->tauri::Result<()>{
                     let state=app.state::<crate::selection::SelectionState>();
                     state.toggle();
                 }
-                "quit"=>crate::quit(app.clone()),
+                "quit"=>crate::quit_at(app.clone()),
                 _=>{}
             }
         }).build(app)?;

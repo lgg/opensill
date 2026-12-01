@@ -41,16 +41,21 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
 #[tauri::command]
-fn set_selection_enabled(state: tauri::State<'_, selection::SelectionState>, enabled: bool) { state.set_enabled(enabled); }
+fn set_selection_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, selection::SelectionState>, enabled: bool)->Result<(),String>{
+    panel_context::require_widget(&app,&window,|_|true)?;state.set_enabled(enabled);Ok(())
+}
 
 #[tauri::command]
-fn refresh_context(state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>) { state.refresh();selected.invalidate(); }
+fn refresh_context(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,selected:tauri::State<'_,selection::SelectionState>)->Result<(),String>{
+    require_recovery_panel(&app,&window)?;state.refresh();selected.invalidate();Ok(())
+}
 #[tauri::command]
-fn clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>) -> bool { state.enabled() }
+fn clipboard_enabled(window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;Ok(state.enabled())}
 #[tauri::command]
-async fn set_clipboard_enabled(state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool)->Result<(),String> {
+async fn set_clipboard_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, clipboard::ClipboardState>,history:tauri::State<'_,history::History>, enabled: bool)->Result<(),String> {
+    panel_context::require_widget(&app,&window,|_|true)?;
     let state=state.inner().clone();let history=history.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||history.capture_transition(||{state.set_enabled(enabled);Ok(())})).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||history.capture_transition(||{panel_context::require_widget(&app,&window,|_|true)?;state.set_enabled(enabled);Ok(())})).await.map_err(|e|e.to_string())?
 }
 
 /// Native dispatch for built-ins. The webview sends only the reviewed action ID,
@@ -170,9 +175,9 @@ fn local_directory_for(path:&std::path::Path)->Result<std::path::PathBuf,String>
 }
 #[tauri::command]
 async fn reveal_path(app:tauri::AppHandle,window:tauri::WebviewWindow,text:String)->Result<(),String>{
-    require_utility_label(window.label(),"utility-files")?;
+    require_utility(&app,&window,"utility-files")?;
     let monitor=utility::anchor(&app,Some(&window));
-    tauri::async_runtime::spawn_blocking(move||reveal_local(&text,launch::position(&app,monitor))).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{require_utility(&app,&window,"utility-files")?;reveal_local(&text,launch::position(&app,monitor))}).await.map_err(|e|e.to_string())?
 }
 fn reveal_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     let path=existing_local_path(&text)?;
@@ -187,9 +192,10 @@ fn terminal_here_local(text:&str,position:Option<(i32,i32)>)->Result<(),String>{
     launch::powershell(Some(&cwd),&["-NoLogo","-NoProfile"],position)
 }
 #[tauri::command]
-async fn copy_text(window:tauri::WebviewWindow,text: String) -> Result<(), String> {
-    require_utility_label(window.label(),"utility-settings")?;
+async fn copy_text(app:tauri::AppHandle,window:tauri::WebviewWindow,text: String) -> Result<(), String> {
+    require_utility(&app,&window,"utility-settings")?;
     tauri::async_runtime::spawn_blocking(move || {
+        require_utility(&app,&window,"utility-settings")?;
         clipboard_write::text(text)
     }).await.map_err(|e| e.to_string())?
 }
@@ -294,8 +300,18 @@ fn qr_data(window:tauri::WebviewWindow,state: tauri::State<'_, QrPreview>) -> Re
 
 /// Every private utility uses the caller's native label, never a label
 /// supplied by the webview. This is a local IPC boundary, not a sandbox.
-fn require_utility_label(actual:&str,expected:&str)->Result<(),String>{
+pub(crate) fn require_utility_label(actual:&str,expected:&str)->Result<(),String>{
     if actual!=expected{return Err("This command is only available from its own utility window".into());}Ok(())
+}
+pub(crate) fn require_utility(app:&tauri::AppHandle,window:&tauri::WebviewWindow,expected:&str)->Result<(),String>{
+    ensure_running(app)?;require_utility_label(window.label(),expected)?;
+    if !window.is_visible().unwrap_or(false){return Err("Utility window closed or hidden; reopen it and retry".into());}Ok(())
+}
+/// Settings and exit must remain reachable even if display reconciliation or
+/// a context poll failed. Do not require a published interactive panel here.
+fn require_recovery_panel(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->Result<(),String>{
+    ensure_running(app)?;
+    if !window.label().starts_with("panel-")||!window.is_visible().unwrap_or(false){return Err("Only a visible panel can use this control".into());}Ok(())
 }
 #[tauri::command]
 async fn show_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
@@ -373,7 +389,7 @@ async fn history_clear(window:tauri::WebviewWindow,state: tauri::State<'_, histo
     tauri::async_runtime::spawn_blocking(move || h.clear()).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn system_history()->Result<(),String>{input::send(&[0x5b,0x56])}
+fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send(&[0x5b,0x56])}
 
 #[tauri::command]
 async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
@@ -436,14 +452,16 @@ struct SettingsEditor{value:opensill_core::settings::Settings,token:String,persi
 #[derive(Default)]
 struct SettingsSave(utility::Busy);
 #[tauri::command]
-fn get_settings_editor(state:tauri::State<'_,settings::Preferences>)->SettingsEditor{let value=state.get();let token=settings::editor_token(&value);SettingsEditor{value,token,persistence_available:state.persistence_available()}}
+fn get_settings_editor(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<SettingsEditor,String>{require_utility_label(window.label(),"utility-settings")?;let value=state.get();let token=settings::editor_token(&value);Ok(SettingsEditor{value,token,persistence_available:state.persistence_available()})}
 #[tauri::command]
-async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Settings,expected_token:String)->Result<String,String>{
+async fn save_settings(app:tauri::AppHandle,window:tauri::WebviewWindow,value:opensill_core::settings::Settings,expected_token:String)->Result<String,String>{
+    require_utility(&app,&window,"utility-settings")?;
     value.validate()?;
     let lease=app.state::<SettingsSave>().0.acquire()?;
     let clone=app.clone();
     let token=tauri::async_runtime::spawn_blocking(move ||{
         let _lease=lease;
+        require_utility(&clone,&window,"utility-settings")?;
         let prefs=clone.state::<settings::Preferences>();
         let current=prefs.get();
         if settings::editor_token(&current)!=expected_token{return Err("Panel settings changed elsewhere. Reload settings before saving.".to_owned());}
@@ -457,6 +475,7 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
         let newly_registered=!clone.global_shortcut().is_registered(new.as_str());
         if newly_registered{register_shortcut(&clone,&new)?;}
         let result=clone.state::<history::History>().capture_transition_if(capture_changed,||{
+            require_utility(&clone,&window,"utility-settings")?;
             let token=prefs.update_editor(&expected_token,|s|{
                 s.mode=value.mode;s.default_profile=value.default_profile;s.profiles=value.profiles;
                 s.translation_language=value.translation_language;s.browser=value.browser;s.terminal_directory=value.terminal_directory;s.shortener=value.shortener;s.excluded_apps=value.excluded_apps;s.clipboard_on_startup=value.clipboard_on_startup;s.selection_on_startup=value.selection_on_startup;s.disabled_builtin_groups=value.disabled_builtin_groups;s.extra_translation_languages=value.extra_translation_languages;s.shortcut=new.clone();
@@ -477,14 +496,18 @@ async fn save_settings(app:tauri::AppHandle,value:opensill_core::settings::Setti
 }
 #[tauri::command]
 async fn set_panel_source(app:tauri::AppHandle,window:tauri::WebviewWindow,prefer_selection:bool)->Result<(),String>{
+    panel_context::require_widget(&app,&window,|_|true)?;
     let id=window.label().to_owned();
-    if !id.starts_with("panel-"){return Err("Only a panel can change its source".into());}
-    tauri::async_runtime::spawn_blocking(move||app.state::<settings::Preferences>().update(|s|s.set_panel_source(&id,prefer_selection))).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        panel_context::require_widget(&app,&window,|_|true)?;
+        app.state::<settings::Preferences>().update(|s|s.set_panel_source(&id,prefer_selection))
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn display_info(state:tauri::State<'_,displays::DisplayState>)->Vec<displays::DisplayInfo>{state.list()}
+fn display_info(window:tauri::WebviewWindow,state:tauri::State<'_,displays::DisplayState>)->Result<Vec<displays::DisplayInfo>,String>{require_utility_label(window.label(),"utility-settings")?;Ok(state.list())}
 #[tauri::command]
 async fn show_settings(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    require_recovery_panel(&app,&window)?;
     show_settings_at(app,Some(window)).await
 }
 async fn show_settings_at(app:tauri::AppHandle,window:Option<tauri::WebviewWindow>)->Result<(),String>{
@@ -492,6 +515,7 @@ async fn show_settings_at(app:tauri::AppHandle,window:Option<tauri::WebviewWindo
 }
 #[tauri::command]
 async fn show_actions(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    panel_context::require_widget(&app,&window,|_|true)?;
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-actions","actions.html","OpenSill — Custom actions",620.,700.,false)
 }
 #[derive(serde::Serialize)]
@@ -501,18 +525,21 @@ struct ExtensionsEditor{
     token:String,
 }
 #[tauri::command]
-fn get_extensions_editor(state:tauri::State<'_,settings::Preferences>)->ExtensionsEditor{
+fn get_extensions_editor(window:tauri::WebviewWindow,state:tauri::State<'_,settings::Preferences>)->Result<ExtensionsEditor,String>{
+    require_utility_label(window.label(),"utility-actions")?;
     let value=state.shared().0;
-    ExtensionsEditor{actions:value.actions.clone(),plugins:value.plugins.clone(),token:settings::extensions_token(&value)}
+    Ok(ExtensionsEditor{actions:value.actions.clone(),plugins:value.plugins.clone(),token:settings::extensions_token(&value)})
 }
 #[tauri::command]
-async fn save_extensions(app:tauri::AppHandle,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>,expected_token:String)->Result<String,String>{
+async fn save_extensions(app:tauri::AppHandle,window:tauri::WebviewWindow,actions:Vec<opensill_core::actions::Rule>,plugins:Vec<opensill_core::actions::Manifest>,expected_token:String)->Result<String,String>{
+    require_utility(&app,&window,"utility-actions")?;
     tauri::async_runtime::spawn_blocking(move||{
+        require_utility(&app,&window,"utility-actions")?;
         app.state::<settings::Preferences>().update_extensions(&expected_token,actions,plugins)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn system_metrics(state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{state.metrics().ok_or("System metrics not yet available".into())}
+fn system_metrics(window:tauri::WebviewWindow,state:tauri::State<'_,desktop::Desktop>)->Result<desktop::Metrics,String>{require_utility_label(window.label(),"utility-desktop")?;state.metrics().ok_or("System metrics not yet available".into())}
 #[tauri::command]
 async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,expected_pin:Option<String>)->Result<(),String>{
     panel_context::require_desktop_or_widget(&app,&window,|p|p.show_quick_apps)?;
@@ -524,6 +551,7 @@ async fn quick_launch(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String
 }
 #[tauri::command]
 async fn show_desktop(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    panel_context::require_widget(&app,&window,|p|p.show_desktop||p.show_countdown)?;
     utility::show(&app,utility::anchor(&app,Some(&window)),"utility-desktop","desktop.html","OpenSill — Desktop",450.,560.,false)
 }
 fn shortcut_changed(old:&str,new:&str)->Result<bool,String>{
@@ -665,7 +693,7 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
         if !app.dialog().message(question).title(control.name).buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(false);}
         let prefs=app.state::<settings::Preferences>().shared().0;
-        if !prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls were disabled; no shortcut sent".into());}
+        if app.get_webview_window(window.label()).is_none()||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls were disabled; no shortcut sent".into());}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
         input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
         Ok(true)
@@ -682,9 +710,10 @@ fn countdown_stop(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::
     state.stop(&expected_token)
 }
 #[tauri::command]
-fn countdown_status(state:tauri::State<'_,timer::Countdown>)->timer::CountdownStatus{state.status()}
+fn countdown_status(window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>)->Result<timer::CountdownStatus,String>{require_utility_label(window.label(),"utility-desktop")?;Ok(state.status())}
 #[tauri::command]
-fn quit(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
+fn quit(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{require_recovery_panel(&app,&window)?;quit_at(app);Ok(())}
+pub(crate) fn quit_at(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
 
 fn main() {
     // Internal clipboard helper starts before Tauri/WebView2, tray, history or settings.

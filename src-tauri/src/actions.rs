@@ -235,14 +235,17 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
 }
 fn confirm(app:&AppHandle,text:&str)->Result<bool,String>{crate::confirm_native(app,"OpenSill — custom action",text)}
 #[tauri::command]
-pub async fn import_manifest(app:AppHandle)->Result<Option<Manifest>,String>{
+pub async fn import_manifest(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<Manifest>,String>{
+    crate::require_utility(&app,&window,"utility-actions")?;
     tauri::async_runtime::spawn_blocking(move||{
+        crate::require_utility(&app,&window,"utility-actions")?;
         let Some(path)=app.dialog().file().add_filter("OpenSill plugin manifest",&["json"]).blocking_pick_file()else{return Ok(None);};
         let path=path.into_path().map_err(|e|e.to_string())?;
         if !crate::local_path::existing(&path)||!path.is_file(){return Err("Choose a local manifest file".into());}
         if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>MANIFEST_LIMIT as u64{return Err("Manifest too large".into());}
         let raw={use std::io::Read;let mut data=Vec::new();std::fs::File::open(path).map_err(|e|e.to_string())?.take(MANIFEST_LIMIT as u64+1).read_to_end(&mut data).map_err(|e|e.to_string())?;if data.len()>MANIFEST_LIMIT{return Err("Manifest too large".into());}data};
         let plugin:Manifest=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;plugin.validate_authoring()?;
+        crate::require_utility(&app,&window,"utility-actions")?;
         Ok(Some(plugin)) // Preview in settings; no automatic execution or install.
     }).await.map_err(|e|e.to_string())?
 }
@@ -266,7 +269,7 @@ pub(crate) fn show_result(app:&AppHandle,monitor:Option<tauri::window::Monitor>,
 }
 
 #[tauri::command]
-pub fn validate_rule(rule:Rule)->Result<(),String>{rule.validate_authoring()}
+pub fn validate_rule(window:tauri::WebviewWindow,rule:Rule)->Result<(),String>{crate::require_utility_label(window.label(),"utility-actions")?;rule.validate_authoring()}
 // Export only a manifest the importer can read. Prefer readable JSON,
 // but preserve round-trip compatibility for large manifests that fit compactly.
 fn encode_manifest(manifest:&Manifest)->Result<Vec<u8>,String>{
@@ -278,8 +281,10 @@ fn encode_manifest(manifest:&Manifest)->Result<Vec<u8>,String>{
     Ok(compact)
 }
 #[tauri::command]
-pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,String>{
+pub async fn export_manifest(app:AppHandle,window:tauri::WebviewWindow,manifest:Manifest)->Result<bool,String>{
+    crate::require_utility(&app,&window,"utility-actions")?;
     tauri::async_runtime::spawn_blocking(move||{
+        crate::require_utility(&app,&window,"utility-actions")?;
         use std::io::Write;
         let bytes=encode_manifest(&manifest)?;
         let Some(path)=app.dialog().file().set_file_name(format!("{}.json",manifest.id)).add_filter("OpenSill manifest",&["json"]).blocking_save_file()else{return Ok(false);};
@@ -293,6 +298,7 @@ pub async fn export_manifest(app:AppHandle,manifest:Manifest)->Result<bool,Strin
         let mut file=tempfile::NamedTempFile::new_in(&resolved).map_err(|e|e.to_string())?;
         file.write_all(&bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
         if crate::local_path::checked_directory(parent)?!=reviewed||crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Manifest output directory changed; choose it again".into());}
+        crate::require_utility(&app,&window,"utility-actions")?;
         file.persist_noclobber(target).map_err(|e|e.error.to_string())?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }

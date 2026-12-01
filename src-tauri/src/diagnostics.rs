@@ -11,16 +11,17 @@ pub struct Report{
     selection_status:&'static str,history_enabled:bool,history_available:bool,metrics:Option<crate::desktop::Metrics>,
 }
 #[tauri::command]
-pub fn diagnostics(app:AppHandle)->Report{
+pub fn diagnostics(app:AppHandle,window:tauri::WebviewWindow)->Result<Report,String>{
+    crate::require_utility_label(window.label(),"utility-settings")?;
     let selection=app.state::<crate::selection::SelectionState>();
     let monitors=app.state::<crate::displays::DisplayState>().list().into_iter().map(|d|Monitor{
         x:d.x,y:d.y,width:d.width,height:d.height,work_x:d.work_x,work_y:d.work_y,work_width:d.work_width,work_height:d.work_height,scale:d.scale,focused:d.focused,
         status:if d.panel_status.starts_with("error:"){"error".into()}else{d.panel_status}
     }).collect();
-    Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
+    Ok(Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
         monitors,settings_available:app.state::<crate::settings::Preferences>().persistence_available(),clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(app.state::<crate::settings::Preferences>().shared().0.capture_policy()),
         selection_enabled:selection.enabled(),selection_status:selection.status(),
         history_enabled:app.state::<crate::history::History>().enabled(),
         history_available:app.state::<crate::history::History>().available(),
-        metrics:app.state::<crate::desktop::Desktop>().metrics()}
+        metrics:app.state::<crate::desktop::Desktop>().metrics()})
 }

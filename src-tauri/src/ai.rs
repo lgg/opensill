@@ -84,10 +84,13 @@ pub async fn show_ai_with_instruction(app:AppHandle,monitor:Option<tauri::window
 /// or disabled. Focusing an existing editor must not overwrite its draft.
 #[tauri::command]
 pub async fn show_ai_settings(app:AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
+    let label=window.label();if !matches!(label,"utility-settings"|"utility-desktop"){return Err("Open AI tools from Settings or Desktop".into());}
+    crate::require_utility(&app,&window,label)?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::require_utility(&app,&window,window.label())?;
         if app.get_webview_window("utility-ai").is_none(){app.state::<AiState>().clear();}
         crate::utility::show(&app,monitor,"utility-ai","ai.html","OpenSill — AI",650.,740.,false)
     }).await.map_err(|e|e.to_string())?
@@ -190,7 +193,7 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
 }
 
 #[tauri::command]
-pub fn get_ai_config(state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->AiConfig{let s=state.get();provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai)}
+pub fn get_ai_config(window:tauri::WebviewWindow,state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->Result<AiConfig,String>{crate::require_utility_label(window.label(),"utility-ai")?;let s=state.get();Ok(provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai))}
 #[tauri::command]
 pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
     if window.label()!="utility-ai"{return Err("Only the AI editor can save provider settings".into());}

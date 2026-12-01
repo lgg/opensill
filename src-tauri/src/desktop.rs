@@ -60,26 +60,32 @@ fn local_exe(path:&std::path::Path)->bool{
     crate::local_path::executable_directory(path).is_ok()
 }
 #[tauri::command]
-pub fn quick_apps(app:AppHandle)->QuickAppsView{
+pub fn quick_apps(app:AppHandle,window:tauri::WebviewWindow)->Result<QuickAppsView,String>{
+    crate::require_utility_label(window.label(),"utility-desktop")?;
     let prefs=app.state::<crate::settings::Preferences>().shared().0;
-    QuickAppsView{token:review_token(&prefs.quick_apps),items:prefs.quick_apps.iter().map(|item|QuickAppView{item:item.clone(),review_token:review_token(item)}).collect()}
+    Ok(QuickAppsView{token:review_token(&prefs.quick_apps),items:prefs.quick_apps.iter().map(|item|QuickAppView{item:item.clone(),review_token:review_token(item)}).collect()})
 }
 #[tauri::command]
-pub async fn choose_quick_app(app:AppHandle)->Result<Option<String>,String>{
+pub async fn choose_quick_app(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<String>,String>{
+    crate::require_utility(&app,&window,"utility-desktop")?;
     tauri::async_runtime::spawn_blocking(move||{
+        crate::require_utility(&app,&window,"utility-desktop")?;
         let Some(p)=app.dialog().file().add_filter("Windows executable",&["exe"]).blocking_pick_file()else{return Ok(None);};
         let path=p.into_path().map_err(|e|e.to_string())?;
         if !local_exe(&path){return Err("Choose a local executable".into());}
-        Ok(Some(path.to_string_lossy().into_owned()))
+        crate::require_utility(&app,&window,"utility-desktop")?;
+        Ok(Some(path.to_str().ok_or("Unsupported executable path encoding")?.to_owned()))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn add_quick_app(app:AppHandle,name:String,executable:String,expected_list:String)->Result<(),String>{
+pub async fn add_quick_app(app:AppHandle,window:tauri::WebviewWindow,name:String,executable:String,expected_list:String)->Result<(),String>{
+    crate::require_utility(&app,&window,"utility-desktop")?;
     tauri::async_runtime::spawn_blocking(move||{
         use sha2::{Sha256,Digest};
         if !local_exe(std::path::Path::new(&executable)){return Err("Executable not found or unsupported".into());}
         let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
         let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};item.validate()?;
+        crate::require_utility(&app,&window,"utility-desktop")?;
         app.state::<crate::settings::Preferences>().try_update(|s|{
             check_list(&s.quick_apps,&expected_list)?;
             if let Some(old)=s.quick_apps.iter_mut().find(|a|a.id==item.id){*old=item;}else{s.quick_apps.push(item);}
@@ -88,17 +94,20 @@ pub async fn add_quick_app(app:AppHandle,name:String,executable:String,expected_
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn remove_quick_app(app:AppHandle,id:String,expected_list:String)->Result<(),String>{
+pub async fn remove_quick_app(app:AppHandle,window:tauri::WebviewWindow,id:String,expected_list:String)->Result<(),String>{
+    crate::require_utility(&app,&window,"utility-desktop")?;
     tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{
+        crate::require_utility(&app,&window,"utility-desktop")?;
         check_list(&s.quick_apps,&expected_list)?;
         let i=s.quick_apps.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
         s.quick_apps.remove(i);Ok(())
     })).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub async fn move_quick_app(app:AppHandle,id:String,direction:i8,expected_list:String)->Result<(),String>{
+pub async fn move_quick_app(app:AppHandle,window:tauri::WebviewWindow,id:String,direction:i8,expected_list:String)->Result<(),String>{
+    crate::require_utility(&app,&window,"utility-desktop")?;
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}
-    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{check_list(&s.quick_apps,&expected_list)?;move_pin(&mut s.quick_apps,&id,direction)})).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::settings::Preferences>().try_update(|s|{crate::require_utility(&app,&window,"utility-desktop")?;check_list(&s.quick_apps,&expected_list)?;move_pin(&mut s.quick_apps,&id,direction)})).await.map_err(|e|e.to_string())?
 }
 fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
     if !matches!(direction,-1|1){return Err("Invalid move direction".into());}

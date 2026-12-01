@@ -202,12 +202,14 @@ pub fn validate_path_edits(current:&Settings,proposed:&Settings)->Result<(),Stri
     Ok(())
 }
 #[tauri::command]
-pub async fn choose_setting_path(app:tauri::AppHandle,kind:String)->Result<Option<String>,String>{
+pub async fn choose_setting_path(app:tauri::AppHandle,window:tauri::WebviewWindow,kind:String)->Result<Option<String>,String>{
+    crate::require_utility(&app,&window,"utility-settings")?;
     use tauri::Manager;
     use tauri_plugin_dialog::DialogExt;
     let lease=app.state::<crate::SettingsSave>().0.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::require_utility(&app,&window,"utility-settings")?;
         let picked=match kind.as_str(){
             "browser"=>app.dialog().file().add_filter("Windows executable",&["exe"]).blocking_pick_file(),
             "terminal_directory"=>app.dialog().file().blocking_pick_folder(),
@@ -219,6 +221,7 @@ pub async fn choose_setting_path(app:tauri::AppHandle,kind:String)->Result<Optio
         else if !crate::local_path::existing(&path)||!path.is_dir(){return Err("Choose an existing local directory".into());}
         let value=path.to_str().ok_or("Unsupported path encoding")?;
         if value.len()>1024||value.chars().any(char::is_control){return Err("Path is too long or contains control characters".into());}
+        crate::require_utility(&app,&window,"utility-settings")?;
         Ok(Some(value.to_owned()))
     }).await.map_err(|e|e.to_string())?
 }
