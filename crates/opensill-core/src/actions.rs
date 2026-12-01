@@ -69,15 +69,16 @@ fn executable_syntax(value:&str)->bool{
             !["COM","LPT"].iter().any(|prefix|stem.strip_prefix(*prefix).is_some_and(|suffix|matches!(suffix,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")))
     })
 }
-fn input_available(action:&Action,text:&str,paths:&[String])->bool{
+fn input_available(action:&Action,text:&str,paths:&[String],executable:&str)->bool{
     if requires_single_path(action)&&paths.len()!=1{return false;}
     match action{
         Action::Ai{instruction}=>!text.trim().is_empty()&&!instruction.trim().is_empty()&&payload_fits(text,&[],64*1024),
-        Action::Http{..}=>payload_fits(text,paths,64*1024),
-        Action::Rpc{executable,..}=>executable_syntax(executable)&&payload_fits(text,paths,64*1024),
-        Action::Url{..}=>payload_fits(text,paths,8000),
-        Action::Copy{..}=>payload_fits(text,paths,64*1024),
-        Action::Program{executable,args}=>executable_syntax(executable)&&(args.is_empty()||payload_fits(text,paths,64*1024)),
+        Action::Http{url,method}=>http_destination(url,*method,text,paths).is_ok(),
+        Action::Rpc{executable,args,..}=>executable_syntax(executable)&&args.iter().all(|arg|crate::reviewable_confirmation(arg))&&payload_fits(text,paths,64*1024),
+        Action::Url{template}=>reviewed_url(template,text,paths).is_ok(),
+        Action::Copy{template}=>payload_fits(text,paths,64*1024)&&expand(template,text,paths,128*1024).is_ok_and(|value|!value.is_empty()),
+        Action::Program{executable,args}=>executable_syntax(executable)&&(args.is_empty()||payload_fits(text,paths,64*1024)&&program_arguments(args,text,paths).is_ok()),
+        Action::Shortcut{..}=>!executable.is_empty()&&crate::reviewable_confirmation(executable),
         _=>true,
     }
 }
@@ -103,6 +104,7 @@ impl Rule{
     }
     pub fn validate_authoring(&self)->Result<(),String>{
         self.validate()?;
+        if self.name.chars().any(crate::hidden_review_char){return Err("Action name contains hidden or ambiguous characters".into());}
         match &self.action{
             Action::Program{executable,..}|Action::Rpc{executable,..} if !executable_syntax(executable)=>Err("Choose an unambiguous absolute Windows .exe path, not a command, UNC path or device".into()),
             _=>Ok(())
@@ -117,10 +119,11 @@ impl Rule{
         self.matches_with_facts(c,compiled,files,InputFacts::default())
     }
     pub fn matches_with_facts(&self,c:&Context<'_>,compiled:Option<&Regex>,files:&[String],facts:InputFacts)->bool{
-        if !self.enabled{return false;}
+        if !self.enabled||self.name.chars().any(crate::hidden_review_char){return false;}
         let paths=effective_paths(c.text,c.kind,files);
-        if !input_available(&self.action,c.text,&paths){return false;}
-        match &self.trigger{
+        // Cheap condition checks precede potentially expensive expansion or
+        // URL encoding. The desktop caches this result across all panels.
+        let triggered=match &self.trigger{
             Trigger::Always=>true,Trigger::Kind{kind}=>*kind==c.kind,
             Trigger::TextRegex{..}=>!c.text.is_empty()&&compiled.is_some_and(|r|r.is_match(c.text)),
             Trigger::Application{executable}=>!c.executable.is_empty()&&executable.eq_ignore_ascii_case(c.executable),
@@ -129,7 +132,8 @@ impl Rule{
             Trigger::HasImage=>facts.image&&facts.source==Some(InputSource::Clipboard),
             Trigger::Source{source}=>facts.source==Some(*source)
                 &&(c.kind!=ContextKind::Empty||!paths.is_empty()||facts.image)
-        }
+        };
+        triggered&&input_available(&self.action,c.text,&paths,c.executable)
     }
 }
 impl Manifest{
@@ -188,6 +192,14 @@ pub fn render_url_files(template:&str,text:&str,files:&[String])->Result<String,
     if url::Url::parse(&rendered).map_err(|e|e.to_string())?.origin()!=origin{return Err("Rendered URL changed its destination".into());}
     Ok(rendered)
 }
+/// Exact native approval text and destination, shared by matching, preview
+/// and dispatch. A URL too long for the native dialog is not actionable.
+pub fn reviewed_url(template:&str,text:&str,files:&[String])->Result<(String,String),String>{
+    let url=render_url_files(template,text,files)?;
+    let preview=format!("Open this URL?\n{url}");
+    if !crate::reviewable_confirmation(&preview)||preview.encode_utf16().count()>3000||preview.lines().count()>32{return Err("URL is too long or ambiguous for native review".into());}
+    Ok((url,preview))
+}
 pub fn substitute(template:&str,text:&str)->Result<String,String>{
     if text.len()>64*1024{return Err("Selection too long".into());}
     expand(template,text,&[],128*1024)
@@ -217,9 +229,9 @@ mod tests{
 }
 
 pub fn http_url(value:&str)->Result<url::Url,String>{
-    if value.len()>4096||value.chars().any(char::is_control){return Err("Invalid HTTP URL".into());}
+    if value.len()>4096||value.chars().any(|c|c.is_control()||crate::hidden_review_char(c)){return Err("Invalid HTTP URL".into());}
     let (_,rest)=value.split_once("://").ok_or("HTTP action needs an explicit HTTP(S) authority")?;
-    if rest.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty())||value.contains('\\'){return Err("Invalid HTTP authority".into());}
+    if rest.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty()||s.contains('@'))||value.contains('\\'){return Err("Invalid HTTP authority or credentials".into());}
     let u=url::Url::parse(value).map_err(|e|e.to_string())?;
     let loopback=matches!(u.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
     if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||u.host_str().is_none()||!u.username().is_empty()||u.password().is_some()||u.fragment().is_some(){return Err("HTTP actions require HTTPS or loopback HTTP, without credentials or fragment".into());}
@@ -275,7 +287,7 @@ pub fn preview_rule(rule:&Rule,sample:&RuleSample)->Result<RulePreview,String>{
     if !matches{return Ok(RulePreview{kind,matches,message:if rule.enabled{"Condition or required input does not match"}else{"Action is disabled"}.into(),plan:None});}
     let text=&sample.text;let paths=effective_paths(text,kind,&sample.files);let files=paths.as_ref();
     let plan=match &rule.action{
-        Action::Url{template}=>json!({"url":render_url_files(template,text,files)?}),
+        Action::Url{template}=>json!({"url":reviewed_url(template,text,files)?.0}),
         Action::Copy{template}=>json!({"text":expand(template,text,files,128*1024)?}),
         Action::Program{executable,args}=>json!({"executable":executable,"args":program_arguments(args,text,files)?}),
         Action::PowerShell{template}=>json!({"command":template}),
@@ -544,5 +556,42 @@ mod executable_authoring_tests{
         assert!(plugin.validate().is_ok());assert!(plugin.validate_authoring().is_err());
         assert!(validate_active_catalog(&[],&[plugin.clone()]).is_ok());
         plugin.enabled=true;assert!(validate_active_catalog(&[],&[plugin]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod exact_eligibility_tests{
+    use super::*;
+    fn matches(action:Action,text:&str,executable:&str)->bool{
+        let rule=Rule{id:"r".into(),name:"R".into(),enabled:true,trigger:Trigger::Always,action};
+        rule.matches(&Context{text,kind:crate::classify(text),executable})
+    }
+    #[test]fn url_buttons_respect_actual_encoding_and_native_review(){
+        let action=Action::Url{template:"https://example.org/{selection}".into()};
+        assert!(matches(action.clone(),"hello","editor.exe"));
+        assert!(!matches(action.clone(),"..","editor.exe"));
+        assert!(!matches(action,&"я".repeat(600),"editor.exe"));
+        let (url,approval)=reviewed_url("https://example.org/?q={selection}","a&b",&[]).unwrap();
+        assert_eq!(url,"https://example.org/?q=a%26b");assert!(approval.ends_with(&url));
+    }
+    #[test]fn get_encoding_and_argument_preflight_match_dispatch(){
+        let text="я".repeat(6000);
+        let get=Action::Http{url:"https://example.org".into(),method:HttpMethod::Get};
+        assert!(!matches(get,&text,"editor.exe"));
+        assert!(matches(Action::Http{url:"https://example.org".into(),method:HttpMethod::Post},&text,"editor.exe"));
+        let program=Action::Program{executable:"C:/app.exe".into(),args:vec!["{selection}".into()]};
+        assert!(!matches(program.clone(),"a\u{202e}b","editor.exe"));assert!(matches(program,"hello","editor.exe"));
+        assert!(!matches(Action::Shortcut{chord:"Ctrl+Alt+M".into()},"hello",""));
+    }
+    #[test]fn dynamic_copy_with_no_output_and_hidden_names_are_not_actions(){
+        let action=Action::Copy{template:"{selection}".into()};
+        assert!(!matches(action.clone(),"","editor.exe"));assert!(matches(action.clone(),"hello","editor.exe"));
+        let rule=Rule{id:"r".into(),name:"Bad\u{202e}label".into(),enabled:true,trigger:Trigger::Always,action};
+        assert!(rule.validate().is_ok());assert!(rule.validate_authoring().is_err());
+        assert!(!rule.matches(&Context{text:"hello",kind:ContextKind::Text,executable:"editor.exe"}));
+    }
+    #[test]fn http_authority_rejects_empty_userinfo_and_hidden_controls(){
+        for value in ["https://@example.org","https://:@example.org","https://example.org/a\u{202e}b"]{assert!(http_url(value).is_err());}
+        assert!(http_url("https://example.org/a@b").is_ok());
     }
 }

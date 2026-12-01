@@ -196,8 +196,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
             review.check(&app,&window)?;
             match action{
                 Action::Url{template}=>{
-                    let url=actions::render_url_files(&template,&text,&files)?;
-                    if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok("Cancelled".into());}
+                    let (url,approval)=actions::reviewed_url(&template,&text,&files)?;
+                    if !confirm(&app,&approval)?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
                     let browser=review.environment.browser.clone();
                     crate::open_browser(url,&browser,crate::launch::position(&app,monitor),move||review.check(&app,&window))?;
@@ -205,6 +205,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
+                    if result.is_empty(){return Err("Custom copy action has no output".into());}
                     let _lease=app.state::<crate::ActionResult>().1.acquire()?;
                     publish_reviewed_text(&app,&window,monitor,result,clipboard_version,&review)
                 }

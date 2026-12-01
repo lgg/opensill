@@ -26,7 +26,7 @@ pub fn endpoint(config:&AiConfig)->Result<Url,String>{
     if config.endpoint.len()>2048||config.endpoint.chars().any(|c|c.is_control()||crate::hidden_review_char(c)){return Err("Invalid endpoint length or control character".into());}
     let input=config.endpoint.trim();
     let (_,authority)=input.split_once("://").ok_or("Endpoint needs an explicit HTTP(S) authority")?;
-    if authority.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty())||input.contains('\\'){return Err("Invalid endpoint authority".into());}
+    if authority.split(['/', '?', '#']).next().is_none_or(|s|s.is_empty()||s.contains('@'))||input.contains('\\'){return Err("Invalid endpoint authority or credentials".into());}
     let mut url=Url::parse(input).map_err(|e|e.to_string())?;
     let host=url.host_str().ok_or("Endpoint needs a hostname")?;
     let loopback=matches!(host,"localhost"|"127.0.0.1"|"[::1]"|"::1");
@@ -195,5 +195,16 @@ mod text_only_tests{
         let c=AiConfig{model:"test".into(),..Default::default()};
         assert!(request(&c,"Rewrite","a\0b").is_err());
         assert!(request(&c,"Rewrite\0now","text").is_err());
+    }
+}
+
+#[cfg(test)]
+mod credential_authority_tests{
+    use super::*;
+    #[test]fn ai_endpoint_rejects_empty_userinfo(){
+        for value in ["https://@example.org/v1","https://:@example.org/v1","http://@localhost:11434/v1"]{
+            let config=AiConfig{endpoint:value.into(),..Default::default()};assert!(endpoint(&config).is_err(),"{value}");
+        }
+        let config=AiConfig{endpoint:"https://example.org/team@name/v1".into(),..Default::default()};assert!(endpoint(&config).is_ok());
     }
 }
