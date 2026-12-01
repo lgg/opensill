@@ -179,7 +179,7 @@ async function panelSmoke(page){
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"}];
  const context={context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
- const responses={panel_context:context,run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
+ const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
@@ -223,9 +223,14 @@ async function panelSmoke(page){
  ensure(!calls.some(c=>c.cmd==="ai_run"),"code review made an AI request without separate approval");
  await click("Custom rule");ensure(calls.some(c=>c.cmd==="run_action"&&c.args.expectedContext==="developer"&&c.args.key==="custom:rule"),"custom rule lost reviewed context");
  ensure(calls.filter(c=>c.cmd==="run_action").every(c=>Object.keys(c.args).sort().join(",")==="expectedContext,expectedVersion,key"),"custom action trusted webview-supplied selection or target");
+ ensure(nodes.get("status").textContent==="Result copied to clipboard","custom action result discarded");
  const customVersion=calls.filter(c=>c.cmd==="run_action").at(-1).args.expectedVersion;
  ensure(customVersion?.sequence===123&&customVersion.owner==="ab","custom action lost observed clipboard version");
- responses.validate_panel_context={sequence:999,owner:"cd"};await click("Custom rule");
+ responses.validate_panel_context={sequence:999,owner:"cd"};responses.run_action="Clipboard changed or unavailable; result opened for manual copy";await click("Custom rule");
+ ensure(nodes.get("status").textContent.includes("manual copy"),"custom copy fallback status missing");
+ responses.run_action="Cancelled";await click("Custom rule");ensure(nodes.get("status").textContent==="Cancelled","custom cancellation falsely appeared successful");
+ responses.run_action=null;await click("Custom rule");ensure(nodes.get("status").textContent.includes("result unavailable"),"unknown custom action response appeared successful");
+ responses.run_action="Result copied to clipboard";
  ensure(calls.filter(c=>c.cmd==="run_action").at(-1).args.expectedVersion===null,"custom action accepted changed clipboard version");
  responses.validate_panel_context={sequence:123,owner:"ab"};
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();

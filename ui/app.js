@@ -128,7 +128,11 @@ function render() {
   if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
   const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
   const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
-  for(const a of customActions){button(a.name,baseline=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)}),a.key);}
+  for(const a of customActions){button(a.name,async baseline=>{
+    const epoch=interactionEpoch;
+    const status=await invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)});
+    if(liveInteraction(epoch)){if(typeof status!=="string"||!status)throw Error("Custom action result unavailable");$("status").textContent=status;}
+  },a.key);}
   for(const a of builtinActions){
     button(a.label,async baseline=>{
       const epoch=interactionEpoch;

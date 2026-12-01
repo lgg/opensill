@@ -136,7 +136,7 @@ impl ReviewGuard{
     }
 }
 #[tauri::command]
-pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String,expected_version:Option<crate::clipboard::Version>)->Result<(),String>{
+pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,expected_context:String,expected_version:Option<crate::clipboard::Version>)->Result<String,String>{
     let monitor=crate::utility::anchor(&app,Some(&window));
     let mut review=ReviewGuard::new(&app,window.label(),key.clone());
     let baseline=crate::clipboard::version();
@@ -162,8 +162,8 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
     // Reserve the shared result channel before external side effects start.
     let result_lease=if matches!(&r.action,Action::Http{..}|Action::Rpc{..}){Some(app.state::<crate::ActionResult>().1.acquire()?)}else{None};
     match r.action{
-        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction,Some((window,review))).await,
-        Action::PowerShell{template}=>crate::confirm_terminal_reviewed(app,window,template,target_token,Some(review)).await.map(|_|()),
+        Action::Ai{instruction}=>crate::ai::show_ai_with_instruction(app,monitor,text,instruction,Some((window,review))).await.map(|_|"AI editor opened".into()),
+        Action::PowerShell{template}=>crate::confirm_terminal_reviewed(app,window,template,target_token,Some(review)).await.map(|ran|if ran{"PowerShell launched".into()}else{"Cancelled".into()}),
         action=>tauri::async_runtime::spawn_blocking(move||{
             let _result_lease=result_lease;
             let current_version=crate::panel_context::validate_panel_context(app.clone(),window.clone(),expected_context)?;
@@ -177,22 +177,23 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
             match action{
                 Action::Url{template}=>{
                     let url=actions::render_url_files(&template,&text,&files)?;
-                    if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok(());}
+                    if !confirm(&app,&format!("Open this URL?\n{url}"))?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
                     let browser=review.environment.browser.clone();
-                    crate::open_browser(url,&browser,crate::launch::position(&app,monitor),move||review.check(&app,&window))
+                    crate::open_browser(url,&browser,crate::launch::position(&app,monitor),move||review.check(&app,&window))?;
+                    Ok("Opened URL".into())
                 }
                 Action::Copy{template}=>{
                     let result=actions::expand(&template,&text,&files,128*1024)?;
                     let _lease=app.state::<crate::ActionResult>().1.acquire()?;
-                    publish_reviewed_text(&app,&window,monitor,result,clipboard_version,&review).map(|_|())
+                    publish_reviewed_text(&app,&window,monitor,result,clipboard_version,&review)
                 }
                 Action::Http{url,method}=>{
                     use std::time::Duration;
                     let configured=actions::http_url(&url)?;
                     let approval=http_approval(&configured,method,text.len(),files.len());
                     let url=actions::http_destination(&url,method,&text,&files)?;
-                    if !confirm(&app,&approval)?{return Ok(());}
+                    if !confirm(&app,&approval)?{return Ok("Cancelled".into());}
                     let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
                     let builder=reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
                     let client=if local{builder.no_proxy()}else{builder}.build().map_err(|_|"HTTP client unavailable")?;
@@ -202,28 +203,29 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     if !res.status().is_success(){return Err(format!("HTTP {}",res.status().as_u16()));}
                     let data=crate::net_response::read_checked(res,256*1024,||review.check(&app,&window))?;
                     review.check(&app,&window)?;
-                    show_result(&app,monitor,decode_http_text(data)?)
+                    show_result(&app,monitor,decode_http_text(data)?)?;Ok("HTTP result opened for manual copy".into())
                 }
                 Action::Shortcut{chord}=>{
                     let keys=actions::parse_chord(&chord)?;
                     let (target,pid)=exact_target.ok_or("No target window")?;
                     if !crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-                    if !confirm(&app,&format!("Send {chord} to {executable}?\nThe original target window must still be available."))?{return Ok(());}
+                    if !confirm(&app,&format!("Send {chord} to {executable}?\nThe original target window must still be available."))?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
                     // Confirmation can change foreground: never send to an unrelated app.
                     if crate::foreground::window_pid(target)!=Some(pid)||!crate::foreground::restore_target(target)||!crate::foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target application lost focus".into());}
-                    crate::input::send_to_target_checked(&keys,target,pid,||review.check(&app,&window).is_ok()&&crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable))
+                    crate::input::send_to_target_checked(&keys,target,pid,||review.check(&app,&window).is_ok()&&crate::foreground::window_executable(target).eq_ignore_ascii_case(&executable))?;
+                    Ok("Shortcut sent to reviewed application".into())
                 }
                 Action::Rpc{executable:program,args,method}=>{
                     if !opensill_core::reviewable_confirmation(&program)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Plugin executable or arguments contain hidden or ambiguous characters".into());}
                     let reviewed=crate::local_path::approve_executable(std::path::Path::new(&program))?;
                     let preview=format!("Run external plugin?\n{program}\nResolved executable: {}\nWorking directory: {}\nArguments: {args:?}\nMethod: {method}\nIt will receive the selection, app name and copied file paths and runs with your OS permissions.",reviewed.identity.target.display(),reviewed.identity.resolved_directory.display());
                     if preview.chars().count()>1800{return Err("Plugin command preview too long".into());}
-                    if !confirm(&app,&preview)?{return Ok(());}
+                    if !confirm(&app,&preview)?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
                     let result=crate::plugin_rpc::execute_checked(&program,&reviewed,&args,&method,&text,&executable,&files,||review.check(&app,&window))?;
                     review.check(&app,&window)?;
-                    show_result(&app,monitor,result)
+                    show_result(&app,monitor,result)?;Ok("Plugin result opened for manual copy".into())
                 }
                 Action::Program{executable,args}=>{
                     let path=std::path::Path::new(&executable);
@@ -232,11 +234,12 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     if !opensill_core::reviewable_confirmation(&executable)||args.iter().any(|arg|!opensill_core::reviewable_confirmation(arg)){return Err("Executable or arguments contain hidden or ambiguous characters".into());}
                     let preview=format!("Executable:\n{executable}\nResolved executable: {}\nWorking directory: {}\n\nArguments:\n{:?}",reviewed.identity.target.display(),reviewed.identity.resolved_directory.display(),args);
                     if preview.chars().count()>1000{return Err("Command preview too long".into());}
-                    if !confirm(&app,&preview)?{return Ok(());}
+                    if !confirm(&app,&preview)?{return Ok("Cancelled".into());}
                     let args:Vec<_>=args.iter().map(String::as_str).collect();
                     let position=crate::launch::position(&app,monitor);
                     review.check(&app,&window)?;
-                    crate::launch::spawn_approved(path,&reviewed,&args,position,||review.check(&app,&window))
+                    crate::launch::spawn_approved(path,&reviewed,&args,position,||review.check(&app,&window))?;
+                    Ok("Application launched".into())
                 }
                 _=>Err("Invalid action".into())
             }
