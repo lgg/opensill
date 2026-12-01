@@ -1,8 +1,9 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let timerPolling=false,timerBusy=false,timerEpoch=0,timerToken=null,timerRemaining=null,timerPaused=false;
+function validMetrics(m){return typeof m?.cpu==="number"&&Number.isFinite(m.cpu)&&m.cpu>=0&&m.cpu<=100&&Number.isSafeInteger(m.memory_used)&&m.memory_used>=0&&Number.isSafeInteger(m.memory_total)&&m.memory_total>0&&m.memory_used<=m.memory_total;}
 function showCountdown(s){
- if(typeof s?.token!=="string"||!(s.remaining===null||Number.isSafeInteger(s.remaining)&&s.remaining>=0))throw Error("Countdown unavailable");
+ if(typeof s?.token!=="string"||!s.token||typeof s.expired!=="boolean"||!(s.paused===undefined||typeof s.paused==="boolean")||!(s.remaining===null||Number.isSafeInteger(s.remaining)&&s.remaining>=0)||s.expired&&s.remaining!==null||s.paused===true&&!(s.remaining>0))throw Error("Countdown unavailable");
  timerToken=s.token;const left=s.remaining;timerRemaining=left;timerPaused=s.paused===true;
  $("timer").textContent=left===null?(s.expired?"Time is up!":"Stopped"):Math.floor(left/60)+":"+String(left%60).padStart(2,"0")+(timerPaused?" · Paused":"");
  timerControls();
@@ -65,16 +66,26 @@ $("calendar-next").addEventListener("click",()=>moveMonth(1));
 $("calendar-today").addEventListener("click",()=>{if(!document.hidden)selectDate(new Date());});
 $("calendar").addEventListener("change",()=>{if(document.hidden)return;const date=parseDate($("calendar").value);if(date)selectDate(date);else renderCalendar();});
 renderCalendar();
-for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
- const b=document.createElement("button");b.textContent=name;b.addEventListener("click",async()=>{if(document.hidden)return;try{await invoke("quick_launch",{id});}catch(e){$("status").textContent=String(e);}});$("launch").append(b);
+let launchBusy=false;
+function launchControls(){for(const b of $("launch").children)b.disabled=launchBusy||document.hidden;}
+async function launchApp(id,expectedPin=null){
+ if(launchBusy||document.hidden)return;
+ launchBusy=true;launchControls();const epoch=visibilityEpoch;
+ try{await invoke("quick_launch",expectedPin===null?{id}:{id,expectedPin});if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent="Launch requested";}
+ catch(e){if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=String(e);}
+ finally{launchBusy=false;launchControls();}
 }
+for(const [id,name] of [["explorer","Explorer"],["notepad","Notepad"],["calculator","Calculator"],["terminal","PowerShell"],["task_manager","Task Manager"]]){
+ const b=document.createElement("button");b.type="button";b.textContent=name;b.addEventListener("click",()=>launchApp(id));$("launch").append(b);
+}
+launchControls();
 let commandBusy=false,utilityOpening=false;
 $("run-command").addEventListener("click",async()=>{
  if(commandBusy||document.hidden)return;
  const text=$("command-text").value;
  if(!text.trim()||Array.from(text).length>500){$("status").textContent="Enter 1–500 command characters";return;}
  commandBusy=true;commandControls();const epoch=visibilityEpoch;
- try{const accepted=await invoke("confirm_terminal",{text,targetToken:null});if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=accepted?"PowerShell launched":"Cancelled";}
+ try{const accepted=await invoke("confirm_terminal",{text,targetToken:null});if(epoch===visibilityEpoch&&!document.hidden){if(typeof accepted!=="boolean")throw Error("Command outcome unavailable");$("status").textContent=accepted?"PowerShell launched":"Cancelled";}}
  catch(e){if(epoch===visibilityEpoch&&!document.hidden)$("status").textContent=String(e);}
  finally{commandBusy=false;commandControls();}
 });
@@ -115,7 +126,7 @@ $("start").addEventListener("click",()=>{
 });
 $("stop").addEventListener("click",()=>changeTimer("countdown_stop"));
 $("pause-countdown").addEventListener("click",()=>{if(!$("pause-countdown").disabled&&timerRemaining>0)return changeTimer("countdown_set_paused",{paused:!timerPaused});});
-let polling=false,metricsEpoch=0;async function metrics(){if(polling||document.hidden)return;polling=true;const epoch=metricsEpoch;try{const m=await invoke("system_metrics");if(epoch!==metricsEpoch||document.hidden)return;$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){if(epoch===metricsEpoch&&!document.hidden)$("metrics").textContent="System metrics unavailable";}finally{polling=false;if(epoch!==metricsEpoch&&!document.hidden)void metrics();}}
+let polling=false,metricsEpoch=0;async function metrics(){if(polling||document.hidden)return;polling=true;const epoch=metricsEpoch;try{const m=await invoke("system_metrics");if(epoch!==metricsEpoch||document.hidden)return;if(!validMetrics(m))throw Error("Invalid metrics sample");$("metrics").textContent="CPU "+m.cpu.toFixed(0)+"% · RAM "+(m.memory_used/1073741824).toFixed(1)+" / "+(m.memory_total/1073741824).toFixed(1)+" GiB";}catch(_){if(epoch===metricsEpoch&&!document.hidden)$("metrics").textContent="System metrics unavailable";}finally{polling=false;if(epoch!==metricsEpoch&&!document.hidden)void metrics();}}
 tick();metrics();setInterval(tick,1000);setInterval(metrics,2000);
 
 let volumeBusy=false,volumeDragging=false,volumeEpoch=0,volumePolling=false,speakerDevice=null,dragDevice=null,dragCancelled=false,speakerMuted=null,dragStarted=0;
@@ -131,7 +142,7 @@ async function refreshSpeaker(){
 async function changeSpeaker(volume,muted,expectedDevice=speakerDevice){
  if(volumeBusy||!expectedDevice||document.hidden||volume!==null&&(!Number.isInteger(volume)||volume<0||volume>100))return;volumeBusy=true;volumeEpoch++;$("volume").disabled=$("speaker-mute").disabled=true;
  const epoch=volumeEpoch;
- try{const s=await invoke("speaker_volume",{volume,muted,delta:null,expectedDevice});if(epoch===volumeEpoch&&!document.hidden)showSpeaker(s);}
+ try{const s=await invoke("speaker_volume",{volume,muted,delta:null,expectedDevice});if(epoch===volumeEpoch&&!document.hidden){if(s?.device_token!==expectedDevice)throw Error("Speaker endpoint changed; refreshing");showSpeaker(s);}}
  catch(e){if(epoch===volumeEpoch&&!document.hidden){speakerDevice=null;speakerMuted=null;$("status").textContent=String(e);$("volume-value").textContent="Refreshing…";}}
  finally{volumeBusy=false;refreshSpeaker();}
 }
@@ -158,14 +169,15 @@ $("volume").addEventListener("change",()=>{volumeDragging=false;if(dragCancelled
 $("speaker-mute").addEventListener("click",()=>{if(speakerMuted!==null)return changeSpeaker(null,!speakerMuted);});
 refreshSpeaker();setInterval(refreshSpeaker,2000);
 
-let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false,pinEdit=null,pinEditToken=null,visibilityEpoch=0;
+let pinBusy=false,pinReady=false,pinEpoch=0,pinToken=null,pinResume=false,pinEdit=null,pinEditToken=null,visibilityEpoch=0,pinCount=0;
 function resetPinDraft(){pinEdit=null;pinEditToken=null;$("app-label").value="";$("app-path").value="";$("pin-app").textContent="Save pinned app";$("cancel-pin-edit").hidden=true;}
-function startPinEdit(item){pinEdit=item.id;pinEditToken=item.review_token;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
+function startPinEdit(item){if(($("app-label").value||$("app-path").value)&&!window.confirm("Discard current pinned-app draft?"))return;pinEdit=item.id;pinEditToken=item.review_token;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
 async function pinRun(fn){
  if(pinBusy||document.hidden)return;pinBusy=true;const visibility=visibilityEpoch;
  $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=$("app-label").disabled=$("cancel-pin-edit").disabled=true;
+ $("pinned").setAttribute("aria-busy","true");
  try{await fn();}catch(e){if(visibility===visibilityEpoch&&!document.hidden)$("status").textContent=String(e);}
- finally{pinBusy=false;$("cancel-pin-edit").disabled=document.hidden;$("reload-pins").disabled=$("pick-app").disabled=$("app-label").disabled=document.hidden;$("pin-app").disabled=!pinReady||document.hidden;if(pinResume&&!document.hidden){pinResume=false;void pinRun(loadPins);}}
+ finally{pinBusy=false;$("pinned").setAttribute("aria-busy","false");$("cancel-pin-edit").disabled=document.hidden;$("reload-pins").disabled=$("pick-app").disabled=$("app-label").disabled=document.hidden;$("pin-app").disabled=!pinReady||document.hidden;if(pinResume&&!document.hidden){pinResume=false;void pinRun(loadPins);}}
 }
 function pinButton(name,fn){const b=document.createElement("button");b.textContent=name;const epoch=pinEpoch;b.addEventListener("click",()=>pinRun(async()=>{if(!pinReady||epoch!==pinEpoch||document.hidden)throw Error("Pinned list changed; choose a current entry");await fn();}));return b;}
 async function editPins(fn){
@@ -174,30 +186,32 @@ async function editPins(fn){
  if(visibility===visibilityEpoch&&!document.hidden)await loadPins();
 }
 async function loadPins(){
- pinReady=false;pinToken=null;const epoch=++pinEpoch;$("pinned").replaceChildren();
+ pinReady=false;pinToken=null;pinCount=0;const epoch=++pinEpoch;$("pinned").replaceChildren();
  if(document.hidden)return;
  const view=await invoke("quick_apps");if(epoch!==pinEpoch||document.hidden)return;
- if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.some(item=>typeof item?.review_token!=="string"||!item.review_token||typeof item.id!=="string"||!item.id||typeof item.name!=="string"||typeof item.executable!=="string")||new Set(view.items.map(item=>item.id)).size!==view.items.length)throw Error("Invalid pinned app list");
- const {items,token}=view;pinToken=token;
+ if(typeof view?.token!=="string"||!view.token||!Array.isArray(view.items)||view.items.length>30||view.items.some(item=>typeof item?.review_token!=="string"||!item.review_token||typeof item.id!=="string"||!item.id||typeof item.name!=="string"||!item.name.trim()||typeof item.executable!=="string"||!item.executable)||new Set(view.items.map(item=>item.id)).size!==view.items.length)throw Error("Invalid pinned app list");
+ const {items,token}=view;pinToken=token;pinCount=items.length;
  for(const [i,item] of items.entries()){
   const li=document.createElement("li"),label=document.createElement("span");label.textContent=item.name+"\n"+item.executable;li.append(label);
   const up=pinButton("Up",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:-1,expectedList:token})));up.disabled=i===0;
   const down=pinButton("Down",()=>editPins(()=>invoke("move_quick_app",{id:item.id,direction:1,expectedList:token})));down.disabled=i===items.length-1;
-  li.append(pinButton("Launch",()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token})),pinButton("Edit",()=>startPinEdit(item)),up,down,pinButton("Remove",async()=>{await editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}));if(pinEdit===item.id)resetPinDraft();}));$("pinned").append(li);
+  li.append(pinButton("Launch",()=>launchApp(item.id,item.review_token)),pinButton("Edit",()=>startPinEdit(item)),up,down,pinButton("Remove",async()=>{await editPins(()=>invoke("remove_quick_app",{id:item.id,expectedList:token}));if(pinEdit===item.id)resetPinDraft();}));$("pinned").append(li);
  }
  if(pinEdit!==null&&!items.some(item=>item.id===pinEdit&&item.review_token===pinEditToken)){resetPinDraft();$("status").textContent="Edited pin changed; select it again";}
  pinReady=true;
 }
-$("pick-app").addEventListener("click",()=>pinRun(async()=>{const epoch=visibilityEpoch,p=await invoke("choose_quick_app");if(!p||document.hidden||epoch!==visibilityEpoch)return;$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
+$("pick-app").addEventListener("click",()=>pinRun(async()=>{const epoch=visibilityEpoch,p=await invoke("choose_quick_app");if(p===null||document.hidden||epoch!==visibilityEpoch)return;if(typeof p!=="string"||!p||p.length>1024)throw Error("Invalid executable picker response");$("app-path").value=p;if(!$("app-label").value)$("app-label").value=p.split(/[\\/]/).pop().replace(/\.exe$/i,"");}));
 $("cancel-pin-edit").addEventListener("click",()=>{if(!pinBusy&&!document.hidden)resetPinDraft();});
 $("pin-app").addEventListener("click",()=>pinRun(async()=>{
  if(!pinReady)throw Error("Reload pinned apps first");
- const id=pinEdit,name=$("app-label").value,executable=$("app-path").value,expectedList=pinToken,visibility=visibilityEpoch;
+ const id=pinEdit,name=$("app-label").value.trim(),executable=$("app-path").value,expectedList=pinToken,visibility=visibilityEpoch;
+ if(!name||name.length>80||!executable)throw Error("Enter an app label and choose an executable");
+ if(id===null&&pinCount>=30)throw Error("Pinned app limit reached; remove an entry first");
  await editPins(async()=>{await (id===null?invoke("add_quick_app",{name,executable,expectedList}):invoke("edit_quick_app",{id,name,executable,expectedList}));if(visibility===visibilityEpoch&&!document.hidden)resetPinDraft();});if(visibility===visibilityEpoch&&!document.hidden)$("status").textContent="Pinned app saved";
 }));
 $("reload-pins").addEventListener("click",()=>pinRun(async()=>{const visibility=visibilityEpoch;await loadPins();if(visibility===visibilityEpoch&&!document.hidden)$("status").textContent="Pinned apps refreshed";}));
 document.addEventListener("visibilitychange",()=>{
- utilityControls();commandControls();
+ utilityControls();commandControls();launchControls();
  if(document.hidden){
   visibilityEpoch++;$("command-text").value="";resetPinDraft();$("status").textContent="";calendarEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
   cancelDrag();volumeEpoch++;speakerDevice=null;speakerMuted=null;$("volume").disabled=$("speaker-mute").disabled=true;$("volume-value").textContent="";

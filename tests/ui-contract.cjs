@@ -750,9 +750,10 @@ async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000;class TestDate extends Date{static now(){return clock;}}
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,holdUtility=false,resolveUtility,resolveCommand,timerToken="0",pausedTimer=false,holdTimerState=false,speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,holdUtility=false,resolveUtility,resolveCommand,timerToken="0",pausedTimer=false,holdTimerState=false,speakerId="speaker-a",autoSpeakerMutation=false,holdLaunch=false,resolveLaunch,invalidMetrics=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
+   if(cmd==="quick_launch"&&holdLaunch)return new Promise(r=>resolveLaunch=r);
    if(cmd==="show_history"&&holdUtility)return new Promise(r=>resolveUtility=r);
    if(cmd==="speaker_volume"){
      if(args.volume!==null||args.muted!==null){if(autoSpeakerMutation)return {volume:args.volume??70,muted:args.muted??false,device_token:speakerId};return new Promise(r=>resolveChange=r);}
@@ -772,7 +773,7 @@ async function desktopSmoke(page){
      timerToken=String(Number(timerToken)+1);
      return {remaining:cmd==="countdown_start"?60:null,expired:false,token:timerToken};
    }
-   if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
+   if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return invalidMetrics?{cpu:101,memory_used:2,memory_total:1}:{cpu:0,memory_used:0,memory_total:1};}
    if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:pinReview}]};}
    if(cmd==="edit_quick_app"){if(holdPinEdit)return new Promise(r=>resolvePinEdit=r);return;}
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
@@ -780,6 +781,7 @@ async function desktopSmoke(page){
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
  nodes.get("minutes").value="5";
  ensure(nodes.get("volume").value==="20","initial speaker missing");
+
  nodes.get("command-text").value=" ";await nodes.get("run-command").click();
  ensure(!calls.some(c=>c.cmd==="confirm_terminal"),"blank desktop command dispatched");
  nodes.get("command-text").value="Get-Date\nGet-Location";const command=nodes.get("run-command").click();await settle();
@@ -890,6 +892,11 @@ async function desktopSmoke(page){
  ensure(nodes.get("volume").disabled&&nodes.get("volume-value").textContent==="","late speaker mutation restored hidden controls");
  document.hidden=false;document.events.visibilitychange();await settle();
  ensure(!nodes.get("volume").disabled&&nodes.get("volume").value==="70"&&nodes.get("timer").textContent==="Stopped","desktop did not recover current native snapshots on reveal");
+ invalidMetrics=true;await intervals[1]();ensure(nodes.get("metrics").textContent==="System metrics unavailable","invalid native metrics displayed");invalidMetrics=false;
+  holdLaunch=true;const launch=nodes.get("launch").children[0].click();await settle();ensure(nodes.get("launch").children.every(b=>b.disabled),"quick launch remained interactive during dispatch");
+ const launchesBefore=calls.filter(c=>c.cmd==="quick_launch").length;await nodes.get("launch").children[1].click();ensure(calls.filter(c=>c.cmd==="quick_launch").length===launchesBefore,"concurrent quick launch dispatched");
+ document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();resolveLaunch();await launch;await settle();holdLaunch=false;
+ ensure(nodes.get("status").textContent!=="Launch requested"&&nodes.get("launch").children.every(b=>!b.disabled),"stale launch acknowledgement or disabled controls after reveal");
  return tally.count();
 }
 async function pathsSmoke(page){

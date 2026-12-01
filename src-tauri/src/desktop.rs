@@ -91,6 +91,7 @@ fn pin_path_key(path:&str)->String{path.replace('/',"\\").to_ascii_lowercase()}
 fn same_pin_path(a:&QuickApp,b:&QuickApp)->bool{a.id==b.id||pin_path_key(&a.executable)==pin_path_key(&b.executable)}
 fn insert_pin(items:&mut Vec<QuickApp>,item:QuickApp)->Result<(),String>{
     if items.iter().any(|a|same_pin_path(a,&item)){return Err("Executable is already pinned; use Edit on that entry".into());}
+    if items.len()>=30{return Err("Pinned app limit reached; remove an entry first".into());}
     items.push(item);Ok(())
 }
 fn make_pin(name:String,executable:String)->Result<QuickApp,String>{
@@ -156,6 +157,13 @@ fn move_pin(items:&mut [QuickApp],id:&str,direction:i8)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn pin_limit_does_not_mutate_existing_order(){
+        let mut items:Vec<_>=(0..30).map(|i|QuickApp{id:format!("app-{i}"),name:format!("App {i}"),executable:format!("C:/app-{i}.exe")}).collect();
+        let before=items.clone();
+        let extra=QuickApp{id:"app-extra".into(),name:"Extra".into(),executable:"C:/extra.exe".into()};
+        assert!(insert_pin(&mut items,extra.clone()).is_err());assert_eq!(items,before);
+        items.pop();insert_pin(&mut items,extra.clone()).unwrap();assert_eq!(items.last(),Some(&extra));
+    }
     #[test]fn metrics_are_unavailable_until_valid_sample(){
         let state=Desktop::default();assert!(state.metrics().is_none());
         for (cpu,used,total) in [(0.0,0,0),(f32::NAN,0,1),(101.0,1,1),(1.0,2,1)]{assert!(sample(cpu,used,total).is_none());}
