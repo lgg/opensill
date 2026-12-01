@@ -76,13 +76,23 @@ impl SpawnIdentity{
         current()
     }
 }
-#[cfg(windows)]
 pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    spawn_inner(exe,cwd,args,console,position,None,current)
+}
+/// The explicit program approval has already hashed the executable before
+/// the modal dialog. Rehash it exactly once at the final creation boundary,
+/// not in every inexpensive lifecycle check.
+pub fn spawn_approved(exe:&Path,approval:&crate::local_path::ExecutableApproval,args:&[&str],position:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+    spawn_inner(exe,Some(&approval.identity.directory),args,false,position,Some(approval),current)
+}
+#[cfg(windows)]
+fn spawn_inner(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Option<(i32,i32)>,approval:Option<&crate::local_path::ExecutableApproval>,current:impl Fn()->Result<(),String>)->Result<(),String>{
     use std::{os::windows::ffi::OsStrExt,ptr::null};
     use windows_sys::Win32::{Foundation::CloseHandle,System::Threading::{
         CreateProcessW,CREATE_NEW_CONSOLE,STARTF_USEPOSITION,STARTUPINFOW,PROCESS_INFORMATION}};
     current()?;
     let reviewed=SpawnIdentity::read(exe,cwd)?;
+    if approval.is_some_and(|approved|approved.identity!=reviewed.exe){return Err("Executable changed; review again".into());}
     let mut application:Vec<u16>=exe.as_os_str().encode_wide().collect();
     let mut line=command_line(&application,args)?;
     application.push(0);
@@ -108,6 +118,7 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     let target=if !console{position.and_then(placement::target_at)}else{None};
     let input_baseline=if target.is_some(){placement::last_input()}else{None};
     reviewed.check(exe,cwd,&current)?;
+    if let Some(approval)=approval{approval.check(exe)?;reviewed.check(exe,cwd,&current)?;}
     let ok=unsafe{CreateProcessW(application.as_ptr(),line.as_mut_ptr(),null(),null(),0,
         flags,null(),directory.as_ref().map_or(null(),|p|p.as_ptr()),&startup,&mut process)};
     if ok==0{return Err(std::io::Error::last_os_error().to_string());}
@@ -123,7 +134,7 @@ pub fn spawn(exe:&Path,cwd:Option<&Path>,args:&[&str],console:bool,position:Opti
     Ok(())
 }
 #[cfg(not(windows))]
-pub fn spawn(_: &Path,_:Option<&Path>,_:&[&str],_:bool,_:Option<(i32,i32)>,current:impl Fn()->Result<(),String>)->Result<(),String>{
+fn spawn_inner(_: &Path,_:Option<&Path>,_:&[&str],_:bool,_:Option<(i32,i32)>,_:Option<&crate::local_path::ExecutableApproval>,current:impl Fn()->Result<(),String>)->Result<(),String>{
     current()?;Err("Windows adapter only".into())
 }
 

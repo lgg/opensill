@@ -31,18 +31,19 @@ impl Target{
             }
         }
     }
-    fn identity(&self)->Result<(OsString,Option<PathBuf>),String>{
+    fn identity(&self)->Result<(OsString,Option<PathBuf>,Option<PathBuf>),String>{
         let value=self.checked()?;
         let resolved=match self{
             Self::Url(_)=>None,
             Self::Folder(path)|Self::Reveal(path)|Self::Document{path,..}=>Some(crate::local_path::canonical_local(path)?),
         };
-        Ok((value,resolved))
+        let parent=match self{Self::Reveal(path)=>Some(crate::local_path::checked_directory(path.parent().ok_or("No parent directory")?)?),_=>None};
+        Ok((value,resolved,parent))
     }
 }
 /// Recheck the reviewed native identity and caller at the actual side
 /// effect boundary. Once the OS association starts it cannot be recalled.
-fn check_dispatch(target:&Target,reviewed:&(OsString,Option<PathBuf>),current:impl Fn()->ReviewResult)->ReviewResult{
+fn check_dispatch(target:&Target,reviewed:&(OsString,Option<PathBuf>,Option<PathBuf>),current:impl Fn()->ReviewResult)->ReviewResult{
     current()?;
     if &target.identity()?!=reviewed{return Err("Shell target changed; review again".into());}
     current()
@@ -160,7 +161,7 @@ mod tests{
     use super::*;
     #[test]fn revoked_shell_dispatch_never_checks_or_opens_a_target(){
         let target=Target::Url("file:///C:/bad.exe".into());
-        let reviewed=(OsString::new(),None);
+        let reviewed=(OsString::new(),None,None);
         assert_eq!(check_dispatch(&target,&reviewed,||Err("revoked".into())).unwrap_err(),"revoked");
         assert_eq!(url("https://example.org".into(),None,||Err("revoked".into())).unwrap_err(),"revoked");
     }
