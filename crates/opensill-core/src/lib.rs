@@ -10,10 +10,10 @@ pub fn classify(text: &str) -> ContextKind {
     let s = text.trim();
     if s.is_empty() { return ContextKind::Empty; }
     if safe_http_url(s).is_ok() {return ContextKind::Url;}
-    let s=unquote_path(s);
-    let b = s.as_bytes();
-    if !s.chars().any(char::is_control)&&((b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
-        || s.starts_with("\\\\") || s.starts_with('/')) { return ContextKind::Path; }
+    let path=unquote_path(s);
+    let b = path.as_bytes();
+    if !path.chars().any(char::is_control)&&((b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || path.starts_with("\\\\") || path.starts_with('/')) { return ContextKind::Path; }
     if matches!(s.as_bytes().first(), Some(b'{') | Some(b'[')) &&
         serde_json::from_str::<serde_json::Value>(s).is_ok() { return ContextKind::Json; }
     ContextKind::Text
@@ -145,6 +145,13 @@ mod tests {
         assert_eq!(classify("https://exam\nple.org"),ContextKind::Text);
         assert!(translation_url("hello","--").is_err());
         assert!(safe_http_url("https://user:pass@example.com").is_err());
+    }
+    #[test] fn quoted_json_looking_text_is_not_a_json_container() {
+        assert_eq!(classify(r#""[]""#),ContextKind::Text);
+        assert_eq!(classify(r#""{}""#),ContextKind::Text);
+        assert_eq!(classify("[]"),ContextKind::Json);
+        assert_eq!(classify("{}"),ContextKind::Json);
+        assert_eq!(classify(r#""C:\Users\Me""#),ContextKind::Path);
     }
     #[test] fn translation_encodes_data_not_parameters() {
         let url = Url::parse(&translation_url("a&tl=de # привет", "ru").unwrap()).unwrap();

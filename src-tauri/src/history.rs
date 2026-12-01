@@ -37,10 +37,14 @@ pub struct History{inner:Arc<Mutex<Store>>,enabled:Arc<AtomicBool>,available:Arc
 pub struct Entry{pub id:i64,pub preview:String,pub kind:String,pub copied_at:i64}
 fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64}
 fn codec()->impl Options{bincode::DefaultOptions::new().with_fixint_encoding().with_limit((MAX_PAYLOAD+4096) as u64).reject_trailing_bytes()}
-fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
-    let mut db=Connection::open(path).map_err(|e|e.to_string())?;
+fn connect_storage(path:&Path)->Result<Connection,String>{
+    let db=Connection::open(path).map_err(|e|e.to_string())?;
     db.busy_timeout(std::time::Duration::from_millis(250)).map_err(|e|e.to_string())?;
     db.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS history_v2(id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL, payload BLOB NOT NULL, preview TEXT NOT NULL, kind TEXT NOT NULL, copied_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS history_v2_time ON history_v2(copied_at);").map_err(|e|e.to_string())?;
+    Ok(db)
+}
+fn connect(path:&Path,policy:HistoryPolicy)->Result<Connection,String>{
+    let mut db=connect_storage(path)?;
     let legacy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if legacy{
         let tx=db.transaction().map_err(|e|e.to_string())?;
@@ -252,14 +256,49 @@ impl History{
         op(store.connection.as_mut().ok_or("History unavailable")?)
     }
     pub fn remove(&self,id:i64)->Result<(),String>{self.with_delete_db(|db|{db.execute("DELETE FROM history_v2 WHERE id=?1",[id]).map_err(|e|e.to_string())?;self.changed();Ok(())})}
-    pub fn clear(&self)->Result<(),String>{self.with_delete_db(|db|{
+    pub fn clear(&self)->Result<(),String>{
+        let mut store=self.inner.lock().map_err(|_|"History unavailable")?;
         self.generation.fetch_add(1,Ordering::AcqRel);
-        db.execute("DELETE FROM history_v2",[]).map_err(|e|e.to_string())?;self.changed();Ok(())
-    })}
+        // Full erasure does not require decoding or migrating old clipboard
+        // records. Delete both schemas atomically, even after a failed migration.
+        if store.connection.is_none(){
+            let path=store.path.as_ref().ok_or("History unavailable")?;
+            if !path.try_exists().map_err(|e|e.to_string())?{self.changed();return Ok(());}
+            let mut db=connect_storage(path)?;
+            clear_tables(&mut db)?;
+            store.connection=Some(db);store.applied_policy=None;
+        }else{
+            clear_tables(store.connection.as_mut().ok_or("History unavailable")?)?;
+        }
+        self.changed();Ok(())
+    }
+}
+fn clear_tables(db:&mut Connection)->Result<(),String>{
+    let tx=db.transaction().map_err(|e|e.to_string())?;
+    tx.execute_batch("DELETE FROM history_v2; DROP TABLE IF EXISTS history;").map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn clear_without_database_does_not_create_one(){
+        let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
+        let generation=h.generation();h.clear().unwrap();
+        assert_ne!(generation,h.generation());assert!(!d.path().join("clipboard.sqlite3").exists());
+    }
+    #[test]fn clear_can_erase_unmigratable_legacy_records(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("clipboard.sqlite3");
+        let db=connect_storage(&path).unwrap();
+        db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY, text TEXT, copied_at INTEGER);").unwrap();
+        db.execute("INSERT INTO history(text,copied_at) VALUES(CAST(X'FF' AS TEXT),?1)",[now()]).unwrap();
+        insert(&db,&Bundle::text("current"),now()).unwrap();drop(db);
+        let h=History::default();h.init(d.path().into()).unwrap();
+        assert!(h.entries().is_err());h.clear().unwrap();
+        assert!(h.entries().unwrap().is_empty());
+        let db=Connection::open(path).unwrap();
+        let legacy:i64=db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='history'",[],|r|r.get(0)).unwrap();
+        assert_eq!(legacy,0);
+    }
     #[test]fn history_opt_in_and_dedup(){
         let d=tempfile::tempdir().unwrap();let h=History::default();h.init(d.path().into()).unwrap();
         h.record_bundle(&Bundle::text("secret")).unwrap();assert!(h.entries().unwrap().is_empty());h.set_enabled(true).unwrap();
