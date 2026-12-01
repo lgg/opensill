@@ -150,14 +150,16 @@ fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.fil
 fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
 pub async fn choose_images(app:AppHandle,window:tauri::WebviewWindow)->Result<Option<ImageSelection>,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can choose its batch".into());}
+    crate::require_utility(&app,&window,"utility-files")?;
     let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
         let Some(paths)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp","bmp","gif","tif","tiff"]).blocking_pick_files()else{return Ok(None);};
         let paths:Vec<PathBuf>=paths.into_iter().map(|p|p.into_path().map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
         if paths.is_empty()||paths.len()>20||paths.iter().any(|p|!is_image(p)){return Err("Choose up to 20 local image files".into());}
+        crate::require_utility(&app,&window,"utility-files")?;
         Ok(Some(app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?))
     }).await.map_err(|e|e.to_string())?
 }
@@ -168,10 +170,11 @@ pub fn image_files(window:tauri::WebviewWindow,state:tauri::State<'_,Files>)->Re
 }
 #[tauri::command]
 pub async fn edit_image_batch(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,index:usize,operation:String)->Result<ImageSelection,String>{
-    if window.label()!="utility-files"{return Err("Only the image window can edit the batch".into());}
+    crate::require_utility(&app,&window,"utility-files")?;
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        crate::require_utility(&app,&window,"utility-files")?;
         app.state::<Files>().edit(&expected_token,index,&operation)
     }).await.map_err(|e|e.to_string())?
 }
@@ -639,7 +642,7 @@ impl PathContext{
 /// cross back from the webview, and a reload invalidates all previous rows.
 #[tauri::command]
 pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,action:String,index:Option<usize>)->Result<String,String>{
-    if window.label()!="utility-paths"{return Err("Only the selected files window can act on its selection".into());}
+    crate::require_utility(&app,&window,"utility-paths")?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let state=app.state::<SelectedPaths>();
     let lease=state.1.acquire()?;
@@ -647,7 +650,7 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let state=app.state::<SelectedPaths>();
-        let current=||{crate::ensure_running(&app)?;state.check(&expected_token)};
+        let current=||{crate::require_utility(&app,&window,"utility-paths")?;state.check(&expected_token)};
         current()?;
         match action.as_str(){
             "copy"|"copy_all"|"copy_folder"=>{

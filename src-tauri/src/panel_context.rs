@@ -58,8 +58,7 @@ pub(crate) fn require_widget(app:&AppHandle,window:&WebviewWindow,enabled:impl F
     Ok(())
 }
 pub(crate) fn require_desktop_or_widget(app:&AppHandle,window:&WebviewWindow,enabled:impl FnOnce(&opensill_core::settings::Profile)->bool)->Result<(),String>{
-    if window.label()=="utility-desktop"&&window.is_visible().unwrap_or(false)
-        &&!app.state::<crate::Lifecycle>().quitting.load(std::sync::atomic::Ordering::Acquire){return Ok(());}
+    if window.label()=="utility-desktop"{return crate::require_utility(app,window,"utility-desktop");}
     require_widget(app,window,enabled)
 }
 /// Target-sensitive actions may use a retained HWND only from the actual focused panel.

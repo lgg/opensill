@@ -109,11 +109,11 @@ fn entry(config:&AiConfig)->Result<keyring::Entry,String>{
 }
 #[tauri::command]
 pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,key:String,editor_token:String)->Result<(),String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
+        crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
         if key.trim().is_empty()||key.len()>4096||key.chars().any(char::is_control){return Err("Invalid key".into());}
         #[cfg(windows)]{entry(&config)?.set_password(&key).map_err(|e|e.to_string())}
@@ -122,11 +122,11 @@ pub async fn ai_store_key(app:AppHandle,window:tauri::WebviewWindow,config:AiCon
 }
 #[tauri::command]
 pub async fn ai_delete_key(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can manage credentials".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
+        crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
         #[cfg(windows)]{match entry(&config)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
@@ -138,12 +138,12 @@ fn key(config:&AiConfig)->Result<Option<String>,String>{
 }
 #[tauri::command]
 pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<bool,String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can check credentials".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
+        crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
         #[cfg(windows)]{key(&config).map(|value|value.is_some())}
         #[cfg(not(windows))]{let _=config;Err("Secure storage not available".into())}
@@ -151,7 +151,7 @@ pub async fn ai_key_status(app:AppHandle,window:tauri::WebviewWindow,config:AiCo
 }
 #[tauri::command]
 pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,instruction:String,text:String,editor_token:String,request_id:String)->Result<AiResult,String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can submit requests".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     let url=ai::endpoint(&config)?;
     let body=ai::request(&config,&instruction,&text)?;
     let lease=app.state::<AiState>().1.acquire()?;
@@ -159,7 +159,7 @@ pub async fn ai_run(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,in
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let state=app.state::<AiState>();
-        let current=||{crate::ensure_running(&app)?;state.check(&request)};
+        let current=||{crate::require_utility(&app,&window,"utility-ai")?;state.check(&request)};
         let result=(||{
             current()?;
             let prompt=format!("Send the displayed text and instruction ({} bytes) to:\n{}\nModel: {}\n\nThe provider may retain the content. Continue?",text.len()+instruction.len(),url,config.model);
@@ -180,14 +180,17 @@ pub fn ai_cancel(window:tauri::WebviewWindow,state:tauri::State<'_,AiState>,requ
 }
 #[tauri::command]
 pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can copy its result".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
-        let text=app.state::<AiState>().0.lock().map_err(|_|"AI unavailable")?.result.as_ref()
+        crate::require_utility(&app,&window,"utility-ai")?;
+        let state=app.state::<AiState>();
+        let text=state.0.lock().map_err(|_|"AI unavailable")?.result.as_ref()
             .filter(|(token,_)|token==&expected_token).map(|(_,text)|text.clone());
         let Some(text)=text else{return Ok(false);};
+        crate::require_utility(&app,&window,"utility-ai")?;
+        if !state.0.lock().map_err(|_|"AI unavailable")?.result.as_ref().is_some_and(|(token,_)|token==&expected_token){return Ok(false);}
         crate::clipboard_write::text(text)?;Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
@@ -196,14 +199,18 @@ pub async fn ai_copy_result(app:AppHandle,window:tauri::WebviewWindow,expected_t
 pub fn get_ai_config(window:tauri::WebviewWindow,state:tauri::State<'_,crate::settings::Preferences>,provider:Option<Provider>)->Result<AiConfig,String>{crate::require_utility_label(window.label(),"utility-ai")?;let s=state.get();Ok(provider.map(|p|s.ai_profile(p)).unwrap_or(s.ai))}
 #[tauri::command]
 pub async fn save_ai_config(app:AppHandle,window:tauri::WebviewWindow,config:AiConfig,editor_token:String)->Result<(),String>{
-    if window.label()!="utility-ai"{return Err("Only the AI editor can save provider settings".into());}
+    crate::require_utility(&app,&window,"utility-ai")?;
     ai::endpoint(&config)?;
     let lease=app.state::<AiState>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        crate::ensure_running(&app)?;
+        crate::require_utility(&app,&window,"utility-ai")?;
         app.state::<AiState>().check_editor(&editor_token)?;
-        app.state::<crate::settings::Preferences>().update(|s|s.save_ai(config))
+        app.state::<crate::settings::Preferences>().try_update(|s|{
+            crate::require_utility(&app,&window,"utility-ai")?;
+            app.state::<AiState>().check_editor(&editor_token)?;
+            s.save_ai(config);Ok(())
+        })
     }).await.map_err(|e|e.to_string())?
 }
 

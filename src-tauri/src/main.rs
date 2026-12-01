@@ -255,6 +255,7 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
         let yes = app.dialog().message(message).title("OpenSill — execute PowerShell?").buttons(MessageDialogButtons::YesNo).blocking_show();
         if yes {
             ensure_running(&app)?;
+            if window.label()=="utility-desktop"{require_utility(&app,&window,"utility-desktop")?;}
             if let Some(review)=&review{review.check(&app,&window)?;}
             let prefs=app.state::<settings::Preferences>().shared().0;
             if app.get_webview_window(window.label()).is_none()||prefs.terminal_directory!=configured||
@@ -292,7 +293,7 @@ pub(crate) fn require_utility_label(actual:&str,expected:&str)->Result<(),String
 }
 pub(crate) fn require_utility(app:&tauri::AppHandle,window:&tauri::WebviewWindow,expected:&str)->Result<(),String>{
     ensure_running(app)?;require_utility_label(window.label(),expected)?;
-    if !window.is_visible().unwrap_or(false){return Err("Utility window closed or hidden; reopen it and retry".into());}Ok(())
+    if !window.is_visible().unwrap_or(false)||window.is_minimized().unwrap_or(true){return Err("Utility window closed, hidden or minimized; reopen it and retry".into());}Ok(())
 }
 /// Settings and exit must remain reachable even if display reconciliation or
 /// a context poll failed. Do not require a published interactive panel here.
@@ -587,15 +588,18 @@ fn action_result(window:tauri::WebviewWindow,state:tauri::State<'_,ActionResult>
 }
 #[tauri::command]
 async fn copy_action_result(app:tauri::AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<bool,String>{
-    if window.label()!="utility-result"{return Err("Only the result window can copy this result".into());}
+    require_utility(&app,&window,"utility-result")?;
     let lease=app.state::<ActionResult>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
+        require_utility(&app,&window,"utility-result")?;
         let state=app.state::<ActionResult>();
         let text=state.0.lock().map_err(|_|"Result unavailable")?.checked_text(&expected_token);
         let Some(text)=text else{return Ok(false);};
         // Copy the exact native value, not a textarea-normalized or stale
         // webview value. Hold the publication lease until the write finishes.
+        require_utility(&app,&window,"utility-result")?;
+        if state.0.lock().map_err(|_|"Result unavailable")?.checked_text(&expected_token).as_deref()!=Some(text.as_str()){return Ok(false);}
         clipboard_write::text(text)?;
         Ok(true)
     }).await.map_err(|e|e.to_string())?
@@ -621,10 +625,12 @@ mod result_slot_tests{
 }
 #[tauri::command]
 async fn native_history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<system_clipboard::PreviewView,String>{
-    if window.label()!="utility-history"{return Err("Only the history window can load Windows history".into());}
+    require_utility(&app,&window,"utility-history")?;
     let revision=app.state::<system_clipboard::PreviewState>().begin()?;
     tauri::async_runtime::spawn_blocking(move||{
+        require_utility(&app,&window,"utility-history")?;
         let items=winrt_worker::Worker::default().history()?;
+        require_utility(&app,&window,"utility-history")?;
         app.state::<system_clipboard::PreviewState>().publish(revision,items)
     }).await.map_err(|e|e.to_string())?
 }
@@ -635,12 +641,12 @@ fn native_history_hide(window:tauri::WebviewWindow,state:tauri::State<'_,system_
 }
 #[tauri::command]
 async fn native_history_restore(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,token:String)->Result<(),String>{
-    if window.label()!="utility-history"{return Err("Only the history window can restore Windows history".into());}
+    require_utility(&app,&window,"utility-history")?;
     tauri::async_runtime::spawn_blocking(move||{
-        ensure_running(&app)?;
-        if !window.is_visible().unwrap_or(false){return Err("History window closed or hidden; select the item again".into());}
+        require_utility(&app,&window,"utility-history")?;
         let state=app.state::<system_clipboard::PreviewState>();
         state.check(&token,&id)?;
+        require_utility(&app,&window,"utility-history")?;
         let result=clipboard_write::native_history(&id);
         if result.is_err(){state.revoke(&token);}
         result
