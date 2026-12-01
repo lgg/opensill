@@ -683,14 +683,16 @@ async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:St
     let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
     let (target,pid)=panel_context::checked_target(&app,&window,Some(&target_token))?;
     if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
+    let topology=app.state::<displays::DisplayState>().topology_generation();
     tauri::async_runtime::spawn_blocking(move||{
-        let state=app.state::<DialogBusy>();
-        if state.0.swap(true,Ordering::AcqRel){return Err("A confirmation is already open".into());}
-        let _guard=DialogGuard(&state.0);
+        panel_context::require_widget(&app,&window,|p|p.show_call)?;
+        if app.state::<displays::DisplayState>().topology_generation()!=topology||panel_context::checked_target(&app,&window,Some(&target_token))? != (target,pid){
+            return Err("Call target or monitor changed; choose the action again".into());
+        }
         let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
-        if !app.dialog().message(question).title(control.name).buttons(MessageDialogButtons::YesNo).blocking_show(){return Ok(false);}
+        if !confirm_native(&app,control.name,&question)?{return Ok(false);}
         let prefs=app.state::<settings::Preferences>().shared().0;
-        if app.get_webview_window(window.label()).is_none()||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls were disabled; no shortcut sent".into());}
+        if app.state::<displays::DisplayState>().topology_generation()!=topology||app.get_webview_window(window.label()).is_none()||!prefs.profile(window.label()).enabled||!prefs.profile(window.label()).show_call||app.state::<Lifecycle>().quitting.load(Ordering::Acquire){return Err("Call controls or display changed; no shortcut sent".into());}
         if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
         input::send_to_target(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid)?;
         Ok(true)

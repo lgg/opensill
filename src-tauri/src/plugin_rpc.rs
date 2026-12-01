@@ -2,7 +2,10 @@
 use serde_json::{json,Value};
 use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
 const LIMIT:u64=256*1024;
-pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,args:&[String],method:&str,text:&str,app:&str,files:&[String])->Result<String,String>{
+/// Cancel a reviewed plugin when the source policy or topology changes.
+/// Killing a process cannot undo external side effects it already performed.
+pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,args:&[String],method:&str,text:&str,app:&str,files:&[String],current:impl Fn()->Result<(),String>)->Result<String,String>{
+    current()?;
     let path=std::path::Path::new(executable);
     reviewed.check(path)?;
     if app.len()>260||!opensill_core::actions::payload_fits(text,files,64*1024){return Err("Plugin input too large or contains NUL".into());}
@@ -12,8 +15,10 @@ pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,a
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let job=crate::plugin_job::Job::new()?;
     reviewed.check(path)?;
+    current()?;
     let mut child=command.spawn().map_err(|e|e.to_string())?;
     if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
+    if let Err(e)=current(){crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
     let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
         (Some(input),Some(output))=>(input,output),_=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin pipes unavailable".into());}
     };
@@ -29,6 +34,7 @@ pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,a
     let mut completed_output=None;
     let start=Instant::now();
     let status=loop{
+        if let Err(e)=current(){crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
         if start.elapsed()>=Duration::from_secs(10){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin timed out".into());}
         if writer.as_ref().is_some_and(|thread|thread.is_finished()){
             if let Err(e)=finish_input(writer.take().unwrap()){
@@ -49,11 +55,12 @@ pub fn execute(executable:&str,reviewed:&crate::local_path::ExecutableIdentity,a
     // Close the job after the root process exits, terminating descendants holding pipes.
     drop(job);
     // Never block the caller indefinitely on reader join.
-    while (reader.as_ref().is_some_and(|thread|!thread.is_finished())||writer.as_ref().is_some_and(|thread|!thread.is_finished()))&&start.elapsed()<Duration::from_secs(10){std::thread::sleep(Duration::from_millis(20));}
+    while (reader.as_ref().is_some_and(|thread|!thread.is_finished())||writer.as_ref().is_some_and(|thread|!thread.is_finished()))&&start.elapsed()<Duration::from_secs(10){current()?;std::thread::sleep(Duration::from_millis(20));}
     if start.elapsed()>=Duration::from_secs(10)||reader.as_ref().is_some_and(|thread|!thread.is_finished())||writer.as_ref().is_some_and(|thread|!thread.is_finished()){return Err("Plugin pipe timed out".into());}
     let bytes=match reader{Some(thread)=>finish_output(thread)?,None=>completed_output.ok_or("Plugin output unavailable")?};
     if let Some(thread)=writer{finish_input(thread)?;}
     if !status.success(){return Err("Plugin exited with an error".into());}
+    current()?;
     parse_response(&bytes)
 }
 fn read_output(output:&mut impl Read)->Result<Vec<u8>,String>{
@@ -97,5 +104,26 @@ mod input_and_result_tests{
     }
     #[test]fn rejects_nul_in_plugin_text(){
         assert!(parse_response(br#"{"jsonrpc":"2.0","id":1,"result":{"text":"a\u0000b"}}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests{
+    use super::*;
+    #[test]fn revoked_review_never_attempts_to_open_executable(){
+        let identity=crate::local_path::ExecutableIdentity{target:"missing.exe".into(),directory:"missing".into(),resolved_directory:"missing".into()};
+        assert_eq!(execute_checked("missing.exe",&identity,&[],"test","input","editor.exe",&[],||Err("review revoked".into())).unwrap_err(),"review revoked");
+    }
+    #[cfg(windows)]
+    #[test]fn revoked_review_terminates_running_plugin_before_timeout(){
+        let program=std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let identity=crate::local_path::review_executable(&program).unwrap();
+        let args=["-NoLogo","-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"].map(str::to_owned);
+        let start=Instant::now();let checks=std::cell::Cell::new(0);
+        let error=execute_checked(program.to_str().unwrap(),&identity,&args,"test","input","editor.exe",&[],||{
+            checks.set(checks.get()+1);
+            if checks.get()>5&&start.elapsed()>=Duration::from_millis(300){Err("review revoked".into())}else{Ok(())}
+        }).unwrap_err();
+        assert_eq!(error,"review revoked");assert!(start.elapsed()<Duration::from_secs(6));
     }
 }

@@ -227,7 +227,7 @@ pub async fn run_action(app:AppHandle,window:tauri::WebviewWindow,key:String,exp
                     if preview.chars().count()>1800{return Err("Plugin command preview too long".into());}
                     if !confirm(&app,&preview)?{return Ok(());}
                     review.check(&app,&window)?;
-                    let result=crate::plugin_rpc::execute(&program,&reviewed,&args,&method,&text,&executable,&files)?;
+                    let result=crate::plugin_rpc::execute_checked(&program,&reviewed,&args,&method,&text,&executable,&files,||review.check(&app,&window))?;
                     review.check(&app,&window)?;
                     show_result(&app,monitor,result)
                 }
