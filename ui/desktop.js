@@ -149,9 +149,9 @@ function resetPinDraft(){pinEdit=null;pinEditToken=null;$("app-label").value="";
 function startPinEdit(item){pinEdit=item.id;pinEditToken=item.review_token;$("app-label").value=item.name;$("app-path").value=item.executable;$("pin-app").textContent="Apply pinned app edit";$("cancel-pin-edit").hidden=false;}
 async function pinRun(fn){
  if(pinBusy||document.hidden)return;pinBusy=true;
- $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=true;
+ $("reload-pins").disabled=$("pick-app").disabled=$("pin-app").disabled=$("app-label").disabled=true;
  try{await fn();}catch(e){$("status").textContent=String(e);}
- finally{pinBusy=false;$("reload-pins").disabled=$("pick-app").disabled=document.hidden;$("pin-app").disabled=!pinReady||document.hidden;if(pinResume&&!document.hidden){pinResume=false;void pinRun(loadPins);}}
+ finally{pinBusy=false;$("reload-pins").disabled=$("pick-app").disabled=$("app-label").disabled=document.hidden;$("pin-app").disabled=!pinReady||document.hidden;if(pinResume&&!document.hidden){pinResume=false;void pinRun(loadPins);}}
 }
 function pinButton(name,fn){const b=document.createElement("button");b.textContent=name;const epoch=pinEpoch;b.addEventListener("click",()=>pinRun(async()=>{if(!pinReady||epoch!==pinEpoch||document.hidden)throw Error("Pinned list changed; choose a current entry");await fn();}));return b;}
 async function editPins(fn){
@@ -185,7 +185,7 @@ document.addEventListener("visibilitychange",()=>{
  if(document.hidden){
   visibilityEpoch++;calendarEpoch++;timerEpoch++;unavailableCountdown();metricsEpoch++;$("metrics").textContent="";
   cancelDrag();volumeEpoch++;speakerDevice=null;speakerMuted=null;$("volume").disabled=$("speaker-mute").disabled=true;$("volume-value").textContent="";
-  pinEpoch++;pinReady=false;pinToken=null;$("pinned").replaceChildren();$("pin-app").disabled=$("reload-pins").disabled=$("pick-app").disabled=true;
+  $("app-label").disabled=true;pinEpoch++;pinReady=false;pinToken=null;$("pinned").replaceChildren();$("pin-app").disabled=$("reload-pins").disabled=$("pick-app").disabled=true;
   return;
  }
  renderCalendar();void tick();void metrics();void refreshSpeaker();if(pinBusy)pinResume=true;else void pinRun(loadPins);

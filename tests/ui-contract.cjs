@@ -663,7 +663,7 @@ async function desktopSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
  let clock=1000;class TestDate extends Date{static now(){return clock;}}
- let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
+ let read=0,resolveOld,resolveChange,timerReads=0,resolveOldTimer,failMetrics=false,failTimer=false,failTimerChange=false,failPins=false,removed=false,pinReview="pin-1",holdPinEdit=false,resolvePinEdit,resolveCommand,timerToken="0",speakerId="speaker-a",autoSpeakerMutation=false;const windowEvents={};
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
    if(cmd==="confirm_terminal")return new Promise(r=>resolveCommand=r);
    if(cmd==="speaker_volume"){
@@ -685,7 +685,7 @@ async function desktopSmoke(page){
    }
    if(cmd==="system_metrics"){if(failMetrics)throw Error("metrics error");return {cpu:0,memory_used:0,memory_total:1};}
    if(cmd==="quick_apps"){if(failPins)throw Error("Pins unavailable");return {token:removed?"list-2":"list-1",items:removed?[]:[{id:"app-example",name:"Example",executable:"C:/example.exe",review_token:pinReview}]};}
-   if(cmd==="edit_quick_app")return;
+   if(cmd==="edit_quick_app"){if(holdPinEdit)return new Promise(r=>resolvePinEdit=r);return;}
    if(cmd==="remove_quick_app"){removed=true;throw Error("Pinned app no longer exists");}
  }}},confirm:()=>true,addEventListener:(name,fn)=>windowEvents[name]=fn};
  new Function("window","document","setInterval","Date",page.js)(window,document,fn=>intervals.push(fn),TestDate);await settle();
@@ -761,7 +761,9 @@ async function desktopSmoke(page){
   ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-example"&&c.args.expectedPin==="pin-1"),"desktop launch lost reviewed pin identity");
   await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();
   ensure(nodes.get("app-label").value==="Example"&&nodes.get("app-path").value==="C:/example.exe"&&!nodes.get("cancel-pin-edit").hidden,"pinned app edit did not load selected row");
-  nodes.get("app-label").value="Renamed";await nodes.get("pin-app").click();await settle();
+  nodes.get("app-label").value="Renamed";holdPinEdit=true;const editingPin=nodes.get("pin-app").click();await settle();
+  ensure(nodes.get("app-label").disabled&&nodes.get("pin-app").disabled,"pin label remained editable during save");
+  resolvePinEdit();await editingPin;await settle();holdPinEdit=false;ensure(!nodes.get("app-label").disabled,"pin label stayed disabled after save");
   ensure(calls.some(c=>c.cmd==="edit_quick_app"&&c.args.id==="app-example"&&c.args.name==="Renamed"&&c.args.expectedList==="list-1"),"pin edit did not bind original pin and catalog token");
   ensure(nodes.get("cancel-pin-edit").hidden&&nodes.get("app-label").value==="","saved pin left an edit draft");
   await nodes.get("pinned").children[0].children.find(b=>b.textContent==="Edit").click();await settle();await nodes.get("cancel-pin-edit").click();

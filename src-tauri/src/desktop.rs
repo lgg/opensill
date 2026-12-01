@@ -85,15 +85,25 @@ pub async fn choose_quick_app(app:AppHandle,window:tauri::WebviewWindow)->Result
         Ok(Some(path.to_str().ok_or("Unsupported executable path encoding")?.to_owned()))
     }).await.map_err(|e|e.to_string())?
 }
+// Normalize ordinary Windows path spellings, not filesystem identities.
+// A legacy pin keeps its original ID; aliases/junctions are not deduplicated.
+fn pin_path_key(path:&str)->String{path.replace('/',"\\").to_ascii_lowercase()}
+fn same_pin_path(a:&QuickApp,b:&QuickApp)->bool{a.id==b.id||pin_path_key(&a.executable)==pin_path_key(&b.executable)}
+fn insert_pin(items:&mut Vec<QuickApp>,item:QuickApp)->Result<(),String>{
+    if items.iter().any(|a|same_pin_path(a,&item)){return Err("Executable is already pinned; use Edit on that entry".into());}
+    items.push(item);Ok(())
+}
 fn make_pin(name:String,executable:String)->Result<QuickApp,String>{
     use sha2::{Sha256,Digest};
-    let digest=Sha256::digest(executable.to_ascii_lowercase().as_bytes());
+    if !opensill_core::reviewable_confirmation(&name)||!opensill_core::reviewable_confirmation(&executable){return Err("Pinned app label or path contains hidden characters".into());}
+    let digest=Sha256::digest(pin_path_key(&executable).as_bytes());
     let item=QuickApp{id:format!("app-{digest:x}"),name:name.trim().to_owned(),executable};
     item.validate()?;Ok(item)
 }
-fn update_pin(items:&mut [QuickApp],id:&str,item:QuickApp)->Result<(),String>{
+fn update_pin(items:&mut [QuickApp],id:&str,mut item:QuickApp)->Result<(),String>{
     let index=items.iter().position(|a|a.id==id).ok_or("Pinned app no longer exists")?;
-    if items.iter().enumerate().any(|(i,a)|i!=index&&a.id==item.id){return Err("Executable is already pinned; edit that entry instead".into());}
+    if items.iter().enumerate().any(|(i,a)|i!=index&&same_pin_path(a,&item)){return Err("Executable is already pinned; edit that entry instead".into());}
+    if pin_path_key(&items[index].executable)==pin_path_key(&item.executable){item.id=items[index].id.clone();}
     items[index]=item;Ok(())
 }
 #[tauri::command]
@@ -118,8 +128,7 @@ pub async fn add_quick_app(app:AppHandle,window:tauri::WebviewWindow,name:String
         crate::require_utility(&app,&window,"utility-desktop")?;
         app.state::<crate::settings::Preferences>().try_update_checked(|s|{
             check_list(&s.quick_apps,&expected_list)?;
-            if let Some(old)=s.quick_apps.iter_mut().find(|a|a.id==item.id){*old=item;}else{s.quick_apps.push(item);}
-            Ok(())
+            insert_pin(&mut s.quick_apps,item)
         },||crate::require_utility(&app,&window,"utility-desktop"))
     }).await.map_err(|e|e.to_string())?
 }
@@ -182,6 +191,18 @@ mod tests{
         update_pin(&mut items,&a.id,replacement.clone()).unwrap();
         assert_eq!(items[0].id,replacement.id);assert_eq!(items[1].id,b.id);
         assert!(update_pin(&mut items,&a.id,a.clone()).is_err());
+    }
+    #[test]fn equivalent_windows_path_spelling_does_not_replace_existing_pin(){
+        let mut old=make_pin("Original".into(),"C:/Tools/editor.exe".into()).unwrap();
+        old.id="app-legacy".into();
+        let same=make_pin("New".into(),r"c:\TOOLS\EDITOR.EXE".into()).unwrap();
+        let mut items=vec![old.clone()];
+        assert!(insert_pin(&mut items,same.clone()).is_err());
+        assert_eq!(items,vec![old.clone()]);
+        update_pin(&mut items,&old.id,same).unwrap();
+        assert_eq!(items[0].id,old.id);assert_eq!(items[0].name,"New");
+        assert!(make_pin("bad\u{202e}".into(),"C:/tool.exe".into()).is_err());
+        assert!(make_pin("Name".into(),"C:/bad\u{202e}.exe".into()).is_err());
     }
     #[test]fn move_pin_rejects_stale_or_invalid_moves(){
         let make=|id:&str|QuickApp{id:id.into(),name:id.into(),executable:"C:/app.exe".into()};

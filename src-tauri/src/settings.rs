@@ -156,7 +156,7 @@ impl Preferences{
     }
     fn publish(&self,value:Settings){
         let mut state=self.state.write().unwrap_or_else(|e|e.into_inner());
-        state.0=Arc::new(value);state.1=state.1.wrapping_add(1);
+        if *state.0!=value{state.0=Arc::new(value);state.1=state.1.wrapping_add(1);}
     }
     fn persist(&self,value:Settings)->Result<(),String>{self.persist_checked(value,||Ok(()))}
     fn persist_checked(&self,value:Settings,current:impl Fn()->Result<(),String>)->Result<(),String>{
@@ -181,6 +181,16 @@ mod tests{
         let mut s=p.get();s.translation_language="de".into();p.save(s.clone()).unwrap();
         assert_ne!(p.shared().1,revision);assert_ne!(old.translation_language,"de");
         let q=Preferences::default();q.init(d.path().into()).unwrap();assert_eq!(q.get(),s);
+    }
+    #[test]fn identical_settings_save_persists_without_revoking_live_context(){
+        let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
+        let (old,revision)=p.shared();
+        p.save(p.get()).unwrap();
+        assert!(d.path().join("settings.json").is_file());
+        assert_eq!(p.shared().1,revision);assert!(Arc::ptr_eq(&old,&p.shared().0));
+        p.try_update(|s|{s.translation_language=s.translation_language.clone();Ok(())}).unwrap();
+        assert_eq!(p.shared().1,revision);
+        p.update(|s|s.translation_language="de".into()).unwrap();assert_ne!(p.shared().1,revision);
     }
     #[test]fn rejected_precondition_never_persists_partial_mutation(){
         let d=tempfile::tempdir().unwrap();let p=Preferences::default();p.init(d.path().into()).unwrap();
