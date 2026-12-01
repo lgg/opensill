@@ -940,7 +940,14 @@ async function filesSmoke(page){
  await nodes.get("output").children[0].children[1].click();await settle();ensure(calls.filter(c=>c.cmd==="reveal_output").at(-1).args.expectedToken===conversion.args.operationId,"preserved result lost its native operation token");
  nodes.get("resize-enabled").checked=true;await nodes.get("resize-enabled").events.change();
  ensure(!nodes.get("width").disabled&&!nodes.get("height").disabled,"explicit resize did not enable dimensions");
- nodes.get("width").value="640";nodes.get("height").value="480";nodes.get("format").value="jpg";await nodes.get("format").events.change();nodes.get("quality").value="70";
+ const beforeInvalid=calls.filter(c=>c.cmd==="process_images").length;
+ nodes.get("width").value="16000";nodes.get("height").value="16000";
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(calls.filter(c=>c.cmd==="process_images").length===beforeInvalid&&nodes.get("output").children[0].children[0].textContent.includes("output.png"),"oversize bounds revoked prior output or reached native processing");
+ nodes.get("width").value="640";nodes.get("height").value="480";nodes.get("format").value="jpg";await nodes.get("format").events.change();nodes.get("quality").value="0";
+ await nodes.get("form").events.submit({preventDefault(){}});await settle();
+ ensure(calls.filter(c=>c.cmd==="process_images").length===beforeInvalid&&nodes.get("status").textContent.includes("quality")&&nodes.get("output").children.length===1,"invalid quality discarded prior output");
+ nodes.get("quality").value="70";
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
  conversion=calls.filter(c=>c.cmd==="process_images").at(-1);
  ensure(conversion.args.resizeEnabled&&conversion.args.width===640&&conversion.args.height===480&&conversion.args.quality===70,"resize and compression settings lost");
@@ -959,6 +966,8 @@ async function filesSmoke(page){
  failReload=false;await nodes.get("reload-images").click();await settle();
  ensure(!nodes.get("ocr").disabled&&!nodes.get("process").disabled,"recovery did not re-enable image operations");
  await nodes.get("ocr").click();await settle();
+ const priorOcrCalls=calls.filter(c=>c.cmd==="recognize_images").length;nodes.get("ocr-language").value="invalid-lang";await nodes.get("ocr").click();await settle();
+ ensure(calls.filter(c=>c.cmd==="recognize_images").length===priorOcrCalls&&nodes.get("ocr-result").value==="recognized\r\ntext","invalid language destroyed current OCR result");
  nodes.get("ocr-language").value="en-US";await nodes.get("ocr-language").events.change();
  ensure(nodes.get("copy-ocr").disabled&&nodes.get("ocr-result").value==="","language switch retained obsolete OCR");
  failLanguages=true;await nodes.get("reload-ocr-languages").click();await settle();

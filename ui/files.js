@@ -6,8 +6,8 @@ function status(message){statusMessage=message;if(!document.hidden)$("status").t
 function updateControls(){
  $("controls").disabled=busy||document.hidden;
  $("append-images").disabled=busy||document.hidden||token===null||(selectionModel?.files.length??0)>=20;
- $("process").disabled=$("ocr").disabled=document.hidden||!hasImages;
- $("copy-ocr").disabled=document.hidden||ocrToken===null||!$("ocr-result").value.trim();
+ $("process").disabled=$("ocr").disabled=busy||document.hidden||!hasImages;
+ $("copy-ocr").disabled=busy||document.hidden||ocrToken===null||!$("ocr-result").value.trim();
  $("cancel-operation").disabled=document.hidden||activeJob===null||cancelPending;
 }
 function clearProgress(){$("job-progress").hidden=true;$("job-progress-label").textContent="";}
@@ -86,7 +86,7 @@ function resetSelection(){
  list("files",[]);clearOutput();resetOcr();
 }
 function applySelection(selection){
- if(typeof selection?.token!=="string"||!Array.isArray(selection.files)||!selection.files.every(f=>typeof f?.path==="string")){resetSelection();throw Error("Invalid image selection");}
+ if(typeof selection?.token!=="string"||!selection.token||!Array.isArray(selection.files)||selection.files.length>20||!selection.files.every(f=>typeof f?.path==="string"&&f.path)){resetSelection();throw Error("Invalid image selection");}
  closePreview();token=selection.token;hasImages=selection.files.length>0;selectionModel=selection;viewEpoch++;
  clearOutput();resetOcr();renderSelection();status(selection.files.length+" images selected");
 }
@@ -142,7 +142,16 @@ $("append-images").addEventListener("click",()=>run(async()=>{
  if(picked.token===expectedToken){status("No new images added");return;}
  applySelection(picked);
 }));
-$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{status("Processing locally…");const previous=outputModel,reviewed=token;clearOutput();const resizeEnabled=$("resize-enabled").checked,format=$("format").value;const out=await job(operationId=>invoke("process_images",{format,resizeEnabled,width:resizeEnabled?Number($("width").value):0,height:resizeEnabled?Number($("height").value):0,quality:["jpg","pdf"].includes(format)?Number($("quality").value):100,expectedToken:expected(),operationId}));if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
+function imageOptions(){
+ const resizeEnabled=$("resize-enabled").checked,format=$("format").value;
+ if(!["jpg","png","webp","bmp","pdf"].includes(format))throw Error("Choose a supported output format");
+ const width=resizeEnabled?Number($("width").value):0,height=resizeEnabled?Number($("height").value):0;
+ if(resizeEnabled&&(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>16000||height>16000||width*height>40000000))throw Error("Choose whole dimensions from 1–16000 and at most 40 megapixels");
+ const quality=["jpg","pdf"].includes(format)?Number($("quality").value):100;
+ if(!Number.isInteger(quality)||quality<1||quality>100)throw Error("Choose a whole quality value from 1–100");
+ return {format,resizeEnabled,width,height,quality,expectedToken:expected()};
+}
+$("form").addEventListener("submit",e=>{e.preventDefault();return run(async()=>{const options=imageOptions(),previous=outputModel,reviewed=token;status("Processing locally…");clearOutput();const out=await job(operationId=>invoke("process_images",{format:options.format,resizeEnabled:options.resizeEnabled,width:options.width,height:options.height,quality:options.quality,expectedToken:options.expectedToken,operationId}));if(!Array.isArray(out?.saved)||!out.saved.every(p=>typeof p==="string"&&p)||!Array.isArray(out.failed)||out.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string"))throw Error("Invalid processing response");if(out.cancelled&&out.preserved===true&&reviewed===token&&previous){showOutput(previous);status("Cancelled before processing · previous results retained");return;}showOutput(out);status((out.cancelled?"Cancelled · ":"")+out.saved.length+" files saved · "+out.failed.length+" failed");});});
 function showOutput(out){outputModel=out;renderOutput();}
 function sizeLabel(bytes){
  if(bytes<1024)return bytes+" B";
@@ -183,8 +192,8 @@ async function reload(){resetSelection();applySelection(await invoke("image_file
 $("reload-images").addEventListener("click",()=>run(reload));
 run(async()=>{try{await reload();}finally{await loadLanguages();}},true);
 
-$("ocr").addEventListener("click",()=>run(async()=>{status("Recognizing…");resetOcr();const language=$("ocr-language").value||null;if(language!==null&&!knownLanguages.some(x=>x.tag===language))throw Error("Choose an installed OCR language");
- const result=await job(operationId=>invoke("recognize_images",{expectedToken:expected(),language,operationId}));if(typeof result.token!=="string")throw Error("OCR result identity unavailable");ocrToken=result.token;ocrModel=result;renderOcr();status((result.cancelled?"Cancelled · ":"")+result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed");}));
+$("ocr").addEventListener("click",()=>run(async()=>{const language=$("ocr-language").value||null;if(language!==null&&!knownLanguages.some(x=>x.tag===language))throw Error("Choose an installed OCR language");expected();status("Recognizing…");resetOcr();
+ const result=await job(operationId=>invoke("recognize_images",{expectedToken:expected(),language,operationId}));if(typeof result?.token!=="string"||!result.token||typeof result.text!=="string"||!Array.isArray(result.failed)||result.failed.some(f=>typeof f?.file!=="string"||typeof f.error!=="string")||!Number.isInteger(result.recognized)||!Number.isInteger(result.empty)||result.recognized<0||result.empty<0)throw Error("Invalid OCR result");ocrToken=result.token;ocrModel=result;renderOcr();status((result.cancelled?"Cancelled · ":"")+result.recognized+" recognized · "+result.empty+" no text · "+result.failed.length+" failed");}));
 $("copy-ocr").addEventListener("click",()=>run(async()=>{
  if(ocrToken===null||!$("ocr-result").value.trim())throw Error("No recognized text to copy");
  if(await invoke("copy_ocr_text",{expectedToken:ocrToken})){status("Copied");return;}
