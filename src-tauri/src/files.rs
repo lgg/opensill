@@ -523,26 +523,41 @@ pub async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,exp
 }
 
 #[derive(Default)]
-pub struct SelectedPaths(Mutex<(ExplorerContext,u64)>,crate::utility::Busy);
+pub struct SelectedPaths(Mutex<(ExplorerContext,u64,Option<PathContext>)>,crate::utility::Busy);
 impl SelectedPaths{
     pub fn clear(&self){
         let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        let next=slot.1.wrapping_add(1);*slot=(ExplorerContext::default(),next);
+        let next=slot.1.wrapping_add(1);*slot=(ExplorerContext::default(),next,None);
     }
     fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Paths unavailable")?.1)}
     fn replace_at(&self,value:ExplorerContext,expected:u64)->Result<(),String>{
         let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
         if slot.1!=expected{return Err("Paths window closed or selection changed; reopen and choose again".into());}
-        let next=slot.1.wrapping_add(1);*slot=(value,next);Ok(())
+        let next=slot.1.wrapping_add(1);*slot=(value,next,None);Ok(())
+    }
+    fn begin_view(&self)->Result<(Vec<PathBuf>,Option<PathBuf>,usize,u64),String>{
+        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
+        slot.1=slot.1.wrapping_add(1);slot.2=None;
+        Ok((slot.0.paths.clone(),slot.0.folder.clone(),slot.0.total,slot.1))
+    }
+    fn publish_view(&self,view:PathContext)->Result<PathContext,String>{
+        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
+        if slot.1.to_string()!=view.token{return Err("File selection changed; reload paths before acting".into());}
+        slot.2=Some(view.clone());Ok(view)
+    }
+    fn view(&self,expected:&str)->Result<PathContext,String>{
+        let slot=self.0.lock().map_err(|_|"Paths unavailable")?;
+        if slot.1.to_string()!=expected{return Err("File selection changed; reload paths before acting".into());}
+        slot.2.clone().ok_or("File selection changed; reload paths before acting".into())
     }
     fn check(&self,expected:&str)->Result<(),String>{
         if self.revision()?.to_string()!=expected{return Err("File selection changed; reload paths before acting".into());}
         Ok(())
     }
 }
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool,pub document:bool}
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 pub struct PathContext{items:Vec<PathItem>,folder:Option<String>,omitted:usize,token:String}
 pub(crate) fn document_supported(path:&Path)->bool{
     path.extension().is_some_and(|v|opensill_core::builtins::DOCUMENT_EXTENSIONS.iter().any(|e|v.eq_ignore_ascii_case(e)))
@@ -557,23 +572,92 @@ pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
     Ok(actual)
 }
 #[tauri::command]
-pub async fn selected_paths(app:AppHandle)->Result<PathContext,String>{
-    let (paths,folder,total,revision)={let state=app.state::<SelectedPaths>();let slot=state.0.lock().map_err(|_|"Paths unavailable")?;(slot.0.paths.clone(),slot.0.folder.clone(),slot.0.total,slot.1)};
+pub async fn selected_paths(app:AppHandle,window:tauri::WebviewWindow)->Result<PathContext,String>{
+    if window.label()!="utility-paths"{return Err("Only the selected files window can read its selection".into());}
+    let (paths,folder,total,revision)=app.state::<SelectedPaths>().begin_view()?;
     tauri::async_runtime::spawn_blocking(move||{
-        let items:Vec<_>=paths.iter().filter(|p|local(p)&&(p.is_file()||p.is_dir())).map(|p|PathItem{
-            path:p.to_string_lossy().into_owned(),name:p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        let items:Vec<_>=paths.iter().filter(|p|local(p)&&(p.is_file()||p.is_dir())).filter_map(|p|Some(PathItem{
+            path:p.to_str()?.to_owned(),name:p.file_name().unwrap_or_default().to_str()?.to_owned(),
             directory:p.is_dir(),image:is_image(p),document:checked_document(p).is_ok()
-        }).collect();
+        })).collect();
         let omitted=total.saturating_sub(items.len());
-        let folder=folder.filter(|p|local(p)&&p.is_dir()).map(|p|p.to_string_lossy().into_owned());
+        let folder=folder.filter(|p|local(p)&&p.is_dir()).and_then(|p|p.to_str().map(str::to_owned));
         let token=revision.to_string();
-        app.state::<SelectedPaths>().check(&token)?;
-        Ok(PathContext{items,folder,omitted,token})
+        app.state::<SelectedPaths>().publish_view(PathContext{items,folder,omitted,token})
     }).await.map_err(|e|e.to_string())?
 }
+impl PathContext{
+    fn item(&self,index:Option<usize>)->Result<&PathItem,String>{
+        index.and_then(|i|self.items.get(i)).ok_or("Selected file unavailable".into())
+    }
+    fn folder(&self)->Result<&str,String>{self.folder.as_deref().ok_or("No local folder selected".into())}
+    fn image_paths(&self,index:Option<usize>)->Result<Vec<PathBuf>,String>{
+        let paths:Vec<_>=match index{
+            Some(_)=>{let item=self.item(index)?;if !item.image{return Err("Selected item is not an image".into());}vec![PathBuf::from(&item.path)]},
+            None=>self.items.iter().filter(|item|item.image).map(|item|PathBuf::from(&item.path)).collect(),
+        };
+        if !(1..=20).contains(&paths.len()){return Err("Choose 1–20 images".into());}Ok(paths)
+    }
+}
+/// Dispatch from the native view that was actually displayed. No path strings
+/// cross back from the webview, and a reload invalidates all previous rows.
 #[tauri::command]
-pub fn validate_selected_paths(state:tauri::State<'_,SelectedPaths>,expected_token:String)->Result<(),String>{
-    state.check(&expected_token)
+pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expected_token:String,action:String,index:Option<usize>)->Result<String,String>{
+    if window.label()!="utility-paths"{return Err("Only the selected files window can act on its selection".into());}
+    let monitor=crate::utility::anchor(&app,Some(&window));
+    let state=app.state::<SelectedPaths>();
+    let lease=state.1.acquire()?;
+    let view=state.view(&expected_token)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        let state=app.state::<SelectedPaths>();
+        let current=||{crate::ensure_running(&app)?;state.check(&expected_token)};
+        current()?;
+        match action.as_str(){
+            "copy"|"copy_all"|"copy_folder"=>{
+                let text=match action.as_str(){
+                    "copy"=>view.item(index)?.path.clone(),
+                    "copy_folder"=>view.folder()?.to_owned(),
+                    _=>{if view.items.is_empty(){return Err("No local paths to copy".into());}view.items.iter().map(|item|item.path.as_str()).collect::<Vec<_>>().join("\n")},
+                };
+                current()?;crate::clipboard_write::text(text)?;Ok("Paths copied".into())
+            }
+            "images"=>{
+                let paths=view.image_paths(index)?;
+                let _image_lease=app.state::<Files>().1.acquire()?;
+                let revision=app.state::<Files>().revision()?;
+                if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
+                current()?;
+                app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
+                if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
+                Ok("Image tools opened".into())
+            }
+            "open_folder"|"terminal"|"reveal"|"open_document"=>{
+                let path=if index.is_none()&&matches!(action.as_str(),"open_folder"|"terminal"){view.folder()?}else{view.item(index)?.path.as_str()};
+                let position=crate::launch::position(&app,monitor);
+                current()?;
+                match action.as_str(){
+                    "terminal"=>crate::terminal_here_local(path,position)?,
+                    "reveal"=>crate::reveal_local(path,position)?,
+                    "open_folder"=>{
+                        let path=crate::existing_local_path(path)?;
+                        if !path.is_dir(){return Err("Selected folder no longer available".into());}
+                        crate::shell_open::folder(path,position)?;
+                    }
+                    "open_document"=>{
+                        if !view.item(index)?.document{return Err("Unsupported document type".into());}
+                        let path=crate::existing_local_path(path)?;
+                        let reviewed=checked_document(&path)?;
+                        if !crate::confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
+                        current()?;crate::shell_open::document(path,reviewed,position)?;
+                    }
+                    _=>unreachable!(),
+                }
+                Ok("Opened".into())
+            }
+            _=>Err("Unknown selected file action".into()),
+        }
+    }).await.map_err(|e|e.to_string())?
 }
 fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),String>{
     crate::utility::show(app,monitor,"utility-paths","paths.html","OpenSill — Selected files",640.,510.,true)
@@ -654,6 +738,20 @@ mod revision_tests{
         assert!(state.0.lock().unwrap().paths.is_empty());
         let next=state.revision().unwrap();
         assert!(state.replace_at(FileBatch::local(vec!["new.png".into()]),Some(next)).is_ok());
+    }
+    #[test]fn reload_revokes_old_displayed_paths_and_rejects_late_view(){
+        let state=SelectedPaths::default();
+        let initial=state.revision().unwrap();
+        state.replace_at(ExplorerContext{paths:vec!["photo.png".into()],total:1,..Default::default()},initial).unwrap();
+        let (_,_,_,first)=state.begin_view().unwrap();
+        let view=PathContext{items:vec![PathItem{path:"photo.png".into(),name:"photo.png".into(),directory:false,image:true,document:true}],folder:None,omitted:0,token:first.to_string()};
+        state.publish_view(view.clone()).unwrap();
+        assert_eq!(state.view(&view.token).unwrap().image_paths(Some(0)).unwrap(),vec![PathBuf::from("photo.png")]);
+        assert!(view.item(Some(1)).is_err());assert!(view.folder().is_err());
+        let (_,_,_,next)=state.begin_view().unwrap();
+        assert!(state.view(&view.token).is_err());assert!(state.publish_view(view.clone()).is_err());
+        assert!(state.view(&next.to_string()).is_err());
+        state.clear();assert!(state.publish_view(PathContext{token:next.to_string(),..view}).is_err());
     }
     #[test]fn path_selection_revision_rejects_late_publication_and_old_actions(){
         let state=SelectedPaths::default();let revision=state.revision().unwrap();
