@@ -1,0 +1,65 @@
+# Windows 10 MVP — build and acceptance gate
+
+**Candidate:** source commit [`c1efa8f`](https://github.com/lgg/opensill/commit/c1efa8f9319ed34e4da2dac650ad20ccfffe20b5). **Status:** source-scope review complete; not built or accepted on Windows. The original [issue #1](https://github.com/lgg/opensill/issues/1) remains authoritative and open. No remote execution or workflow without explicit owner approval.
+
+## 1. Source requirement traceability
+
+| Required scope | Implemented source / UI | Native evidence required |
+|---|---|---|
+| Displays | `displays.rs`, `display_listener.rs`, `appbar.rs`, `panel_context.rs`, `utility.rs`, `settings.js`; mirrored, independent, follow-focus, hybrid | Mixed DPI, portrait, negative origin, disconnect/reconnect, resume, focus, overflow |
+| Text | `selection.rs`, `clipboard.rs`, core `builtins.rs`, `run_builtin` | Selection in real apps, current clipboard, copy, configured Google Translate, AI spelling/rewrite |
+| URL | Core builtins/shortener, `run_builtin`, QR utility | Default/configured browser, valid QR PNG copy/save, optional shortener, GitHub links |
+| Files/images | `files.rs`, core `images.rs`, `winrt.rs`, paths/files utilities | Explorer selection, open/reveal/copy paths, resize/compress/convert, OCR and PDF |
+| Code | Core transforms, `confirm_terminal_reviewed`, `launch.rs`, AI | JSON, Base64, explain/review, exact command and directory, cancel/no execution |
+| Calls | Core calls/timer, `audio.rs`, `end_call` | Mic mute/unmute, speaker, elapsed timer, supported shortcut; no claim that shortcut proves hangup |
+| Music | `media_state.rs`, `winrt.rs`, `media_key` | Identified media session, metadata, play/pause, previous/next, volume and unavailable-session handling |
+| Desktop | `desktop.rs`, `timer.rs`, `ui/desktop.js` | Clock, calendar, quick apps, commands, history, CPU/RAM, countdown and expiry reminder; widget configuration |
+| Clipboard | `clipboard_formats.rs`, capture/writer/listener workers, `history.rs`, `system_clipboard.rs` | Text/image/paths/HTML/RTF, opt-in and disabled recording, privacy, native history, PasteBar/Flow Launcher coexistence |
+| Actions / SDK | Core actions/builtins/RPC, native `actions.rs`, `plugin_rpc.rs`, `plugin_job.rs`, action editor and examples | All trigger/action types, approval, disabled imports, crash/timeout and error isolation |
+| External AI | Core `ai.rs`, native `ai.rs`, AI utility | Local/compatible endpoint and selected provider, credential storage, explicit disclosure, cancel/error; no mandatory model |
+| Settings | Core settings, native preferences, tray/hotkey and settings editor | Persistence/restart, themes, profiles, independent capture preferences, recovery |
+| Validation | `tests/ui-contract.cjs`, Rust tests, `scripts/verify-windows.ps1` | Native compilation, test logs, lockfile, hardware checks below |
+
+The MVP reminder is a countdown with an expiry alert, not a persistent reminder scheduler; advanced reminders, registries, cross-platform parity and stable distribution belong to the roadmap. Native UIA access depends on application support; Windows history depends on OS capability; external plugins are trusted executables, not sandboxed. These constraints do not replace acceptance tests.
+
+## 2. First build gate (after authorization)
+
+Use Windows 10 22H2 x64 (build 19045), Rust MSVC, Visual Studio C++ Build Tools, WebView2, Node.js and Git. Record the OS build, compiler versions and exact source revision. Do not install tools automatically. Python 3 is optional for the SDK example.
+
+From a clean checkout:
+```powershell
+git rev-parse HEAD
+powershell -NoProfile -File scripts/verify-windows.ps1
+```
+
+The script executes the UI contract, core tests, desktop check, desktop tests and debug build, failing on any nonzero result. Capture full build/test logs. Fix actual compiler/API/dependency/test failures and rerun. Review and commit the resolved Cargo.lock after a successful resolution; then rerun the script with `-Locked`. Expected debug executable: `target/debug/opensill-desktop.exe` (unless a custom Cargo target directory is configured). Optional: `python examples/plugins/test_rpc_example.py -v`.
+
+Do not report a passed build based on a workflow launch, a partial log, or a mock test. If a runner is used, wait for the real result and verify the build artifact. Do not claim a distributable installer: Tauri bundling is currently disabled.
+
+## 3. Interactive acceptance
+
+Run the debug executable on the actual Windows target with a normal user account and disposable test files/settings. Use harmless fixture commands (e.g. `Get-Location`) and dummy clipboard content.
+
+- [ ] Startup, tray and recovery: start, close utilities, reopen settings, hotkey, second launch, exit; preserve configuration on restart.
+- [ ] Monitors: four routing modes; 100%/150% DPI, portrait, negative coordinates, each edge, reserve/overlay, autohide, keyboard and wheel overflow; unplug/dock/resume and target preservation.
+- [ ] Text/URL: selection in editor/browser and fallback to clipboard, translation and copy, URL open, QR save/copy, GitHub route, disabled and enabled shortener.
+- [ ] Files: select single and multiple files in Explorer, copied paths, folder opening, copy, image PNG/JPEG/WebP conversions, dimensions and sizes, OCR languages, PDF pages; verify originals unchanged and cancel behavior.
+- [ ] Developer: JSON validation/format, Base64 roundtrip, terminal correct directory and exact approved fixture; cancel does not execute.
+- [ ] Calls/music: mic and volume on reviewed devices; timer; supported call shortcut only after consent; identified media controls, empty and failed session behavior.
+- [ ] Desktop: pin/edit/reorder/launch apps on invoking monitor; clock/calendar keyboard navigation, metrics, countdown pause/resume and expiry alert.
+- [ ] Clipboard: own history off/on independent of capture; text, rich text, paths and images; restore, deletion, retention, private markers, busy/delayed owners, no capture-only clipboard writes; PasteBar and Flow Launcher running together.
+- [ ] Actions/AI: synthetic preview no execution, disabled imports, exact reviewed command/URL/path, RPC error/timeout cleanup, HTTP and AI consent/cancellation; local endpoint first, only authorized external providers.
+- [ ] Stability: prolonged multi-panel use, CPU/RAM observation, startup/exit cleanup, recovery after disconnect and native worker timeout.
+
+Record each case as PASS / FAIL / BLOCKED / NOT RUN, with build SHA, Windows version, monitor geometry/DPI, app or provider version, steps, expected vs actual and sanitized evidence. Keep user data and secrets out of logs. Stop and fix any startup, data-loss, privacy, unintended execution or core-context blocker first. Recheck affected cases after every correction. Do not close acceptance checkboxes without corresponding evidence.
+
+## 4. Exit criteria
+
+- Native build and all applicable automated checks pass; lockfile is reviewed and locked build succeeds.
+- No reproducible critical defect remains in the mandatory scenarios; hardware acceptance is recorded on Windows 10.
+- Owner can obtain and launch the verified first build; any unsupported optional capabilities and unresolved noncritical issues are explicitly documented.
+- Close issue #1 only when its acceptance checklist is supported by evidence. Defer additional feature work to issue #2.
+
+## Current evidence
+
+699/699 UI mock assertions, 16 checker self-checks and 8/8 Python protocol test methods passed; all ten UI pages and 96 native handler definitions/registrations checked. No Windows execution, native Rust test results, dependency resolution, lockfile or executable available from the source-review environment. No CI run authorized or started.

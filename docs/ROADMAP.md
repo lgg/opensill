@@ -11,3 +11,5 @@ Tracked by [#2](https://github.com/lgg/opensill/issues/2); MVP checklist [#1](ht
 7. Stability: profiling, security/permission audit, regressions, documentation, community feedback. No purchased domain needed.
 
 No automated CI or runner use until explicitly approved. Test local where tools are available, report missing checks separately. No unchecked requirement becomes complete merely because its UI exists.
+
+Current gate (2026-12-02): step 2 feature implementation checkpoint complete at source level; first Windows compilation and acceptance are pending. Use [the Windows runbook](WINDOWS-ACCEPTANCE.md). Defer step 3+ feature expansion until the MVP acceptance defects are resolved.

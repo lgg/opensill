@@ -13,7 +13,7 @@ Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsof
 
 ![Platform Windows 10 first](https://img.shields.io/badge/platform-Windows%2010%20first-2469a6)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-555)
-![Development status](https://img.shields.io/badge/status-MVP%20in%20development-555)
+![Development status](https://img.shields.io/badge/status-awaiting%20Windows%20verification-555)
 
 [MVP](docs/MVP.md) · [Status](#status) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](#local-development-windows-10-22h2-x64)
 
@@ -23,7 +23,7 @@ Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsof
 
 ## Status
 
-Windows 10 MVP source implementation is in progress, with all seven context families represented in the code and UI. **No verified Windows build or release yet.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
+The Windows 10 MVP has reached its feature implementation checkpoint: all seven required context families and supporting settings/extensions have source implementations. The final source-scope review is complete; the next gate is the first native Windows build and acceptance run. **No verified Windows executable or release yet.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
 
 - [MVP](docs/MVP.md) · [Implementation status and acceptance](docs/IMPLEMENTATION-STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
 - Independent Rust domain core, Tauri 2 host, local static web UI.
@@ -33,7 +33,7 @@ Windows 10 MVP source implementation is in progress, with all seven context fami
 - Optional local multi-format clipboard history with configurable retention, full-text/path search, format filters and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
 - Built-in action groups, searchable and reorderable custom rules with disabled duplication, a native executable picker and side-effect-free sample previews, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
 
-Source coverage is not proof of working native behavior. See the acceptance document for limits and remaining checks.
+Source coverage is not proof of working native behavior. See [the Windows verification and acceptance runbook](docs/WINDOWS-ACCEPTANCE.md) for the next gate, known limitations and reproducible checks. Feature expansion is deferred until the first Windows acceptance pass.
 
 ## Local development (Windows 10 22H2 x64)
 

@@ -56,3 +56,5 @@ QR preview can be reloaded after a failed read or decode. Clipboard-history refr
 Failed native media queries suppress playback controls and stale metadata independently of speaker controls. Timer elapsed time is monotonic on Windows and is independent of wall-clock changes. Panels, utilities and launch-origin hints validate physical monitor work areas; the settings editor stays usable when display enumeration or DPI is unavailable. Custom action buttons require valid input-dependent action plans before dispatch.
 
 Settings recovery can open using native OS placement when no monitor exposes valid geometry. History list and inspection publication revalidate native revision after the read. RPC wire budgets and HTTP consent plans are shared by core matching and dispatch; the SDK includes a disabled manifest, UTF-8 reference process and dependency-free protocol tests.
+
+The final source-scope review is complete as of 2026-12-02. Proceed to [the Windows verification and acceptance gate](WINDOWS-ACCEPTANCE.md) after explicit authorization. This milestone does not certify native behavior or close any original acceptance item.
