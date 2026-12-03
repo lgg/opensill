@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/windows-mvp.yml'
+      - 'crates/opensill-core/src/ai.rs'
 permissions: {}
 concurrency:
   group: opensill-windows-mvp

@@ -171,7 +171,7 @@ mod text_only_tests{
         }
         assert!(response(Provider::OpenAi,&json!({"choices":[{"message":{"content":"partial","tool_calls":[{}]}}]})).is_err());
         assert!(response(Provider::Compatible,&json!({"choices":[{"message":{"content":"partial","function_call":{}}}]})).is_err());
-        assert!(response(Provider::Compatible,&json!({"choices":[{"message":{"content":"partial","refusal":"denied"}}}]})).is_err());
+        assert!(response(Provider::Compatible,&json!({"choices":[{"message":{"content":"partial","refusal":"denied"}}]})).is_err());
         assert!(response(Provider::Anthropic,&json!({"content":[{"type":"text","text":"partial"},{"type":"tool_use"}]})).is_err());
     }
     #[test]fn accepts_text_only_compatible_and_anthropic_responses(){
