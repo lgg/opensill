@@ -39,7 +39,7 @@ Do not report a passed build based on a workflow launch, a partial log, or a moc
 
 ### Runner privacy gate
 
-OpenSill is public. Do not queue a job on a personal self-hosted machine in this public repository: GitHub's own **Set up job** log and job metadata can contain runner/machine identifiers before any workflow step executes, and checkout/setup failures can reveal absolute paths. Step-level masking and compiler-output filtering cannot guarantee those earlier records are private. A private, access-restricted build repository with an authorized runner (or a separately approved isolated neutral build environment) is required before remote execution. Do not change repository visibility or runner registration automatically.
+OpenSill is public. The owner has authorized the first self-hosted Windows job and accepted GitHub-managed machine/runner identifiers. The job uses a pinned public-source checkout without actions/checkout, captures all Git/build process output locally and emits only allowlisted status lines. No automatic retries, external actions, raw log uploads or debug-binary publication. GitHub-managed setup, runner and shell errors remain outside step-level control and may expose paths; this is not an absolute privacy guarantee. Do not change repository visibility or runner registration automatically. A private build context is required for strict guarantees.
 
 The local-only verification wrapper can be used without GitHub Actions:
 

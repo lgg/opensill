@@ -1,0 +1,76 @@
+name: Windows MVP — self-hosted verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/windows-mvp.yml'
+permissions: {}
+concurrency:
+  group: opensill-windows-mvp
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Verify pinned public source (private local diagnostics)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $VerbosePreference = 'SilentlyContinue'
+          $DebugPreference = 'SilentlyContinue'
+          try {
+            if (-not $env:LOCALAPPDATA -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
+              Write-Host 'BLOCKED: required local build environment unavailable.'
+              exit 2
+            }
+            $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $git) { Write-Host 'BLOCKED: Git'; exit 2 }
+            $root = Join-Path (Join-Path $env:LOCALAPPDATA 'OpenSillBuilds') ([Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $root
+            $source = Join-Path $root 'source'
+            $null = New-Item -ItemType Directory -Path $source
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $env:GCM_INTERACTIVE = 'Never'
+            $env:GIT_TRACE = '0'
+            $env:GIT_TRACE_PACKET = '0'
+            $env:GIT_TRACE_CURL = '0'
+            $env:GIT_CURL_VERBOSE = '0'
+            function Invoke-GitPrivate([string]$stage, [string[]]$arguments) {
+              $out = Join-Path $root ($stage + '.out')
+              $err = Join-Path $root ($stage + '.err')
+              $p = Start-Process -FilePath $git.Source -ArgumentList $arguments -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+              if ($p.ExitCode -ne 0) { Write-Host "FAIL checkout: $stage"; throw 'Checkout failed.' }
+              return $out
+            }
+            $null = Invoke-GitPrivate 'init' @('init','--quiet')
+            $null = Invoke-GitPrivate 'fetch' @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)
+            $null = Invoke-GitPrivate 'checkout' @('-c','core.hooksPath=NUL','checkout','--quiet','--detach','FETCH_HEAD')
+            $rev = Invoke-GitPrivate 'revision' @('rev-parse','HEAD')
+            if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
+            Write-Host 'PASS pinned source checkout.'
+            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
+            $out = Join-Path $root 'verify.stdout.log'
+            $err = Join-Path $root 'verify.stderr.log'
+            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            # Emit only complete allowlisted status lines, not arbitrary child output.
+            foreach ($line in [IO.File]::ReadLines($out)) {
+              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
+                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }

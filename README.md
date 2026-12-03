@@ -50,4 +50,4 @@ With Node.js available, run `node tests/ui-contract.cjs` for dependency-free UI 
 
 For local verification with controlled console output, see [the runner privacy gate](docs/WINDOWS-ACCEPTANCE.md#runner-privacy-gate). The private-log wrapper never uploads raw compiler logs.
 
-**CI policy:** no remote CI on a personal machine in this public repository without a verified privacy-safe setup. Owner authorization is required. No license granted yet; see licensing policy.
+**CI policy:** owner authorized the first Windows self-hosted verification with GitHub-managed runner/machine identifiers accepted. Our verification steps suppress private paths and raw compiler logs. No automatic retries or installation of system tools. GitHub-managed setup/runner errors are outside step-level control. No license granted yet; see licensing policy.
