@@ -1,53 +1,113 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="OpenSill logo" width="160"/>
+</p>
 
-<img src="docs/assets/logo.svg" width="88" height="88" alt="OpenSill icon">
+<h1 align="center">OpenSill</h1>
 
-<h1>OpenSill</h1>
+<p align="center">
+  <strong>Your screen. Your context. Your rules.</strong><br/>
+  A context-aware desktop toolbar for Windows.
+</p>
 
-**Your screen. Your context. Your rules.**
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%20x64-2469a6" alt="Windows 10 x64"/>
+  <img src="https://img.shields.io/badge/Tauri-2-555" alt="Tauri 2"/>
+  <a href="https://github.com/lgg/opensill/actions/workflows/windows-mvp.yml"><img src="https://github.com/lgg/opensill/actions/workflows/windows-mvp.yml/badge.svg?branch=master" alt="Windows build"/></a>
+  <img src="https://img.shields.io/badge/status-preview-orange" alt="Preview"/>
+</p>
 
-A free-to-use, source-available, context-aware desktop toolbar.<br>
-Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsoft Store.
-
-[![View MVP status](https://img.shields.io/badge/VIEW%20MVP%20STATUS-2469a6?style=for-the-badge)](docs/IMPLEMENTATION-STATUS.md)
-
-![Platform Windows 10 first](https://img.shields.io/badge/platform-Windows%2010%20first-2469a6)
-![Tauri 2](https://img.shields.io/badge/Tauri-2-555)
-![Development status](https://img.shields.io/badge/status-Windows%20build%20passed-2ea44f)
-
-[MVP](docs/MVP.md) · [Status](#status) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](#local-development-windows-10-22h2-x64)
-
-</div>
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="docs/PLUGIN-SDK.md">Plugin SDK</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="https://github.com/lgg/opensill/issues">Issues</a>
+</p>
 
 ---
 
-## Status
+OpenSill brings useful actions to the edge of your screen. Instead of switching between apps and utilities, you can work with selected text, clipboard content, files, links and media from one configurable toolbar.
 
-The Windows 10 MVP has reached its feature implementation checkpoint: all seven required context families and supporting settings/extensions have source implementations. The first Windows x64 CI build and all automated tests passed on 2026-12-03 ([verification run](https://github.com/lgg/opensill/actions/runs/47099884848/attempts/2)). **Interactive Windows acceptance and a public release are still pending.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
+Designed for multi-monitor desktops, OpenSill combines contextual actions with everyday shortcuts and widgets.
 
-- [MVP](docs/MVP.md) · [Implementation status and acceptance](docs/IMPLEMENTATION-STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
-- Independent Rust domain core, Tauri 2 host, local static web UI.
-- Per-display panels, profiles, focus routing, edge placement, overlay/AppBar, appearance presets, widget order, autohide, keyboard navigation, wheel overflow and monitor-aware utility windows. Refresh monitor inventory without discarding unsaved settings.
-- Selection and clipboard context, configurable browser translation, optional external AI, URLs/QR with image copy and PNG export, GitHub links, Explorer selection and checked subsets, file paths, incremental image batches, on-demand local thumbnails, image resize/convert/compress with measured output sizes, dimensions and operation progress, local OCR and PDF output.
-- Developer transformations, confirmed terminal and custom actions, call timer and supported controls, native media controls, volume, desktop utilities (direct clipboard history, image tools, custom actions and AI access), pausable countdown and configurable pinned applications with in-place editing.
-- Optional local multi-format clipboard history with configurable retention, full-text/path search, format filters and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
-- Built-in action groups, searchable and reorderable custom rules with disabled duplication, a native executable picker and side-effect-free sample previews, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
+## Features
 
-The first local CI executable was independently checked for existence, size and SHA-256. The exact resolved Cargo.lock is tracked; locked verification is pending. Automated build success is not proof of interactive native behavior. See [the Windows verification and acceptance runbook](docs/WINDOWS-ACCEPTANCE.md) for the next gate, known limitations and reproducible checks. Feature expansion is deferred until the first Windows acceptance pass.
+| Context | What you can do |
+| --- | --- |
+| **Text** | Copy selected text, translate it in your browser, or rewrite it with an optional AI provider. |
+| **Links** | Open URLs in your preferred browser, generate QR codes, shorten links and access GitHub shortcuts. |
+| **Files & images** | Work with Explorer selections, copy paths, resize, convert or compress images, extract text with OCR and export to PDF. |
+| **Developer** | Format and validate JSON, encode or decode Base64, run explicitly approved terminal commands. |
+| **Calls** | Control microphone mute, speaker volume, call timers and supported call shortcuts. |
+| **Music** | View track information, control playback and adjust volume. |
+| **Desktop** | Pin applications, launch commands, view system metrics, use a clock, calendar and countdown timer. |
 
-## Local development (Windows 10 22H2 x64)
+### Make it yours
 
-Install Rust MSVC toolchain, Visual Studio C++ Build Tools and WebView2 manually if absent. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). From the repository root:
+- **Multi-monitor support** — mirrored, independent, follow-focus and hybrid panel modes, with per-display profiles.
+- **Customizable toolbar** — themes, placement, autohide, widget order and keyboard shortcuts.
+- **Clipboard history** — optional local history for text, images, files and rich text, with retention settings and privacy exclusions.
+- **Custom actions and plugins** — configurable rules, URL and command actions, HTTP integrations and external JSON-RPC plugins.
+- **Optional AI** — connect your own local or remote model endpoint for text and code assistance.
+
+### Privacy by design
+
+No account, subscription or bundled AI model is required. Clipboard history is optional, external AI requests require an explicit action, and commands are reviewed before execution. Imported plugins are disabled until enabled.
+
+## Getting started
+
+> **Preview:** Windows x64 builds and automated tests pass. Interactive testing on Windows 10 22H2 is still in progress. No public installer or binary release is available yet.
+
+### Build from source
+
+**Prerequisites:** Git, Rust with the Windows MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK and WebView2 Runtime. Node.js is needed only for UI tests. See [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```powershell
-cargo test -p opensill-core
-cargo check -p opensill-desktop
-cargo test -p opensill-desktop
-cargo run -p opensill-desktop
+git clone https://github.com/lgg/opensill.git
+cd opensill
+cargo run --locked -p opensill-desktop
 ```
 
-With Node.js available, run `node tests/ui-contract.cjs` for dependency-free UI contract and mocked interaction tests. No Node build is required to run the application. To execute the local UI/Rust checks and debug build in one pass on Windows, run `powershell -NoProfile -File scripts/verify-windows.ps1`. The script uses existing tools and never creates or starts CI.
+To build the executable without launching the application:
 
-For local verification with controlled console output, see [the runner privacy gate](docs/WINDOWS-ACCEPTANCE.md#runner-privacy-gate). The private-log wrapper never uploads raw compiler logs.
+```powershell
+cargo build --locked -p opensill-desktop
+```
 
-**CI policy:** owner authorized the first Windows self-hosted verification with GitHub-managed runner/machine identifiers accepted. Our verification steps suppress private paths and raw compiler logs. No automatic retries or installation of system tools. GitHub-managed setup/runner errors are outside step-level control. No license granted yet; see licensing policy.
+The executable is available at `target/debug/opensill-desktop.exe`.
+
+<details>
+<summary>Development and tests</summary>
+
+```powershell
+node tests/ui-contract.cjs
+cargo test --locked -p opensill-core
+cargo test --locked -p opensill-desktop
+```
+
+For the complete local Windows verification, run:
+
+```powershell
+powershell -NoProfile -File scripts/verify-windows.ps1 -Locked
+```
+
+OpenSill uses a Rust core, a Tauri 2 desktop host and a static web UI. No Node.js frontend build is required.
+
+</details>
+
+## Documentation
+
+| Guide | Description |
+| --- | --- |
+| [Architecture](docs/ARCHITECTURE.md) | Project structure and native integrations |
+| [Plugin SDK](docs/PLUGIN-SDK.md) | Create custom actions and external plugins |
+| [MVP](docs/MVP.md) | Supported scope and requirements |
+| [Roadmap](docs/ROADMAP.md) | Planned features, Windows 11, Linux and macOS |
+
+## Feedback
+
+Have an idea, found a bug or encountered an unsupported application? [Open an issue](https://github.com/lgg/opensill/issues/new). Please remove personal information and local paths from diagnostic logs before sharing them.
+
+## License
+
+OpenSill's source code is publicly viewable. The intended license is non-commercial and source-available, but the final license text is not yet published. See [licensing policy](docs/LICENSING.md) for details.
