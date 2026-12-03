@@ -11,3 +11,8 @@ edition = "2021"
 inherits = "dev"
 debug = 0
 incremental = false
+
+# Standalone GUI preview, no PDBs or incremental caches.
+[profile.portable]
+inherits = "ci"
+debug-assertions = false

@@ -1,0 +1,127 @@
+name: Windows portable preview — v0.1.0
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/windows-portable-preview.yml']
+permissions:
+  contents: write
+concurrency:
+  group: opensill-windows-mvp
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Build, scan and publish portable preview
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $VerbosePreference = 'SilentlyContinue'
+          $DebugPreference = 'SilentlyContinue'
+          $phase = 'environment'
+          try {
+            if (-not $env:LOCALAPPDATA -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
+              Write-Host 'BLOCKED: required local build environment unavailable.'
+              exit 2
+            }
+            $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $git) { Write-Host 'BLOCKED: Git'; exit 2 }
+            $phase = 'cache-root'
+            $builds = Join-Path $env:LOCALAPPDATA 'OpenSillBuilds'
+            $null = New-Item -ItemType Directory -Path $builds -Force
+            $pointer = Join-Path $builds 'persistent-checkout-v1.txt'
+            $root = Join-Path $builds ([Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $root
+            # Reuse a dedicated checkout on this runner only. The first
+            # migration can adopt a previous build at the exact known commit.
+            $reuse = $null
+            $phase = 'cache-discovery'
+            if (Test-Path -LiteralPath $pointer -PathType Leaf) {
+              $id = [IO.File]::ReadAllText($pointer).Trim()
+              if ($id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid cache pointer.' }
+              $reuse = Join-Path $builds $id
+            } else {
+              foreach ($dir in (Get-ChildItem -LiteralPath $builds -Directory | Sort-Object LastWriteTime -Descending)) {
+                if ($dir.Name -notmatch '^[0-9a-f]{32}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                $oldRev = Join-Path $dir.FullName 'revision.out'
+                $oldSource = Join-Path $dir.FullName 'source'
+                if ((Test-Path -LiteralPath $oldRev -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $oldSource '.git') -PathType Container) -and
+                    [IO.File]::ReadAllText($oldRev).Trim() -eq '22b1ed66673e802a50416ef275afa4cd81d306a0') {
+                  $reuse = $dir.FullName
+                  break
+                }
+              }
+            }
+            $phase = 'cache-validation'
+            if ($reuse) {
+              $source = Join-Path $reuse 'source'
+              foreach ($dir in @($reuse,$source,(Join-Path $source '.git'))) {
+                $item = Get-Item -LiteralPath $dir -Force
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache directory.' }
+              }
+              Write-Host 'PASS local checkout cache selected.'
+            } else {
+              $source = Join-Path $root 'source'
+              $null = New-Item -ItemType Directory -Path $source
+              $reuse = $root
+              Write-Host 'Local checkout cache cold.'
+            }
+            $phase = 'checkout'
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $env:GCM_INTERACTIVE = 'Never'
+            $env:GIT_TRACE = '0'
+            $env:GIT_TRACE_PACKET = '0'
+            $env:GIT_TRACE_CURL = '0'
+            $env:GIT_CURL_VERBOSE = '0'
+            function Invoke-GitPrivate([string]$stage, [string[]]$arguments) {
+              $out = Join-Path $root ($stage + '.out')
+              $err = Join-Path $root ($stage + '.err')
+              $p = Start-Process -FilePath $git.Source -ArgumentList $arguments -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+              if ($p.ExitCode -ne 0) { Write-Host "FAIL checkout: $stage"; throw 'Checkout failed.' }
+              return $out
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $source '.git') -PathType Container)) {
+              $null = Invoke-GitPrivate 'init' @('init','--quiet')
+            } else {
+              $status = Invoke-GitPrivate 'status' @('status','--porcelain','--untracked-files=no')
+              if ([IO.File]::ReadAllText($status).Trim()) { throw 'Cached source has tracked changes.' }
+            }
+            $null = Invoke-GitPrivate 'fetch' @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)
+            # Preserve the previously generated untracked Cargo.lock when the
+            # exact lockfile becomes tracked. Never discard an unrelated file.
+            $lock = Join-Path $source 'Cargo.lock'
+            if (Test-Path -LiteralPath $lock -PathType Leaf) {
+              $tracked = Invoke-GitPrivate 'tracked-lock' @('ls-files','--','Cargo.lock')
+              $incoming = Invoke-GitPrivate 'incoming-lock' @('ls-tree','FETCH_HEAD','Cargo.lock')
+              if (-not [IO.File]::ReadAllText($tracked).Trim() -and [IO.File]::ReadAllText($incoming).Trim()) {
+                if ((Get-Item -LiteralPath $lock -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe generated lockfile.' }
+                Move-Item -LiteralPath $lock -Destination (Join-Path $root 'previous-Cargo.lock')
+              }
+            }
+            $null = Invoke-GitPrivate 'checkout' @('-c','core.hooksPath=NUL','checkout','--quiet','--detach','FETCH_HEAD')
+            $rev = Invoke-GitPrivate 'revision' @('rev-parse','HEAD')
+            if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
+            [IO.File]::WriteAllText($pointer, (Split-Path -Leaf $reuse))
+            Write-Host 'PASS pinned source checkout.'
+            $phase = 'portable-release'
+            $ps = Get-Command powershell.exe -CommandType Application | Select-Object -First 1
+            $out = Join-Path $root 'portable-release.stdout.log'
+            $err = Join-Path $root 'portable-release.stderr.log'
+            # Quote path arguments for Start-Process; raw output remains local.
+            $args = @('-NoProfile','-NonInteractive','-File','scripts/publish-portable-preview.ps1','-Source',('"' + $source + '"'),'-LogDirectory',('"' + $root + '"'))
+            $p = Start-Process -FilePath $ps.Source -ArgumentList $args -WorkingDirectory $source -NoNewWindow -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError $err
+            foreach ($line in [IO.File]::ReadLines($out)) {
+              if ($line -match '^(?:START portable build \(locked dependencies; embedded UI\)|PASS portable build|PASS x64 GUI executable and embedded-path scan|EXE bytes: [0-9]+|EXE SHA256: [A-Fa-f0-9]{64}|PASS portable preview published|BLOCKED: (?:installed Rustup/MSVC toolchain not detected\.|installed Rust MSVC toolchain not found\.|at least 10 GiB free build space required\.|embedded local path detected\.|embedded machine identifier detected\.|embedded private-looking absolute path detected\.|portable release failed at (?:preflight|build|privacy-scan|publish)\.)|Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch))$') { Write-Host $line }
+            }
+            exit $p.ExitCode
+          } catch {
+            Write-Host ("BLOCKED: release wrapper failed at {0}." -f $phase)
+            exit 1
+          }
