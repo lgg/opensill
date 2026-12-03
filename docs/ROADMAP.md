@@ -12,4 +12,4 @@ Tracked by [#2](https://github.com/lgg/opensill/issues/2); MVP checklist [#1](ht
 
 No automated CI or runner use until explicitly approved. Test local where tools are available, report missing checks separately. No unchecked requirement becomes complete merely because its UI exists.
 
-Current gate (2026-12-03): step 2 source implementation and Windows automated build/test gates passed; exact lockfile verification and interactive Windows acceptance are pending. Use [the Windows runbook](WINDOWS-ACCEPTANCE.md). Defer step 3+ feature expansion until the MVP acceptance defects are resolved.
+Current gate (2026-12-03): step 2 source implementation and Windows automated build/test gates passed; the exact dependency lockfile is captured; locked verification and interactive Windows acceptance are pending. Use [the Windows runbook](WINDOWS-ACCEPTANCE.md). Defer step 3+ feature expansion until the MVP acceptance defects are resolved.

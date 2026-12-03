@@ -33,7 +33,7 @@ The Windows 10 MVP has reached its feature implementation checkpoint: all seven 
 - Optional local multi-format clipboard history with configurable retention, full-text/path search, format filters and privacy exclusions, optional Windows history integration (shortcut hidden by default), supervised native capture/selection/write helpers and local diagnostics.
 - Built-in action groups, searchable and reorderable custom rules with disabled duplication, a native executable picker and side-effect-free sample previews, imported plugin manifests and external RPC process lifecycle. Imported plugins are disabled until explicitly enabled.
 
-Source coverage is not proof of working native behavior. See [the Windows verification and acceptance runbook](docs/WINDOWS-ACCEPTANCE.md) for the next gate, known limitations and reproducible checks. Feature expansion is deferred until the first Windows acceptance pass.
+The first local CI executable was independently checked for existence, size and SHA-256. The exact resolved Cargo.lock is tracked; locked verification is pending. Automated build success is not proof of interactive native behavior. See [the Windows verification and acceptance runbook](docs/WINDOWS-ACCEPTANCE.md) for the next gate, known limitations and reproducible checks. Feature expansion is deferred until the first Windows acceptance pass.
 
 ## Local development (Windows 10 22H2 x64)
 

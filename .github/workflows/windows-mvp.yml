@@ -102,6 +102,17 @@ jobs:
               if ([IO.File]::ReadAllText($status).Trim()) { throw 'Cached source has tracked changes.' }
             }
             $null = Invoke-GitPrivate 'fetch' @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)
+            # Preserve the previously generated untracked Cargo.lock when the
+            # exact lockfile becomes tracked. Never discard an unrelated file.
+            $lock = Join-Path $source 'Cargo.lock'
+            if (Test-Path -LiteralPath $lock -PathType Leaf) {
+              $tracked = Invoke-GitPrivate 'tracked-lock' @('ls-files','--','Cargo.lock')
+              $incoming = Invoke-GitPrivate 'incoming-lock' @('ls-tree','FETCH_HEAD','Cargo.lock')
+              if (-not [IO.File]::ReadAllText($tracked).Trim() -and [IO.File]::ReadAllText($incoming).Trim()) {
+                if ((Get-Item -LiteralPath $lock -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe generated lockfile.' }
+                Move-Item -LiteralPath $lock -Destination (Join-Path $root 'previous-Cargo.lock')
+              }
+            }
             $null = Invoke-GitPrivate 'checkout' @('-c','core.hooksPath=NUL','checkout','--quiet','--detach','FETCH_HEAD')
             $rev = Invoke-GitPrivate 'revision' @('rev-parse','HEAD')
             if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
@@ -133,7 +144,15 @@ jobs:
             if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
             $out = Join-Path $root 'verify.stdout.log'
             $err = Join-Path $root 'verify.stderr.log'
-            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile')
+            if (Test-Path -LiteralPath (Join-Path $source 'Cargo.lock') -PathType Leaf) {
+              $tracked = Invoke-GitPrivate 'verify-tracked-lock' @('ls-files','--','Cargo.lock')
+              if ([IO.File]::ReadAllText($tracked).Trim() -eq 'Cargo.lock') {
+                $verifyArgs += '-Locked'
+                Write-Host 'PASS tracked dependency lockfile selected.'
+              }
+            }
+            $p = Start-Process -FilePath $ps.Source -ArgumentList $verifyArgs -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
             # Emit only complete allowlisted status lines, not arbitrary child output.
             foreach ($line in [IO.File]::ReadLines($out)) {
               if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
