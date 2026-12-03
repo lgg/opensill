@@ -110,29 +110,7 @@ jobs:
                 $previousCheck = Join-Path $previous.FullName 'desktop-check.stderr.log'
                 if (Test-Path -LiteralPath $previousCheck -PathType Leaf) {
                   & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log $previousCheck | ForEach-Object {
-                    if ($_ -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}
-            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
-            $out = Join-Path $root 'verify.stdout.log'
-            $err = Join-Path $root 'verify.stderr.log'
-            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-            # Emit only complete allowlisted status lines, not arbitrary child output.
-            foreach ($line in [IO.File]::ReadLines($out)) {
-              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
-                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
-                  $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5} E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                Write-Host $line
-              }
-            }
-            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-            exit $p.ExitCode
-          } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
-            exit 1
-          }
-) { Write-Host ('Previous ' + $_) }
+                    if ($_ -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$') { Write-Host ('Previous ' + $_) }
                   }
                 }
               }
@@ -146,84 +124,8 @@ jobs:
             foreach ($line in [IO.File]::ReadLines($out)) {
               if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
                   $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
-                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                Write-Host $line
-              }
-            }
-            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-            exit $p.ExitCode
-          } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
-            exit 1
-          }
- -or
-                  $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)* E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                Write-Host $line
-              }
-            }
-            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-            exit $p.ExitCode
-          } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
-            exit 1
-          }
-) { Write-Host ('Previous ' + $_) }
-                  }
-                }
-              }
-            }
-            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
-            $out = Join-Path $root 'verify.stdout.log'
-            $err = Join-Path $root 'verify.stderr.log'
-            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-            # Emit only complete allowlisted status lines, not arbitrary child output.
-            foreach ($line in [IO.File]::ReadLines($out)) {
-              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
-                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
-                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                Write-Host $line
-              }
-            }
-            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-            exit $p.ExitCode
-          } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
-            exit 1
-          }
- -or
-                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                Write-Host $line
-              }
-            }
-            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-            exit $p.ExitCode
-          } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
-            exit 1
-          }
-) { Write-Host ('Previous ' + $_) }
-                  }
-                }
-              }
-            }
-            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
-            $out = Join-Path $root 'verify.stdout.log'
-            $err = Join-Path $root 'verify.stderr.log'
-            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-            # Emit only complete allowlisted status lines, not arbitrary child output.
-            foreach ($line in [IO.File]::ReadLines($out)) {
-              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
-                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$' -or
+                  $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*$' -or
                   $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
                   $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
                   $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
