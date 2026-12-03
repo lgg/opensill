@@ -1,6 +1,6 @@
 # Local-only Windows verification; does not mask GitHub's own job setup.
 [CmdletBinding()]
-param([switch]$PreflightOnly, [switch]$Locked)
+param([switch]$PreflightOnly, [switch]$Locked, [switch]$CiProfile)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $VerbosePreference = 'SilentlyContinue'
@@ -130,6 +130,7 @@ try {
     }
     $flags = @()
     if ($Locked) { $flags += '--locked' }
+    if ($CiProfile) { $flags += @('--profile','ci') }
     Invoke-Stage 'ui-contract' $node @('tests/ui-contract.cjs')
     Invoke-Stage 'core-tests' $cargo (@('test','-p','opensill-core') + $flags)
     Invoke-Stage 'desktop-check' $cargo (@('check','-p','opensill-desktop') + $flags)

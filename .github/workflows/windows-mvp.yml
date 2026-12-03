@@ -11,6 +11,7 @@ on:
       - 'tests/**'
       - 'scripts/verify-windows-private.ps1'
       - 'scripts/safe-rust-diagnostics.ps1'
+      - 'scripts/prepare-windows-ci-storage.ps1'
       - 'Cargo.toml'
       - 'Cargo.lock'
 permissions: {}
@@ -22,8 +23,6 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
-    env:
-      OPENSILL_DIAGNOSTICS_ONLY: '1'
     defaults:
       run:
         shell: powershell
@@ -125,13 +124,16 @@ jobs:
                 }
               } else { Write-Host 'Previous desktop test logs unavailable on this runner.' }
             }
-            if ($env:OPENSILL_DIAGNOSTICS_ONLY -eq '1') { Write-Host 'PASS diagnostic-only run; no compilation performed.'; exit 0 }
+            $phase = 'build-storage'
+            $ready = & (Join-Path $source 'scripts/prepare-windows-ci-storage.ps1') -Source $source
+            if ($ready -ne $true) { exit 2 }
+            $env:CARGO_TARGET_DIR = Join-Path $source 'target'
             $phase = 'verification'
             $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
             $out = Join-Path $root 'verify.stdout.log'
             $err = Join-Path $root 'verify.stderr.log'
-            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
             # Emit only complete allowlisted status lines, not arbitrary child output.
             foreach ($line in [IO.File]::ReadLines($out)) {
               if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
