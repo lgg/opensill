@@ -77,3 +77,7 @@ Record each case as PASS / FAIL / BLOCKED / NOT RUN, with build SHA, Windows ver
 ## Current evidence
 
 699/699 UI mock assertions, 16 checker self-checks and 8/8 Python protocol test methods passed; all ten UI pages and 96 native handler definitions/registrations checked. No Windows execution, native Rust test results, dependency resolution, lockfile or executable available from the source-review environment. No CI run authorized or started.
+
+### Repeated Windows checks
+
+The owner-authorized master workflow now retains a dedicated local checkout and Cargo target between runs on the same runner account. A one-time migration can reuse the previous known checkout. A new runner/cache may still require a cold compilation. No cache or raw logs are uploaded. The log reports only allowlisted Rust codes and verified repository-relative source locations, plus failed test names. No automatic retry loops; master changes to source, tests, manifests and verification scripts trigger one verification. The local Cargo.lock is retained until it can be reviewed and committed.

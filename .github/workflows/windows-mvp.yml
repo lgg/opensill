@@ -5,13 +5,21 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/windows-mvp.yml'
-      - 'crates/opensill-core/src/ai.rs'
+      - 'crates/opensill-core/**'
+      - 'src-tauri/**'
+      - 'ui/**'
+      - 'tests/**'
+      - 'scripts/verify-windows-private.ps1'
+      - 'scripts/safe-rust-diagnostics.ps1'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
 permissions: {}
 concurrency:
   group: opensill-windows-mvp
   cancel-in-progress: false
 jobs:
   verify:
+    if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
     defaults:
@@ -31,10 +39,43 @@ jobs:
             }
             $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $git) { Write-Host 'BLOCKED: Git'; exit 2 }
-            $root = Join-Path (Join-Path $env:LOCALAPPDATA 'OpenSillBuilds') ([Guid]::NewGuid().ToString('N'))
+            $builds = Join-Path $env:LOCALAPPDATA 'OpenSillBuilds'
+            $null = New-Item -ItemType Directory -Path $builds -Force
+            $pointer = Join-Path $builds 'persistent-checkout-v1.txt'
+            $root = Join-Path $builds ([Guid]::NewGuid().ToString('N'))
             $null = New-Item -ItemType Directory -Path $root
-            $source = Join-Path $root 'source'
-            $null = New-Item -ItemType Directory -Path $source
+            # Reuse a dedicated checkout on this runner only. The first
+            # migration can adopt a previous build at the exact known commit.
+            $reuse = $null
+            if (Test-Path -LiteralPath $pointer -PathType Leaf) {
+              $id = [IO.File]::ReadAllText($pointer).Trim()
+              if ($id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid cache pointer.' }
+              $reuse = Join-Path $builds $id
+            } else {
+              foreach ($dir in (Get-ChildItem -LiteralPath $builds -Directory | Sort-Object LastWriteTime -Descending)) {
+                if ($dir.Name -notmatch '^[0-9a-f]{32}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                $oldRev = Join-Path $dir.FullName 'revision.out'
+                $oldSource = Join-Path $dir.FullName 'source'
+                if ((Test-Path -LiteralPath $oldRev -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $oldSource '.git') -PathType Container) -and
+                    [IO.File]::ReadAllText($oldRev).Trim() -eq '22b1ed66673e802a50416ef275afa4cd81d306a0') {
+                  $reuse = $dir.FullName
+                  break
+                }
+              }
+            }
+            if ($reuse) {
+              $source = Join-Path $reuse 'source'
+              foreach ($dir in @($reuse,$source,(Join-Path $source '.git'))) {
+                $item = Get-Item -LiteralPath $dir
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache directory.' }
+              }
+              Write-Host 'PASS local checkout cache selected.'
+            } else {
+              $source = Join-Path $root 'source'
+              $null = New-Item -ItemType Directory -Path $source
+              $reuse = $root
+              Write-Host 'Local checkout cache cold.'
+            }
             $env:GIT_TERMINAL_PROMPT = '0'
             $env:GCM_INTERACTIVE = 'Never'
             $env:GIT_TRACE = '0'
@@ -48,12 +89,132 @@ jobs:
               if ($p.ExitCode -ne 0) { Write-Host "FAIL checkout: $stage"; throw 'Checkout failed.' }
               return $out
             }
-            $null = Invoke-GitPrivate 'init' @('init','--quiet')
+            if (-not (Test-Path -LiteralPath (Join-Path $source '.git') -PathType Container)) {
+              $null = Invoke-GitPrivate 'init' @('init','--quiet')
+            } else {
+              $status = Invoke-GitPrivate 'status' @('status','--porcelain','--untracked-files=no')
+              if ([IO.File]::ReadAllText($status).Trim()) { throw 'Cached source has tracked changes.' }
+            }
             $null = Invoke-GitPrivate 'fetch' @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)
             $null = Invoke-GitPrivate 'checkout' @('-c','core.hooksPath=NUL','checkout','--quiet','--detach','FETCH_HEAD')
             $rev = Invoke-GitPrivate 'revision' @('rev-parse','HEAD')
             if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
+            [IO.File]::WriteAllText($pointer, (Split-Path -Leaf $reuse))
             Write-Host 'PASS pinned source checkout.'
+            # Recover sanitized locations from the previous failed native check.
+            # No previous raw log contents are copied into public output.
+            $oldLogs = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
+            if (Test-Path -LiteralPath $oldLogs -PathType Container) {
+              $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+              if ($previous) {
+                $previousCheck = Join-Path $previous.FullName 'desktop-check.stderr.log'
+                if (Test-Path -LiteralPath $previousCheck -PathType Leaf) {
+                  & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log $previousCheck | ForEach-Object {
+                    if ($_ -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}
+            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
+            $out = Join-Path $root 'verify.stdout.log'
+            $err = Join-Path $root 'verify.stderr.log'
+            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            # Emit only complete allowlisted status lines, not arbitrary child output.
+            foreach ($line in [IO.File]::ReadLines($out)) {
+              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
+                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5} E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }
+) { Write-Host ('Previous ' + $_) }
+                  }
+                }
+              }
+            }
+            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
+            $out = Join-Path $root 'verify.stdout.log'
+            $err = Join-Path $root 'verify.stderr.log'
+            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            # Emit only complete allowlisted status lines, not arbitrary child output.
+            foreach ($line in [IO.File]::ReadLines($out)) {
+              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
+                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }
+ -or
+                  $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)* E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }
+) { Write-Host ('Previous ' + $_) }
+                  }
+                }
+              }
+            }
+            $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
+            $out = Join-Path $root 'verify.stdout.log'
+            $err = Join-Path $root 'verify.stderr.log'
+            $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            # Emit only complete allowlisted status lines, not arbitrary child output.
+            foreach ($line in [IO.File]::ReadLines($out)) {
+              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
+                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }
+ -or
+                  $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                  $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                  $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                Write-Host $line
+              }
+            }
+            if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+            exit $p.ExitCode
+          } catch {
+            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            exit 1
+          }
+) { Write-Host ('Previous ' + $_) }
+                  }
+                }
+              }
+            }
             $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
             $out = Join-Path $root 'verify.stdout.log'
