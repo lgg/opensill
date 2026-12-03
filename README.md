@@ -13,7 +13,7 @@ Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsof
 
 ![Platform Windows 10 first](https://img.shields.io/badge/platform-Windows%2010%20first-2469a6)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-555)
-![Development status](https://img.shields.io/badge/status-awaiting%20Windows%20verification-555)
+![Development status](https://img.shields.io/badge/status-Windows%20build%20passed-2ea44f)
 
 [MVP](docs/MVP.md) · [Status](#status) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](#local-development-windows-10-22h2-x64)
 
@@ -23,7 +23,7 @@ Windows 10 first; Linux and macOS planned. No accounts, subscription or Microsof
 
 ## Status
 
-The Windows 10 MVP has reached its feature implementation checkpoint: all seven required context families and supporting settings/extensions have source implementations. The final source-scope review is complete; the next gate is the first native Windows build and acceptance run. **No verified Windows executable or release yet.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
+The Windows 10 MVP has reached its feature implementation checkpoint: all seven required context families and supporting settings/extensions have source implementations. The first Windows x64 CI build and all automated tests passed on 2026-12-03 ([verification run](https://github.com/lgg/opensill/actions/runs/47099884848/attempts/2)). **Interactive Windows acceptance and a public release are still pending.** The authoritative acceptance checklist is [#1](https://github.com/lgg/opensill/issues/1); the long-term roadmap is [#2](https://github.com/lgg/opensill/issues/2).
 
 - [MVP](docs/MVP.md) · [Implementation status and acceptance](docs/IMPLEMENTATION-STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/RESEARCH.md) · [Licensing policy](docs/LICENSING.md)
 - Independent Rust domain core, Tauri 2 host, local static web UI.

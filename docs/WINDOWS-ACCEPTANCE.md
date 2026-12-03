@@ -1,6 +1,6 @@
 # Windows 10 MVP — build and acceptance gate
 
-**Candidate:** source commit [`c1efa8f`](https://github.com/lgg/opensill/commit/c1efa8f9319ed34e4da2dac650ad20ccfffe20b5). **Status:** source-scope review complete; not built or accepted on Windows. The original [issue #1](https://github.com/lgg/opensill/issues/1) remains authoritative and open. No remote execution or workflow without explicit owner approval.
+**Candidate:** source commit [`c1efa8f`](https://github.com/lgg/opensill/commit/c1efa8f9319ed34e4da2dac650ad20ccfffe20b5). **Status:** first Windows automated build and tests passed at `5ba8ebb` on 2026-12-03; interactive acceptance pending. The original [issue #1](https://github.com/lgg/opensill/issues/1) remains authoritative and open. No remote execution or workflow without explicit owner approval.
 
 ## 1. Source requirement traceability
 
@@ -85,3 +85,9 @@ The owner-authorized master workflow now retains a dedicated local checkout and 
 ### Native test build storage
 
 Run 47090174728 passed UI, Core tests and the native Desktop check; the test build failed due to insufficient disk space (confirmed by diagnostics-only run 47099511614). The self-hosted workflow now uses a compact Cargo `ci` profile (no debug symbols or incremental compilation; local developer profiles unchanged), a dedicated persistent target directory, and a preflight free-space gate. It may delete only obsolete Cargo `target/debug` directories of its own verified previous OpenSill CI checkouts, after rejecting reparse points and validating the Cargo cache marker. It retains source, logs, the current compact target, other projects and personal files. No system tools are installed. The first compact build requires a cold compile; subsequent builds reuse its artifacts. The full test/build gate remains open until actual verification succeeds.
+
+## First successful native build — 2026-12-03
+
+[Windows verification run 47099884848, attempt 2](https://github.com/lgg/opensill/actions/runs/47099884848/attempts/2), source commit `5ba8ebbc1cb93d8935d11472bf028e2756188fd2`: all six verification stages passed (UI contract, core tests, desktop check, desktop test check, desktop tests, desktop build). The compact CI profile produces `target/ci/opensill-desktop.exe` in the dedicated runner checkout. Free build-volume space at start: 330 GiB. No tools installed, no raw paths or diagnostics published by project scripts. The executable is local to the build machine, not a public release. The native application itself was not interactively launched. The original issue remains open for lockfile verification and hardware acceptance. A short evidence-only workflow checks the existing executable and exports only strictly validated public Cargo dependency metadata; it never rebuilds or uploads the executable.
+
+To locate the built executable on the same runner account, use the local checkout pointer under the environment's LOCALAPPDATA OpenSillBuilds directory, then open `source/target/ci/opensill-desktop.exe` manually. No administrator privileges or installer are intended.
