@@ -32,6 +32,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $VerbosePreference = 'SilentlyContinue'
           $DebugPreference = 'SilentlyContinue'
+          $phase = 'environment'
           try {
             if (-not $env:LOCALAPPDATA -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
               Write-Host 'BLOCKED: required local build environment unavailable.'
@@ -39,6 +40,7 @@ jobs:
             }
             $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $git) { Write-Host 'BLOCKED: Git'; exit 2 }
+            $phase = 'cache-root'
             $builds = Join-Path $env:LOCALAPPDATA 'OpenSillBuilds'
             $null = New-Item -ItemType Directory -Path $builds -Force
             $pointer = Join-Path $builds 'persistent-checkout-v1.txt'
@@ -47,6 +49,7 @@ jobs:
             # Reuse a dedicated checkout on this runner only. The first
             # migration can adopt a previous build at the exact known commit.
             $reuse = $null
+            $phase = 'cache-discovery'
             if (Test-Path -LiteralPath $pointer -PathType Leaf) {
               $id = [IO.File]::ReadAllText($pointer).Trim()
               if ($id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid cache pointer.' }
@@ -63,10 +66,11 @@ jobs:
                 }
               }
             }
+            $phase = 'cache-validation'
             if ($reuse) {
               $source = Join-Path $reuse 'source'
               foreach ($dir in @($reuse,$source,(Join-Path $source '.git'))) {
-                $item = Get-Item -LiteralPath $dir
+                $item = Get-Item -LiteralPath $dir -Force
                 if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache directory.' }
               }
               Write-Host 'PASS local checkout cache selected.'
@@ -76,6 +80,7 @@ jobs:
               $reuse = $root
               Write-Host 'Local checkout cache cold.'
             }
+            $phase = 'checkout'
             $env:GIT_TERMINAL_PROMPT = '0'
             $env:GCM_INTERACTIVE = 'Never'
             $env:GIT_TRACE = '0'
@@ -103,6 +108,7 @@ jobs:
             Write-Host 'PASS pinned source checkout.'
             # Recover sanitized locations from the previous failed native check.
             # No previous raw log contents are copied into public output.
+            $phase = 'prior-diagnostics'
             $oldLogs = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
             if (Test-Path -LiteralPath $oldLogs -PathType Container) {
               $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -115,6 +121,7 @@ jobs:
                 }
               }
             }
+            $phase = 'verification'
             $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
             $out = Join-Path $root 'verify.stdout.log'
@@ -135,6 +142,6 @@ jobs:
             if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
             exit $p.ExitCode
           } catch {
-            Write-Host 'BLOCKED: verification wrapper failed; private diagnostics retained locally.'
+            Write-Host ("BLOCKED: verification wrapper failed at {0}; private diagnostics retained locally." -f $phase)
             exit 1
           }
