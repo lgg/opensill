@@ -4,6 +4,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $phase = 'preflight'
 try {
+    # Keep release authorization out of the compiler/build-script environment.
+    $releaseToken = $env:GH_TOKEN
+    Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
+    if (-not $releaseToken) { throw 'Release authorization unavailable.' }
     $Source = [IO.Path]::GetFullPath($Source)
     $null = New-Item -ItemType Directory -Path $LogDirectory -Force
     function Invoke-Private([string]$Exe,[string[]]$Arguments,[string]$Name) {
@@ -78,7 +82,7 @@ try {
     if ($pe -lt 64 -or $pe -gt ($bytes.Length - 96) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or
         [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b -or
         [BitConverter]::ToUInt16($bytes,$pe+24+68) -ne 2) { throw 'Expected x64 GUI executable.' }
-    $texts = @([Text.Encoding]::GetEncoding(28591).GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes,1,$bytes.Length-1))
+    $texts = @([Text.Encoding]::GetEncoding(28591).GetString($bytes),[Text.Encoding]::UTF8.GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes,1,$bytes.Length-1))
     # Scan both narrow and wide strings for real machine paths and identifiers.
     # Do not output the matched text or offsets.
     $needles = @($env:USERPROFILE,$env:LOCALAPPDATA,$env:APPDATA,$env:TEMP,$env:TMP,$env:CARGO_HOME,$env:RUSTUP_HOME,$env:RUNNER_TEMP,$env:RUNNER_WORKSPACE,$env:GITHUB_WORKSPACE,$Source)
@@ -106,12 +110,18 @@ try {
     Write-Host ('EXE bytes: {0}' -f $exe.Length)
     Write-Host ('EXE SHA256: {0}' -f (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash)
     $phase = 'publish'
-    if (-not $env:GH_TOKEN -or $env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Publication authorization missing.' }
-    $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+    if (-not $releaseToken -or $env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Publication authorization missing.' }
+    $headers = @{ Authorization = 'Bearer ' + $releaseToken; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
     $api = 'https://api.github.com/repos/lgg/opensill'
     $tag = 'v0.1.0'
     $asset = 'OpenSill-v0.1.0-windows-x64-portable.exe'
     $existing = $null
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $existingTag = $null
+    try { $existingTag = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
+        if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+    }
+    if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $env:GITHUB_SHA)) { throw 'Tag already identifies another revision.' }
     try { $existing = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
         if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
     }
@@ -121,8 +131,8 @@ try {
         $existing = Invoke-RestMethod -Uri "$api/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress) -UseBasicParsing
     }
     if (-not $existing.draft -or $existing.tag_name -ne $tag -or $existing.target_commitish -ne $env:GITHUB_SHA) { throw 'Unexpected release state.' }
-    $assets = @(Invoke-RestMethod -Uri "$api/releases/$($existing.id)/assets" -Headers $headers -Method Get -UseBasicParsing)
-    if ($assets.Count -gt 0) { throw 'Draft already contains assets; refusing overwrite.' }
+    $assets = Invoke-RestMethod -Uri "$api/releases/$($existing.id)/assets" -Headers $headers -Method Get -UseBasicParsing
+    if ($assets -and $assets.Count -gt 0) { throw 'Draft already contains assets; refusing overwrite.' }
     $upload = 'https://uploads.github.com/repos/lgg/opensill/releases/' + $existing.id + '/assets?name=' + $asset
     $uploaded = Invoke-RestMethod -Uri $upload -Headers $headers -Method Post -ContentType 'application/octet-stream' -InFile $exe.FullName -UseBasicParsing -TimeoutSec 300
     if ($uploaded.name -ne $asset -or $uploaded.state -ne 'uploaded' -or $uploaded.size -ne $exe.Length) { throw 'Asset upload verification failed.' }

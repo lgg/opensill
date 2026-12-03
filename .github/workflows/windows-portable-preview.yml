@@ -17,7 +17,7 @@ jobs:
       run:
         shell: powershell
     steps:
-      - name: Build, scan and publish portable preview
+      - name: Build, scan and publish portable preview (isolated compiler token)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

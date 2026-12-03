@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#features">Features</a> ·
+  <a href="https://github.com/lgg/opensill/releases">Releases</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="docs/PLUGIN-SDK.md">Plugin SDK</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
@@ -56,7 +57,7 @@ No account, subscription or bundled AI model is required. Clipboard history is o
 
 ## Getting started
 
-> **Preview:** Windows x64 builds and automated tests pass. Interactive testing on Windows 10 22H2 is still in progress. No public installer or binary release is available yet.
+> **Preview:** Windows x64 builds and automated tests pass. Interactive testing on Windows 10 22H2 is still in progress. No installer is provided. Portable preview builds, when published, are available on [GitHub Releases](https://github.com/lgg/opensill/releases).
 
 ### Build from source
 
