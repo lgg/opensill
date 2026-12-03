@@ -457,7 +457,7 @@ pub async fn output_file_action(app:AppHandle,window:tauri::WebviewWindow,expect
         let _lease=lease;
         crate::require_utility(&app,&window,"utility-files")?;
         let text=app.state::<Files>().output_path(&expected_token,index)?;
-        let current=||{
+        let current=||->Result<(),String>{
             crate::require_utility(&app,&window,"utility-files")?;
             if app.state::<Files>().output_path(&expected_token,index)?!=text{return Err("Output changed; select it again".into());}
             Ok(())
