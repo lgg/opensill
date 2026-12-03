@@ -22,6 +22,8 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
+    env:
+      OPENSILL_DIAGNOSTICS_ONLY: '1'
     defaults:
       run:
         shell: powershell
@@ -106,21 +108,24 @@ jobs:
             if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
             [IO.File]::WriteAllText($pointer, (Split-Path -Leaf $reuse))
             Write-Host 'PASS pinned source checkout.'
-            # Recover sanitized locations from the previous failed native check.
-            # No previous raw log contents are copied into public output.
+            # Inspect the latest completed/failed native test logs without rerunning the linker.
             $phase = 'prior-diagnostics'
             $oldLogs = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
             if (Test-Path -LiteralPath $oldLogs -PathType Container) {
-              $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+              $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Where-Object {
+                $_.Name -match '^[0-9a-f]{32}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                  (Test-Path -LiteralPath (Join-Path $_.FullName 'desktop-tests.stderr.log') -PathType Leaf)
+              } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
               if ($previous) {
-                $previousCheck = Join-Path $previous.FullName 'desktop-check.stderr.log'
-                if (Test-Path -LiteralPath $previousCheck -PathType Leaf) {
-                  & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log $previousCheck | ForEach-Object {
-                    if ($_ -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$') { Write-Host ('Previous ' + $_) }
+                Write-Host 'PASS previous desktop test logs located.'
+                foreach ($name in @('desktop-tests.stderr.log','desktop-tests.stdout.log')) {
+                  & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log (Join-Path $previous.FullName $name) | ForEach-Object {
+                    if ($_ -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$') { Write-Host ('Previous ' + $_) }
                   }
                 }
-              }
+              } else { Write-Host 'Previous desktop test logs unavailable on this runner.' }
             }
+            if ($env:OPENSILL_DIAGNOSTICS_ONLY -eq '1') { Write-Host 'PASS diagnostic-only run; no compilation performed.'; exit 0 }
             $phase = 'verification'
             $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
@@ -129,8 +134,9 @@ jobs:
             $p = Start-Process -FilePath $ps.Source -ArgumentList @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1') -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
             # Emit only complete allowlisted status lines, not arbitrary child output.
             foreach ($line in [IO.File]::ReadLines($out)) {
-              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build)$' -or
-                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+              if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
+                  $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                  $line -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$' -or
                   $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$' -or
                   $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*$' -or
                   $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or

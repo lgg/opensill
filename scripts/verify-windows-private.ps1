@@ -31,7 +31,9 @@ function Invoke-Stage([string]$Name, [string]$Exe, [string[]]$Arguments) {
         }
         Write-Host "FAIL $Name (exit $($result.Code))"
         if ($codes.Count -gt 0) { Write-Host ('Rust error codes: ' + (($codes | Sort-Object -Unique) -join ', ')) }
-        & (Join-Path $PSScriptRoot 'safe-rust-diagnostics.ps1') -Log $result.Err | ForEach-Object { Write-Host $_ }
+        foreach ($log in @($result.Err, $result.Out)) {
+            & (Join-Path $PSScriptRoot 'safe-rust-diagnostics.ps1') -Log $log | ForEach-Object { Write-Host $_ }
+        }
         foreach ($line in [IO.File]::ReadLines($result.Out)) {
             if ($line -match '^test ([A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*) \.\.\. FAILED$') { Write-Host ('Failed test: ' + $Matches[1]) }
         }
@@ -131,6 +133,7 @@ try {
     Invoke-Stage 'ui-contract' $node @('tests/ui-contract.cjs')
     Invoke-Stage 'core-tests' $cargo (@('test','-p','opensill-core') + $flags)
     Invoke-Stage 'desktop-check' $cargo (@('check','-p','opensill-desktop') + $flags)
+    Invoke-Stage 'desktop-test-check' $cargo (@('check','-p','opensill-desktop','--tests') + $flags)
     Invoke-Stage 'desktop-tests' $cargo (@('test','-p','opensill-desktop') + $flags)
     Invoke-Stage 'desktop-build' $cargo (@('build','-p','opensill-desktop') + $flags)
     Write-Host 'PASS automated Windows checks. Interactive acceptance remains separate.'
