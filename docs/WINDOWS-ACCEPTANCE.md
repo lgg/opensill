@@ -36,6 +36,20 @@ The script executes the UI contract, core tests, desktop check, desktop tests an
 
 Do not report a passed build based on a workflow launch, a partial log, or a mock test. If a runner is used, wait for the real result and verify the build artifact. Do not claim a distributable installer: Tauri bundling is currently disabled.
 
+
+### Runner privacy gate
+
+OpenSill is public. Do not queue a job on a personal self-hosted machine in this public repository: GitHub's own **Set up job** log and job metadata can contain runner/machine identifiers before any workflow step executes, and checkout/setup failures can reveal absolute paths. Step-level masking and compiler-output filtering cannot guarantee those earlier records are private. A private, access-restricted build repository with an authorized runner (or a separately approved isolated neutral build environment) is required before remote execution. Do not change repository visibility or runner registration automatically.
+
+The local-only verification wrapper can be used without GitHub Actions:
+
+```powershell
+powershell -NoProfile -File scripts/verify-windows-private.ps1 -PreflightOnly
+powershell -NoProfile -File scripts/verify-windows-private.ps1
+```
+
+It detects existing Git, Node.js, installed Rust x64 MSVC and Visual C++ tools, emits fixed stage names/statuses and Rust error codes only, and keeps raw stdout/stderr outside the checkout in `%LOCALAPPDATA%\OpenSillBuildLogs`. Windows SDK linking and WebView2 remain native acceptance checks. No system tool or toolchain installation is performed; a normal Cargo build may resolve/download project crates. Missing tools stop execution. The wrapper does not create workflows, upload logs, modify runner configuration or prove that GitHub's own setup output is private. Do not publish raw logs or debug binaries/PDB files before reviewing embedded paths and metadata.
+
 ## 3. Interactive acceptance
 
 Run the debug executable on the actual Windows target with a normal user account and disposable test files/settings. Use harmless fixture commands (e.g. `Get-Location`) and dummy clipboard content.
