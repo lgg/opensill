@@ -1061,7 +1061,7 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let holdProgress=false,resolveProgress,progressReply=null;
+ let holdProgress=false,resolveProgress,progressReply=null,failProgress=false;
  let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
  let failProcess=false,previousAvailable=true;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,unknownCancel=false,unknownOutput=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
@@ -1070,7 +1070,7 @@ async function filesSmoke(page){
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
  if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:chosen?[]:[{file:"b.png",error:"decode failed"}],cancelled:false,operation_id:args.operationId};}
- if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);return progressReply;}
+ if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);if(failProgress)throw Error("Private progress details");return progressReply;}
  if(cmd==="cancel_image_operation")return unknownCancel?null:true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="save_ocr_text")return "C:/OpenSill-OCR.txt";
@@ -1191,6 +1191,18 @@ async function filesSmoke(page){
  progressReply={phase:"convert",completed:1,total:2,cancelled:false};await intervals[0]();await settle();
  ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress").value===1&&nodes.get("job-progress").max===2&&nodes.get("job-progress-label").textContent.includes("1/2"),"native progress not displayed");
  ensure(calls.some(c=>c.cmd==="image_operation_progress"&&c.args.operationId===active.operationId),"progress queried wrong operation");
+ failProgress=true;
+ await intervals[0]();
+ ensure(!nodes.get("job-progress").hidden,"transient progress failure immediately removed last known progress");
+ await intervals[0]();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("Progress unavailable"),"repeated progress errors were hidden");
+ ensure(!nodes.get("job-progress-label").textContent.includes("Private progress")&&!nodes.get("cancel-operation").disabled,"progress error leaked details or blocked cancellation");
+ failProgress=false;await intervals[0]();
+ ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("1/2"),"valid progress did not recover");
+ const savedProgress=progressReply;progressReply={phase:"unknown",total:2,completed:0,cancelled:false};
+ await intervals[0]();await intervals[0]();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("Progress unavailable"),"malformed progress was silently ignored");
+ progressReply=savedProgress;await intervals[0]();
  unknownCancel=true;await nodes.get("cancel-operation").click();await settle();ensure(!nodes.get("cancel-operation").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown cancellation falsely acknowledged");unknownCancel=false;
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
