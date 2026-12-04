@@ -91,6 +91,10 @@ mod native {
     }
     impl Child {
         pub fn spawn(exe: &Path, args: &[&str], cwd: Option<&Path>, current: impl Fn() -> Result<(), String>) -> Result<Self, String> {
+            Self::spawn_checked(exe, args, cwd, || Ok(()), current)
+        }
+
+        pub fn spawn_checked(exe: &Path, args: &[&str], cwd: Option<&Path>, verify_executable: impl FnOnce() -> Result<(), String>, current: impl Fn() -> Result<(), String>) -> Result<Self, String> {
             current()?;
             if !exe.is_absolute() { return Err("Contained executable must be an absolute path".into()); }
             let mut application: Vec<u16> = exe.as_os_str().encode_wide().collect();
@@ -125,6 +129,7 @@ mod native {
             startup.StartupInfo.hStdError = handles[2];
             startup.lpAttributeList = attributes.list();
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            verify_executable()?;
             current()?;
             let ok = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 1,
                 CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, null(),
@@ -213,28 +218,34 @@ mod native {
 
         #[test]
         fn immediate_descendant_is_terminated_when_root_exits() {
-            use std::io::Read;
+            use std::io::{BufRead, BufReader};
             let script = "$p=Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru; [Console]::WriteLine($p.Id)";
             let payload = opensill_core::powershell_payload(script).unwrap();
             let mut child = Child::spawn(&powershell(), &["-NoProfile", "-NonInteractive", "-EncodedCommand", &payload], None, || Ok(())).unwrap();
             child.stdin.take();
+            let output = child.stdout.take().unwrap();
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            let reader = std::thread::spawn(move || {
+                let mut line = String::new();
+                let result = BufReader::new(output).read_line(&mut line).map(|_| line);
+                let _ = send.send(result);
+            });
+            let pid: u32 = receive.recv_timeout(Duration::from_secs(8)).unwrap().unwrap().trim().parse().unwrap();
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+            assert!(!raw.is_null(), "fixture descendant must still be running");
+            let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut member = 0;
+            assert_ne!(unsafe { IsProcessInJob(descendant.as_raw_handle(), child.job.as_ref().unwrap().as_raw_handle(), &mut member) }, 0);
+            assert_ne!(member, 0);
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); break; }
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(20));
             }
-            // Close the job before joining a pipe read: a descendant could
-            // inherit a writer. Job closure must end its lifetime as well.
             child.finish_descendants();
-            let mut output = String::new();
-            child.stdout.take().unwrap().take(128).read_to_string(&mut output).unwrap();
-            let pid: u32 = output.trim().parse().unwrap();
-            let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-            if !process.is_null() {
-                let handle = unsafe { OwnedHandle::from_raw_handle(process) };
-                assert_eq!(unsafe { WaitForSingleObject(handle.as_raw_handle(), 3000) }, WAIT_OBJECT_0);
-            }
+            assert_eq!(unsafe { WaitForSingleObject(descendant.as_raw_handle(), 3000) }, WAIT_OBJECT_0);
+            reader.join().unwrap();
         }
     }
 }
@@ -250,6 +261,9 @@ pub struct Child {
 #[cfg(not(windows))]
 impl Child {
     pub fn spawn(_: &Path, _: &[&str], _: Option<&Path>, _: impl Fn() -> Result<(), String>) -> Result<Self, String> {
+        Err("Process containment is not available on this platform".into())
+    }
+    pub fn spawn_checked(_: &Path, _: &[&str], _: Option<&Path>, _: impl FnOnce() -> Result<(), String>, _: impl Fn() -> Result<(), String>) -> Result<Self, String> {
         Err("Process containment is not available on this platform".into())
     }
     pub fn try_wait(&mut self) -> io::Result<Option<Status>> { Err(io::Error::other("Unsupported platform")) }

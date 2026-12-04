@@ -10,8 +10,7 @@ pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableAp
     reviewed.identity.check(path)?;
     let payload=rpc::request(method,text,app,files)?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    reviewed.check(path)?;
-    let mut child = crate::plugin_job::Child::spawn(path, &args, Some(&reviewed.identity.directory), &current)?;
+    let mut child = crate::plugin_job::Child::spawn_checked(path, &args, Some(&reviewed.identity.directory), || reviewed.check(path), &current)?;
     if let Err(e)=current(){child.stop();return Err(e);}
     let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
         (Some(input),Some(output))=>(input,output),_=>{child.stop();return Err("Plugin pipes unavailable".into());}
