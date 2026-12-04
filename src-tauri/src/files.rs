@@ -799,38 +799,37 @@ mod ocr_tests{
 struct ExplorerContext{#[serde(default)]folder:Option<PathBuf>,#[serde(default)]paths:Vec<PathBuf>,#[serde(default)]total:usize}
 #[cfg(windows)]
 fn explorer_context(hwnd:isize,include_paths:bool)->Result<ExplorerContext,String>{
-    use std::{os::windows::process::CommandExt,process::{Command,Stdio},time::{Instant,Duration},io::Read};
+    use std::{time::{Instant,Duration},io::Read};
     let include=if include_paths{"$true"}else{"$false"};
     let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '{{"folder":null,"paths":[],"total":0}}'; exit }}; $paths=@(); $total=0; if({include}) {{ $items=$w.Document.SelectedItems(); $total=[int]$items.Count; $paths=@($items | Select-Object -First 100 | ForEach-Object {{ $_.Path }} | Where-Object {{ $_ }}) }}; $folder=$w.Document.Folder.Self.Path; ConvertTo-Json -InputObject @{{folder=$folder;paths=$paths;total=$total}} -Compress"#);
     let payload=opensill_core::powershell_payload(&script)?;
     let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-    let job=crate::plugin_job::Job::new()?;
-    let mut child=Command::new(PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
-        .args(["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload]).creation_flags(0x08000000).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
-    if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
-    let Some(mut stdout)=child.stdout.take()else{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query unavailable".into());};
+    let exe = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut child = crate::plugin_job::Child::spawn(&exe, &["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload], None, || Ok(()))?;
+    child.stdin.take();
+    let Some(mut stdout)=child.stdout.take()else{child.stop();return Err("Explorer query unavailable".into());};
     let reader=match std::thread::Builder::new().name("explorer-output".into()).spawn(move||{
         let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
         if bytes.len()>256*1024{return Err("Explorer output exceeds limit".to_owned());}
         Ok(bytes)
     }){
-        Ok(reader)=>reader,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+        Ok(reader)=>reader,Err(e)=>{child.stop();return Err(e.to_string());}
     };
     let mut reader=Some(reader);let mut output=None;
     let start=Instant::now();
     let status=loop{
-        if start.elapsed()>=Duration::from_secs(5){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer query timed out".into());}
+        if start.elapsed()>=Duration::from_secs(5){child.stop();return Err("Explorer query timed out".into());}
         if reader.as_ref().is_some_and(|thread|thread.is_finished()){
             match reader.take().unwrap().join(){
                 Ok(Ok(bytes))=>output=Some(bytes),
-                Ok(Err(e))=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);},
-                Err(_)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Explorer output reader failed".into());}
+                Ok(Err(e))=>{child.stop();return Err(e);},
+                Err(_)=>{child.stop();return Err("Explorer output reader failed".into());}
             }
         }
-        match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
+        match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>{},Err(e)=>{child.stop();return Err(e.to_string());}}
         std::thread::sleep(Duration::from_millis(30));
     };
-    drop(job);
+    child.finish_descendants();
     while reader.as_ref().is_some_and(|thread|!thread.is_finished())&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(20));}
     if start.elapsed()>=Duration::from_secs(5)||reader.as_ref().is_some_and(|thread|!thread.is_finished()){return Err("Explorer output timed out".into());}
     let bytes=match reader{Some(thread)=>thread.join().map_err(|_|"Explorer output reader failed")??,None=>output.ok_or("Explorer output unavailable")?};

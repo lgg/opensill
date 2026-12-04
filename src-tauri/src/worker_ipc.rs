@@ -43,7 +43,8 @@ pub fn serve<Req:DeserializeOwned,Res:Serialize>(
 #[cfg(windows)]
 mod native{
     use super::*;
-    use std::{process::{Child,Command,Stdio},sync::mpsc,time::Duration,os::windows::process::CommandExt};
+    use std::{sync::mpsc,time::Duration};
+    use crate::plugin_job::Child;
     #[derive(Debug,Clone,Copy,PartialEq,Eq)]
     pub enum TransportError{Timeout,Unavailable,Cancelled}
     type Task<Req,Res>=(Req,mpsc::SyncSender<io::Result<Res>>);
@@ -85,18 +86,14 @@ mod native{
         }
         pub fn reset(&mut self){self.session.take();}
     }
-    struct Session<Req,Res>{child:Child,tx:mpsc::SyncSender<Task<Req,Res>>,_job:crate::plugin_job::Job}
+    struct Session<Req,Res>{child:Child,tx:mpsc::SyncSender<Task<Req,Res>>,}
     impl<Req,Res> Session<Req,Res>
     where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
         fn new(exe:&std::path::Path,args:&[&str],request_limit:usize,response_limit:usize)->Result<Self,String>{
-            let job=crate::plugin_job::Job::new()?;
-            let mut child=Command::new(exe).args(args)
-                .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-                .spawn().map_err(|e|e.to_string())?;
-            if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
+            let mut child = Child::spawn(exe, args, None, || Ok(()))?;
             let(mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
                 (Some(i),Some(o))=>(i,o),
-                _=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Worker pipe unavailable".into());}
+                _=>{child.stop();return Err("Worker pipe unavailable".into());}
             };
             let(tx,rx)=mpsc::sync_channel::<Task<Req,Res>>(1);
             let started=std::thread::Builder::new().name("native-worker-ipc".into()).spawn(move||{
@@ -107,8 +104,8 @@ mod native{
                     if failed{break;}
                 }
             });
-            if let Err(e)=started{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
-            Ok(Self{child,tx,_job:job})
+            if let Err(e)=started{child.stop();return Err(e.to_string());}
+            Ok(Self{child,tx})
         }
         fn request(&mut self,request:Req,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
             let start=std::time::Instant::now();
@@ -129,7 +126,7 @@ mod native{
         }
     }
     impl<Req,Res> Drop for Session<Req,Res>{
-        fn drop(&mut self){crate::plugin_job::stop_child(&mut self.child,Some(&self._job));}
+        fn drop(&mut self){self.child.stop();}
     }
     #[cfg(test)]
     mod process_tests{

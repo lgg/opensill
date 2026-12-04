@@ -42,7 +42,7 @@ fn quote(arg:&[u16],out:&mut Vec<u16>){
     out.push(double);
 }
 #[cfg(any(windows,test))]
-fn command_line(exe:&[u16],args:&[&str])->Result<Vec<u16>,String>{
+pub(crate) fn command_line(exe:&[u16],args:&[&str])->Result<Vec<u16>,String>{
     if exe.is_empty()||exe.contains(&0)||exe.contains(&(b'"' as u16)){
         return Err("Invalid executable name".into());
     }

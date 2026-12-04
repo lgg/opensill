@@ -1,6 +1,6 @@
 //! One-shot JSON-RPC process transport. Not a sandbox: executable trust is explicit.
 use opensill_core::rpc;
-use std::{io::{Read,Write},process::{Command,Stdio},time::{Duration,Instant}};
+use std::{io::{Read,Write},time::{Duration,Instant}};
 const LIMIT:u64=rpc::LIMIT as u64;
 /// Cancel a reviewed plugin when the source policy or topology changes.
 /// Killing a process cannot undo external side effects it already performed.
@@ -9,34 +9,30 @@ pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableAp
     let path=std::path::Path::new(executable);
     reviewed.identity.check(path)?;
     let payload=rpc::request(method,text,app,files)?;
-    let mut command=Command::new(path);command.current_dir(&reviewed.identity.directory).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let job=crate::plugin_job::Job::new()?;
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
     reviewed.check(path)?;
-    current()?;
-    let mut child=command.spawn().map_err(|e|e.to_string())?;
-    if let Err(e)=job.attach(&child){crate::plugin_job::stop_child(&mut child,None);return Err(e);}
-    if let Err(e)=current(){crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
+    let mut child = crate::plugin_job::Child::spawn(path, &args, Some(&reviewed.identity.directory), &current)?;
+    if let Err(e)=current(){child.stop();return Err(e);}
     let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
-        (Some(input),Some(output))=>(input,output),_=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin pipes unavailable".into());}
+        (Some(input),Some(output))=>(input,output),_=>{child.stop();return Err("Plugin pipes unavailable".into());}
     };
     // No deadlock if the plugin writes output before reading stdin.
     let writer=match std::thread::Builder::new().name("plugin-input".into()).spawn(move||{input.write_all(&payload)?;input.write_all(b"\n")}){
-        Ok(thread)=>thread,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+        Ok(thread)=>thread,Err(e)=>{child.stop();return Err(e.to_string());}
     };
     let reader=match std::thread::Builder::new().name("plugin-output".into()).spawn(move||read_output(&mut output)){
-        Ok(thread)=>thread,Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}
+        Ok(thread)=>thread,Err(e)=>{child.stop();return Err(e.to_string());}
     };
     let mut reader=Some(reader);
     let mut writer=Some(writer);
     let mut completed_output=None;
     let start=Instant::now();
     let status=loop{
-        if let Err(e)=current(){crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
-        if start.elapsed()>=Duration::from_secs(10){crate::plugin_job::stop_child(&mut child,Some(&job));return Err("Plugin timed out".into());}
+        if let Err(e)=current(){child.stop();return Err(e);}
+        if start.elapsed()>=Duration::from_secs(10){child.stop();return Err("Plugin timed out".into());}
         if writer.as_ref().is_some_and(|thread|thread.is_finished()){
             if let Err(e)=finish_input(writer.take().unwrap()){
-                crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);
+                child.stop();return Err(e);
             }
         }
         // An oversized or broken output pipe is terminal even if the plugin
@@ -44,14 +40,14 @@ pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableAp
         if reader.as_ref().is_some_and(|thread|thread.is_finished()){
             match finish_output(reader.take().unwrap()){
                 Ok(bytes)=>completed_output=Some(bytes),
-                Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e);}
+                Err(e)=>{child.stop();return Err(e);}
             }
         }
-        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{crate::plugin_job::stop_child(&mut child,Some(&job));return Err(e.to_string());}}
+        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{child.stop();return Err(e.to_string());}}
         std::thread::sleep(Duration::from_millis(25));
     };
     // Close the job after the root process exits, terminating descendants holding pipes.
-    drop(job);
+    child.finish_descendants();
     // Never block the caller indefinitely on reader join.
     while (reader.as_ref().is_some_and(|thread|!thread.is_finished())||writer.as_ref().is_some_and(|thread|!thread.is_finished()))&&start.elapsed()<Duration::from_secs(10){current()?;std::thread::sleep(Duration::from_millis(20));}
     if start.elapsed()>=Duration::from_secs(10)||reader.as_ref().is_some_and(|thread|!thread.is_finished())||writer.as_ref().is_some_and(|thread|!thread.is_finished()){return Err("Plugin pipe timed out".into());}
