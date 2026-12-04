@@ -16,7 +16,7 @@ pub fn diagnostics(app:AppHandle,window:tauri::WebviewWindow)->Result<Report,Str
     let selection=app.state::<crate::selection::SelectionState>();
     let monitors=app.state::<crate::displays::DisplayState>().list().into_iter().map(|d|Monitor{
         x:d.x,y:d.y,width:d.width,height:d.height,work_x:d.work_x,work_y:d.work_y,work_width:d.work_width,work_height:d.work_height,scale:d.scale,focused:d.focused,
-        status:if d.panel_status.starts_with("error:"){"error".into()}else{d.panel_status}
+        status:d.panel_status.diagnostic_label().into()
     }).collect();
     Ok(Report{version:env!("CARGO_PKG_VERSION"),platform:std::env::consts::OS,
         monitors,settings_available:app.state::<crate::settings::Preferences>().persistence_available(),clipboard:app.state::<crate::clipboard::ClipboardState>().diagnostics(app.state::<crate::settings::Preferences>().shared().0.capture_policy()),

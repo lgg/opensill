@@ -6,8 +6,58 @@ use std::{sync::Mutex,time::Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelStatus {
+    Pending,
+    Creating,
+    Disabled,
+    HiddenByFocus,
+    InvalidWorkArea,
+    InventoryUnavailable,
+    Collapsed,
+    Visible,
+    OverlayFallback,
+    Error(String),
+}
+
+impl PanelStatus {
+    fn visible(&self) -> bool {
+        matches!(self, Self::Visible | Self::OverlayFallback)
+    }
+    fn reachable(&self) -> bool {
+        self.visible() || matches!(self, Self::Collapsed)
+    }
+    fn pending(&self) -> bool {
+        matches!(self, Self::Pending | Self::Creating)
+    }
+    // Diagnostic reports exclude raw native error messages.
+    pub(crate) fn diagnostic_label(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Creating => "creating",
+            Self::Disabled => "disabled",
+            Self::HiddenByFocus => "hidden by focus",
+            Self::InvalidWorkArea => "invalid work area",
+            Self::InventoryUnavailable => "monitor inventory unavailable",
+            Self::Collapsed => "collapsed",
+            Self::Visible => "visible",
+            Self::OverlayFallback => "visible (reservation unavailable; overlay)",
+            Self::Error(_) => "error",
+        }
+    }
+}
+
+impl Serialize for PanelStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Error(message) => serializer.serialize_str(&format!("error: {message}")),
+            _ => serializer.serialize_str(self.diagnostic_label()),
+        }
+    }
+}
+
 #[derive(Clone,Serialize)]
-pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:String}
+pub struct DisplayInfo {pub id:String,pub name:String,pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub work_x:i32,pub work_y:i32,pub work_width:u32,pub work_height:u32,pub scale:f64,pub focused:bool,pub panel_status:PanelStatus}
 /// Poll only the shared data that has a consumer on a connected display
 /// or in the open Desktop utility. Collapsed/autohide panels remain
 /// consumers so expanding them does not have to cold-start native audio.
@@ -28,7 +78,7 @@ fn widget_demand<'a>(prefs:&opensill_core::settings::Settings,ids:impl IntoItera
 fn inventory_demand(prefs:&opensill_core::settings::Settings,displays:&[DisplayInfo],desktop:bool)->WidgetDemand{
     // Hidden-by-focus, failed and not-yet-created panels have no consumer.
     // Keep collapsed edge strips warm for immediate expansion.
-    widget_demand(prefs,displays.iter().filter(|d|reachable_status(&d.panel_status)).map(|d|d.id.as_str()),desktop)
+    widget_demand(prefs,displays.iter().filter(|d|d.panel_status.reachable()).map(|d|d.id.as_str()),desktop)
 }
 pub(crate) fn demand(app:&AppHandle)->WidgetDemand{
     let prefs=app.state::<Preferences>().shared().0;
@@ -45,8 +95,8 @@ impl DisplayState {
     pub(crate) fn topology_generation(&self)->u64{self.topology_epoch.load(Ordering::Acquire)}
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     pub fn focused(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.focused)}
-    pub fn usable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&visible_status(&d.panel_status))}
-    fn reachable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&reachable_status(&d.panel_status))}
+    pub fn usable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.panel_status.visible())}
+    fn reachable(&self,id:&str)->bool{self.displays.lock().unwrap_or_else(|e|e.into_inner()).iter().any(|d|d.id==id&&d.panel_status.reachable())}
     fn request_keyboard_reveal(&self,id:&str){
         self.keyboard_reveal.lock().unwrap_or_else(|e|e.into_inner()).insert(id.to_owned(),Instant::now());
     }
@@ -81,7 +131,7 @@ impl DisplayState {
     // context or target actions from an inventory we cannot currently verify.
     fn invalidate_inventory(&self){
         let mut displays=self.displays.lock().unwrap_or_else(|e|e.into_inner());
-        if displays.iter().any(|d|d.panel_status!="monitor inventory unavailable"){
+        if displays.iter().any(|d|d.panel_status!=PanelStatus::InventoryUnavailable){
             self.topology_epoch.fetch_add(1,Ordering::AcqRel);
         }
         invalidate(&mut displays);
@@ -111,9 +161,9 @@ impl DisplayState {
         let id=hardware_identity(x,y);
         ids.insert(key,(Instant::now(),id.clone()));id
     }
-    fn creation_status(&self,id:&str)->String{
-        if self.creating.lock().unwrap_or_else(|e|e.into_inner()).contains(id){return "creating".into();}
-        self.failed.lock().unwrap_or_else(|e|e.into_inner()).get(id).map(|(_,e)|format!("error: {e}")).unwrap_or_else(||"pending".into())
+    fn creation_status(&self,id:&str)->PanelStatus{
+        if self.creating.lock().unwrap_or_else(|e|e.into_inner()).contains(id){return PanelStatus::Creating;}
+        self.failed.lock().unwrap_or_else(|e|e.into_inner()).get(id).map(|(_,e)|PanelStatus::Error(e.clone())).unwrap_or(PanelStatus::Pending)
     }
     fn schedule(&self,app:&AppHandle,id:&str){
         if app.state::<crate::Lifecycle>().quitting.load(Ordering::Acquire){return;}
@@ -230,7 +280,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         // A zero-size work area communicates unavailable geometry to the
         // settings editor without inventing a usable placement.
         let reported_work=work.unwrap_or(Rect{x:full_monitor.x,y:full_monitor.y,width:0,height:0});
-        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:full_monitor.x,y:full_monitor.y,width:full_monitor.width,height:full_monitor.height,work_x:reported_work.x,work_y:reported_work.y,work_width:reported_work.width,work_height:reported_work.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{"pending".into()}else{"disabled".into()}});
+        inventory.push(DisplayInfo{id:label.clone(),name:fallback.to_owned(),x:full_monitor.x,y:full_monitor.y,width:full_monitor.width,height:full_monitor.height,work_x:reported_work.x,work_y:reported_work.y,work_width:reported_work.width,work_height:reported_work.height,scale:monitor.scale_factor(),focused:in_focus,panel_status:if profile.enabled{PanelStatus::Pending}else{PanelStatus::Disabled}});
         if !profile.enabled {continue;}
         desired.insert(label.clone());
         let Some(info)=inventory.last_mut()else{continue;};
@@ -243,7 +293,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                 #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
                 let _=panel.hide();
             }
-            info.panel_status="invalid work area".into();continue;
+            info.panel_status=PanelStatus::InvalidWorkArea;continue;
         };
         let Some(panel)=panel else{
             state.schedule(app,&label);info.panel_status=state.creation_status(&label);continue;
@@ -272,7 +322,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
                         if let Some((refreshed,overlay))=live_work_area(full_monitor).and_then(|area|edge_rect(area,monitor.scale_factor(),profile.thickness,profile.edge).map(|rect|(area,rect))){
                             info.work_x=refreshed.x;info.work_y=refreshed.y;info.work_width=refreshed.width;info.work_height=refreshed.height;r=overlay;
                         }else{
-                            info.work_width=0;info.work_height=0;info.panel_status="invalid work area".into();
+                            info.work_width=0;info.work_height=0;info.panel_status=PanelStatus::InvalidWorkArea;
                             app.state::<crate::panel_context::KeyboardContext>().clear(&label);
                             let _=panel.set_focusable(false);let _=panel.hide();continue;
                         }
@@ -308,7 +358,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
             #[cfg(windows)]if let Ok(hwnd)=panel.hwnd(){crate::appbar::remove(hwnd.0 as isize);}
             let _=panel.hide();
         }
-        info.panel_status=match applied{Ok(())=>if visible&&collapsed{"collapsed"}else if visible&&overlay_fallback{"visible (reservation unavailable; overlay)"}else if visible{"visible"}else{"hidden by focus"}.into(),Err(e)=>format!("error: {e}")};
+        info.panel_status=match applied{Ok(())=>if visible&&collapsed{PanelStatus::Collapsed}else if visible&&overlay_fallback{PanelStatus::OverlayFallback}else if visible{PanelStatus::Visible}else{PanelStatus::HiddenByFocus},Err(e)=>PanelStatus::Error(e.to_string())};
     }
     // A dock/resume event can arrive during window positioning. Do not
     // destroy windows from the obsolete topology or reauthorize its context.
@@ -317,7 +367,7 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     // profile is disabled or all panel creations failed. Do not revive a
     // disabled/disconnected panel with potentially private contextual content.
     let tray_ready=app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire);
-    if needs_recovery(tray_ready,inventory.iter().map(|d|d.panel_status.as_str())){
+    if needs_recovery(tray_ready,inventory.iter().map(|d|&d.panel_status)){
         // A failed previous placement can leave a hidden settings window.
         // Its existence alone is not a usable recovery route.
         if !app.get_webview_window("utility-settings").is_some_and(|w|w.is_visible().unwrap_or(false)){
@@ -411,7 +461,7 @@ fn physical_topology_changed(old:&[DisplayInfo],new:&[DisplayInfo])->bool{
     old.iter().any(|a|!new.iter().any(|b|a.id==b.id&&a.name==b.name&&a.x==b.x&&a.y==b.y&&a.width==b.width&&a.height==b.height&&a.scale.to_bits()==b.scale.to_bits()))
 }
 fn invalidate(displays:&mut [DisplayInfo]){
-    for d in displays{d.focused=false;d.panel_status="monitor inventory unavailable".into();}
+    for d in displays{d.focused=false;d.panel_status=PanelStatus::InventoryUnavailable;}
 }
 pub(crate) fn checked_work_area(full:Rect,work:Rect)->Option<Rect>{
     (work.width>0&&work.height>0&&work.x>=full.x&&work.y>=full.y
@@ -429,10 +479,8 @@ fn live_work_area(full:Rect)->Option<Rect>{
     if rect(info.rcMonitor)?!=full{return None;}
     checked_work_area(full,rect(info.rcWork)?)
 }
-fn visible_status(status:&str)->bool{matches!(status,"visible"|"visible (reservation unavailable; overlay)")}
-fn reachable_status(status:&str)->bool{visible_status(status)||status=="collapsed"}
-fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->bool{
-    !tray_ready&&!statuses.into_iter().any(|s|reachable_status(s)||matches!(s,"pending"|"creating"))
+fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a PanelStatus>)->bool{
+    !tray_ready&&!statuses.into_iter().any(|s|s.reachable()||s.pending())
 }
 #[cfg(test)]
 mod recovery_tests{
@@ -483,16 +531,33 @@ mod recovery_tests{
 
     #[test]fn only_successfully_visible_panels_can_expose_context(){
         let state=DisplayState::default();
-        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","collapsed","visible","visible (reservation unavailable; overlay)"]{
-            *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:status.into()}];
-            assert_eq!(state.usable("panel-a"),visible_status(status));
-            assert_eq!(state.reachable("panel-a"),reachable_status(status));
+        use PanelStatus::*;
+        for (status, visible, reachable) in [(Pending,false,false),(Creating,false,false),(Disabled,false,false),
+            (HiddenByFocus,false,false),(InvalidWorkArea,false,false),(InventoryUnavailable,false,false),
+            (Error("failure".into()),false,false),(Collapsed,false,true),(Visible,true,true),(OverlayFallback,true,true)] {
+            *state.displays.lock().unwrap()=vec![DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:status}];
+            assert_eq!(state.usable("panel-a"),visible);
+            assert_eq!(state.reachable("panel-a"),reachable);
             assert!(!state.usable("panel-b"));
         }
     }
+    #[test]
+    fn typed_panel_status_preserves_ui_labels_and_sanitizes_errors() {
+        use PanelStatus::*;
+        for (status, label) in [(Pending,"pending"),(Creating,"creating"),(Disabled,"disabled"),
+            (HiddenByFocus,"hidden by focus"),(InvalidWorkArea,"invalid work area"),(InventoryUnavailable,"monitor inventory unavailable"),
+            (Collapsed,"collapsed"),(Visible,"visible"),(OverlayFallback,"visible (reservation unavailable; overlay)")] {
+            assert_eq!(serde_json::to_value(&status).unwrap(), serde_json::Value::String(label.into()));
+            assert_eq!(status.diagnostic_label(), label);
+        }
+        let failure = Error("private path".into());
+        assert_eq!(failure.diagnostic_label(),"error");
+        assert_eq!(serde_json::to_value(&failure).unwrap(), serde_json::Value::String("error: private path".into()));
+        assert!(!failure.reachable());
+    }
     #[test]fn unavailable_inventory_revokes_context_but_preserves_display_identity(){
         let state=DisplayState::default();
-        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:PanelStatus::Visible};
         *state.displays.lock().unwrap()=vec![display.clone()];
         assert!(state.usable("panel-a")&&state.focused("panel-a"));
         state.invalidate_inventory();
@@ -503,7 +568,7 @@ mod recovery_tests{
     }
     #[test]fn topology_change_revokes_old_inventory_and_rejects_late_publication(){
         let state=DisplayState::default();
-        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:PanelStatus::Visible};
         let epoch=state.topology_epoch.load(Ordering::Acquire);
         assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
         state.topology_changed();
@@ -514,10 +579,10 @@ mod recovery_tests{
     }
     #[test]fn polling_revokes_reviews_on_missed_topology_or_dpi_events(){
         let state=DisplayState::default();
-        let mut display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let mut display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:PanelStatus::Visible};
         let epoch=state.topology_generation();
         assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
-        display.focused=false;display.work_height=1000;display.panel_status="collapsed".into();
+        display.focused=false;display.work_height=1000;display.panel_status=PanelStatus::Collapsed;
         assert_eq!(state.publish_inventory(epoch,vec![display.clone()]),Some(epoch));
         display.scale=1.5;
         let next=state.publish_inventory(epoch,vec![display.clone()]).unwrap();assert_ne!(next,epoch);
@@ -529,7 +594,7 @@ mod recovery_tests{
         assert_eq!(state.publish_inventory(unavailable,vec![display]),Some(unavailable));
     }
     #[test]fn physical_topology_comparison_ignores_enumeration_order_but_not_removed_or_replaced_displays(){
-        let a=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:"visible".into()};
+        let a=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:PanelStatus::Visible};
         let mut b=a.clone();b.id="panel-b".into();b.x=-1920;
         assert!(!physical_topology_changed(&[a.clone(),b.clone()],&[b.clone(),a.clone()]));
         assert!(physical_topology_changed(&[a.clone(),b.clone()],&[a.clone()]));
@@ -544,13 +609,14 @@ mod recovery_tests{
         assert!(checked_work_area(full,Rect{height:1081,..valid}).is_none());
     }
     #[test]fn fallback_requires_no_usable_or_pending_panel_and_no_tray(){
-        assert!(!needs_recovery(true,["disabled","error: creation failed"].into_iter()));
-        assert!(!needs_recovery(false,["disabled","creating"].into_iter()));
-        assert!(!needs_recovery(false,["collapsed"].into_iter()));
-        assert!(!visible_status("collapsed"));assert!(reachable_status("collapsed"));
-        assert!(!needs_recovery(false,["visible (reservation unavailable; overlay)"].into_iter()));
-        assert!(needs_recovery(false,["hidden by focus","disabled"].into_iter()));
-        assert!(needs_recovery(false,["invalid work area","error: creation failed"].into_iter()));
+        use PanelStatus::*;
+        assert!(!needs_recovery(true,[Disabled,Error("creation failed".into())].iter()));
+        assert!(!needs_recovery(false,[Disabled,Creating].iter()));
+        assert!(!needs_recovery(false,[Collapsed].iter()));
+        assert!(!Collapsed.visible());assert!(Collapsed.reachable());
+        assert!(!needs_recovery(false,[OverlayFallback].iter()));
+        assert!(needs_recovery(false,[HiddenByFocus,Disabled].iter()));
+        assert!(needs_recovery(false,[InvalidWorkArea,Error("creation failed".into())].iter()));
     }
 }
 
@@ -678,15 +744,16 @@ mod demand_tests{
     use opensill_core::settings::{Settings,Profile};
     #[test]fn only_reachable_panels_keep_workers_active(){
         let prefs=Settings::default();
-        let make=|status:&str|DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:status.into()};
-        for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: unavailable","monitor inventory unavailable"]{
-            assert_eq!(inventory_demand(&prefs,&[make(status)],false),WidgetDemand::default(),"{status}");
+        let make=|status:PanelStatus|DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:status};
+        use PanelStatus::*;
+        for status in [Pending,Creating,Disabled,HiddenByFocus,InvalidWorkArea,Error("unavailable".into()),InventoryUnavailable]{
+            assert_eq!(inventory_demand(&prefs,&[make(status.clone())],false),WidgetDemand::default(),"{status:?}");
         }
-        for status in ["visible","collapsed","visible (reservation unavailable; overlay)"]{
+        for status in [Visible,Collapsed,OverlayFallback]{
             let value=inventory_demand(&prefs,&[make(status)],false);
             assert!(value.audio&&value.media&&value.selection);
         }
-        assert_eq!(inventory_demand(&prefs,&[make("disabled")],true),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
+        assert_eq!(inventory_demand(&prefs,&[make(Disabled)],true),WidgetDemand{audio:true,media:false,metrics:true,selection:false});
     }
     #[test]fn no_connected_consumers_means_no_polling(){
         let prefs=Settings::default();assert_eq!(widget_demand(&prefs,[],false),WidgetDemand::default());
@@ -723,7 +790,7 @@ mod demand_tests{
 mod keyboard_order_tests{
     use super::*;
     #[test]fn cursor_monitor_wins_then_focused_monitor_then_stable_label(){
-        let a=DisplayInfo{id:"panel-a".into(),name:"A".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:"visible".into()};
+        let a=DisplayInfo{id:"panel-a".into(),name:"A".into(),x:-1920,y:0,width:1920,height:1080,work_x:-1920,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:false,panel_status:PanelStatus::Visible};
         let mut b=a.clone();b.id="panel-b".into();b.x=0;b.focused=true;
         let inventory=[a,b];
         let key=|id,point|keyboard_panel_order(&inventory,id,point);
