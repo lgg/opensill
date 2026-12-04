@@ -313,6 +313,44 @@ fn retain_format(format: &Format, rich: bool, image_only: bool, bundle: &Bundle)
         || !bundle.parts.iter().any(|part| matches!(part.format, Format::Png | Format::DibV5))
 }
 
+// Called while the native clipboard is locked. No caller receives a partial
+// bundle when privacy checks fail, even if text has already been read.
+fn capture_parts(
+    formats: impl IntoIterator<Item = (Format, u32)>,
+    rich: bool,
+    image_only: bool,
+    mut read: impl FnMut(u32, usize) -> Result<Option<Vec<u8>>, ()>,
+    mut private: impl FnMut() -> Result<bool, ()>,
+) -> Result<Option<Bundle>, ()> {
+    let mut bundle = Bundle::default();
+    let mut remaining = if image_only { crate::clipboard_formats::MAX_IMAGE_INPUT } else { MAX_PAYLOAD };
+    if private()? { return Ok(None); }
+    for (format, id) in formats {
+        let retained = retain_format(&format, rich, image_only, &bundle);
+        let limit = if !retained { 0 } else if matches!(format, Format::Text | Format::Files) { remaining.min(256*1024) } else { remaining };
+        let payload = read(id, limit)?;
+        // Delayed rendering may introduce a privacy marker even when we
+        // discard the format's bytes. Recheck before retaining anything.
+        if private()? { return Ok(None); }
+        if let Some(mut bytes) = payload {
+            if bytes.len() > limit || limit == 0 { return Err(()); }
+            if format == Format::Text {
+                if bytes.len() % 2 != 0 { continue; }
+                let Some(i) = bytes.chunks_exact(2).position(|c| c == [0, 0]) else { continue; };
+                bytes.truncate((i + 1) * 2);
+            }
+            if format == Format::Files {
+                let Some(normalized) = crate::clipboard_formats::normalized_drop(&bytes) else { continue; };
+                bytes = normalized;
+            }
+            remaining = remaining.checked_sub(bytes.len()).ok_or(())?;
+            bundle.parts.push(Part { format, bytes });
+        }
+    }
+    if private()? { return Ok(None); }
+    Ok(Some(bundle))
+}
+
 #[cfg(windows)]
 pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
@@ -355,27 +393,10 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
-        let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
-        for (format,id) in formats{
-            let retained = retain_format(&format, rich, image_only, &bundle);
-            let limit = if !retained { 0 } else if matches!(format,Format::Text|Format::Files) { remaining.min(256*1024) } else { remaining };
-            let payload=read(id,limit)?;
-            // A renderer may add a marker while answering any supported
-            // format, including one whose bytes are not retained.
-            if private()?{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default()));}
-            if let Some(mut bytes)=payload{
-                if format==Format::Text{
-                    if bytes.len()%2!=0{continue;}
-                    if let Some(i)=bytes.chunks_exact(2).position(|c|c==[0,0]){bytes.truncate((i+1)*2);}else{continue;}
-                }
-                if format==Format::Files{
-                    let Some(normalized)=crate::clipboard_formats::normalized_drop(&bytes)else{continue;};
-                    bytes=normalized;
-                }
-                remaining-=bytes.len();bundle.parts.push(Part{format,bytes});
-            }
-        }
-        if private()?{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default()));}
+        bundle = match capture_parts(formats, rich, image_only, read, private)? {
+            Some(parts) => parts,
+            None => return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default())),
+        };
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         captured_sequence=sequence();
@@ -429,6 +450,53 @@ mod tests {
         assert!(!retain_format(&Format::Dib, true, false, &png));
         assert!(retain_format(&Format::Dib, false, true, &png));
         assert!(!retain_format(&Format::Text, false, true, &png));
+    }
+
+    #[test]
+    fn late_privacy_marker_discards_already_read_text_in_both_history_modes() {
+        use std::cell::Cell;
+        for rich in [false, true] {
+            let private = Cell::new(false);
+            let calls = Cell::new(0);
+            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], rich, false, |id, limit| {
+                calls.set(calls.get() + 1);
+                if id == 1 { return Ok(Some(vec![65, 0, 0, 0])); }
+                assert_eq!(limit > 0, rich);
+                private.set(true);
+                Ok(None)
+            }, || Ok(private.get())).unwrap();
+            assert!(result.is_none());
+            assert_eq!(calls.get(), 2);
+        }
+    }
+
+    #[test]
+    fn unreadable_later_format_or_privacy_marker_never_returns_partial_data() {
+        for rich in [false, true] {
+            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], rich, false, |id, _| {
+                if id == 1 { Ok(Some(vec![65, 0, 0, 0])) } else { Err(()) }
+            }, || Ok(false));
+            assert!(result.is_err());
+            let checks = std::cell::Cell::new(0);
+            let result = capture_parts([(Format::Text, 1)], rich, false, |_, _| Ok(Some(vec![65, 0, 0, 0])), || {
+                checks.set(checks.get() + 1);
+                if checks.get() >= 2 { Err(()) } else { Ok(false) }
+            });
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn clean_capture_materializes_unretained_formats_without_retaining_them() {
+        let checks = std::cell::Cell::new(0);
+        let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], false, false, |id, limit| {
+            checks.set(checks.get() + 1);
+            if id == 1 { Ok(Some(vec![65, 0, 0, 0])) }
+            else { assert_eq!(limit, 0); Ok(None) }
+        }, || Ok(false)).unwrap().unwrap();
+        assert_eq!(result.plain_text().as_deref(), Some("A"));
+        assert_eq!(result.parts.len(), 1);
+        assert_eq!(checks.get(), 2);
     }
 
     #[test]fn unknown_sequence_never_authorizes_content(){
