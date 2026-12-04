@@ -90,10 +90,10 @@ fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, Str
         unsafe {
             if item.IsFileSystem().map_err(|e| e.to_string())?.0 == 0 { return Ok(None); }
             let value = item.Path().map_err(|e| e.to_string())?;
-            if value.len() > MAX_PATH_UNITS || value.as_wide().contains(&0) {
+            if value.len() > MAX_PATH_UNITS || value.contains(&0) {
                 return Err("Invalid Explorer path".into());
             }
-            let value = String::from_utf16(value.as_wide()).map_err(|_| "Invalid Explorer path encoding")?;
+            let value = String::from_utf16(&value).map_err(|_| "Invalid Explorer path encoding")?;
             Ok((!value.is_empty()).then(|| PathBuf::from(value)))
         }
     }
