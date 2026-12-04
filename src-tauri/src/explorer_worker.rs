@@ -120,7 +120,7 @@ fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, Str
             // ShellWindows may contain closed or non-Explorer automation entries.
             let entry = match windows.Item(&VARIANT::from(index)) { Ok(entry) => entry, Err(_) => continue };
             let browser: IWebBrowser2 = match entry.cast() { Ok(browser) => browser, Err(_) => continue };
-            if browser.HWND().map(|value| value as isize).ok() != Some(hwnd) { continue; }
+            if browser.HWND().map(|value| value.0).ok() != Some(hwnd) { continue; }
             if matched.is_some() { return Err("Ambiguous Explorer window".into()); }
             matched = Some(browser);
         }
@@ -138,7 +138,7 @@ fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, Str
                 if let Some(path) = path(&item)? { context.paths.push(path); }
             }
         }
-        if browser.HWND().map(|value| value as isize).ok() != Some(hwnd) {
+        if browser.HWND().map(|value| value.0).ok() != Some(hwnd) {
             return Err("Explorer window changed during query".into());
         }
         context

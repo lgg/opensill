@@ -11,6 +11,39 @@ enum Request{Media,MediaControl(String,Option<String>),Ocr(String,Option<String>
 #[derive(Serialize,Deserialize)]
 enum Response{Media(Option<MediaInfo>),Control(Option<bool>),Text(String),OcrLanguages(Vec<OcrLanguage>),History(Vec<Item>),Restored,AudioStatus(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),Mic(crate::audio::Microphone),Speaker(crate::audio::Speaker)}
 type Reply=Result<Response,String>;
+#[derive(Debug)]
+enum RequestError {
+    Invalid,
+    BudgetExhausted,
+    Cancelled,
+    RevokedBeforeDispatch,
+    Timeout,
+    Unavailable,
+    Unsupported,
+    Native(String),
+}
+impl From<RequestError> for String {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Invalid => "Invalid native request".into(),
+            RequestError::BudgetExhausted => "Windows operation time budget exhausted".into(),
+            RequestError::Cancelled => "Windows operation cancelled".into(),
+            RequestError::RevokedBeforeDispatch => "Windows operation cancelled before dispatch".into(),
+            RequestError::Timeout => "Windows operation timed out; state may have changed. Check before retrying.".into(),
+            RequestError::Unavailable => "Windows operation unavailable; retry.".into(),
+            RequestError::Unsupported => "Windows adapter only".into(),
+            RequestError::Native(message) => message,
+        }
+    }
+}
+
+fn restore_error(error: RequestError) -> String {
+    match error {
+        RequestError::Cancelled => "Windows history restore cancelled; clipboard may have changed. Check before retrying.".into(),
+        other => other.into(),
+    }
+}
+
 fn valid(r:&Request)->bool{
     match r{
         Request::Media|Request::History|Request::AudioStatus|Request::OcrLanguages=>true,
@@ -54,36 +87,40 @@ impl Worker{
         #[cfg(windows)]self.client.reset();
     }
     fn ask(&mut self,request:Request,seconds:u64)->Result<Response,String>{
-        self.ask_cancellable(request,Duration::from_secs(seconds),||false)
+        self.ask_cancellable(request,Duration::from_secs(seconds),||false).map_err(String::from)
     }
-    fn ask_cancellable(&mut self,request:Request,timeout:Duration,cancel:impl Fn()->bool)->Result<Response,String>{
-        if !valid(&request){return Err("Invalid native request".into());}
-        if timeout.is_zero(){return Err("Windows operation time budget exhausted".into());}
-        if cancel(){return Err("Windows operation cancelled".into());}
-        #[cfg(windows)]{
+    fn ask_cancellable(&mut self, request: Request, timeout: Duration, cancel: impl Fn() -> bool) -> Result<Response, RequestError> {
+        if !valid(&request) { return Err(RequestError::Invalid); }
+        if timeout.is_zero() { return Err(RequestError::BudgetExhausted); }
+        if cancel() { return Err(RequestError::Cancelled); }
+        #[cfg(windows)]
+        {
             use crate::worker_ipc::TransportError;
-            self.client.request_cancellable("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,timeout,cancel)
-                .map_err(|e|match e{
-                    TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
-                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
-                    TransportError::Cancelled=>"Windows operation cancelled",
-                }.to_owned())?
+            self.client.request_cancellable("--opensill-winrt-worker", request, REQUEST_LIMIT, RESPONSE_LIMIT, timeout, cancel)
+                .map_err(|error| match error {
+                    TransportError::Timeout => RequestError::Timeout,
+                    TransportError::Unavailable => RequestError::Unavailable,
+                    TransportError::Cancelled => RequestError::Cancelled,
+                })?.map_err(RequestError::Native)
         }
-        #[cfg(not(windows))]{Err("Windows adapter only".into())}
+        #[cfg(not(windows))]
+        { Err(RequestError::Unsupported) }
     }
-    fn ask_preflight(&mut self,request:Request,seconds:u64,revoked:impl Fn()->bool)->Result<Response,String>{
-        if !valid(&request){return Err("Invalid native request".into());}
-        if revoked(){return Err("Windows operation cancelled before dispatch".into());}
-        #[cfg(windows)]{
+    fn ask_preflight(&mut self, request: Request, seconds: u64, revoked: impl Fn() -> bool) -> Result<Response, RequestError> {
+        if !valid(&request) { return Err(RequestError::Invalid); }
+        if revoked() { return Err(RequestError::RevokedBeforeDispatch); }
+        #[cfg(windows)]
+        {
             use crate::worker_ipc::TransportError;
-            self.client.request_preflight("--opensill-winrt-worker",request,REQUEST_LIMIT,RESPONSE_LIMIT,Duration::from_secs(seconds),revoked)
-                .map_err(|e|match e{
-                    TransportError::Timeout=>"Windows operation timed out; state may have changed. Check before retrying.",
-                    TransportError::Unavailable=>"Windows operation unavailable; retry.",
-                    TransportError::Cancelled=>"Windows operation cancelled before dispatch",
-                }.to_owned())?
+            self.client.request_preflight("--opensill-winrt-worker", request, REQUEST_LIMIT, RESPONSE_LIMIT, Duration::from_secs(seconds), revoked)
+                .map_err(|error| match error {
+                    TransportError::Timeout => RequestError::Timeout,
+                    TransportError::Unavailable => RequestError::Unavailable,
+                    TransportError::Cancelled => RequestError::RevokedBeforeDispatch,
+                })?.map_err(RequestError::Native)
         }
-        #[cfg(not(windows))]{let _=seconds;Err("Windows adapter only".into())}
+        #[cfg(not(windows))]
+        { let _ = seconds; Err(RequestError::Unsupported) }
     }
     pub fn audio_status(&mut self)->Result<(Option<crate::audio::Microphone>,Option<crate::audio::Speaker>),String>{
         match self.ask(Request::AudioStatus,3)?{Response::AudioStatus(mic,speaker)=>Ok((mic,speaker)),_=>Err("Invalid audio response".into())}
@@ -110,12 +147,20 @@ impl Worker{
         match self.ask(Request::History,5)?{Response::History(v)=>Ok(v),_=>Err("Invalid history response".into())}
     }
     pub fn restore_checked(&mut self,id:&str,cancel:impl Fn()->bool)->Result<(),String>{
-        match self.ask_cancellable(Request::Restore(id.into()),Duration::from_secs(5),cancel).map_err(|e|if e=="Windows operation cancelled"{"Windows history restore cancelled; clipboard may have changed. Check before retrying.".into()}else{e})?{Response::Restored=>Ok(()),_=>Err("Invalid history response".into())}
+        match self.ask_cancellable(Request::Restore(id.into()),Duration::from_secs(5),cancel).map_err(restore_error)?{Response::Restored=>Ok(()),_=>Err("Invalid history response".into())}
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn native_error_text_cannot_masquerade_as_transport_cancellation() {
+        let native = RequestError::Native("Windows operation cancelled".into());
+        assert_eq!(restore_error(native), "Windows operation cancelled");
+        assert!(restore_error(RequestError::Cancelled).contains("clipboard may have changed"));
+        assert!(restore_error(RequestError::Timeout).contains("timed out"));
+    }
+
     #[test]fn revoked_audio_and_playback_operations_never_start_the_worker(){
         let mut worker=Worker::default();let token="a".repeat(64);
         assert!(worker.set_mic(true,token.clone(),||true).unwrap_err().contains("cancelled before dispatch"));

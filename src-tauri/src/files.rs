@@ -1,5 +1,6 @@
 use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 use opensill_core::images;
+use crate::explorer_worker::ExplorerContext;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
@@ -793,7 +794,7 @@ mod ocr_tests{
     }
 }
 
-fn explorer_context(hwnd: isize, include_paths: bool) -> Result<crate::explorer_worker::ExplorerContext, String> {
+fn explorer_context(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, String> {
     let mut result = crate::explorer_worker::query(hwnd, include_paths)?;
     result.paths.retain(|p| local(p) && (p.is_file() || p.is_dir()));
     result.folder = result.folder.filter(|p| local(p) && p.is_dir());
