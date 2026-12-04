@@ -40,7 +40,7 @@ pub(crate) fn demand(app:&AppHandle)->WidgetDemand{
     inventory_demand(&prefs,&displays,desktop)
 }
 #[derive(Default)]
-pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(u64,String,i32,i32,u32,u32),(Instant,String)>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
+pub struct DisplayState {reconciling:Mutex<()>,topology_epoch:AtomicU64,last_focus:Mutex<Option<(i32,i32)>>, displays:Mutex<Vec<DisplayInfo>>,identities:Mutex<HashMap<(u64,String,i32,i32,u32,u32),(Instant,Option<String>)>>,ambiguous_hardware:Mutex<HashSet<String>>,creating:Mutex<HashSet<String>>,failed:Mutex<HashMap<String,(Instant,String)>>,expanded:Mutex<HashSet<String>>,keyboard_reveal:Mutex<HashMap<String,Instant>>,recovery_opening:AtomicBool,recovery_attempt:Mutex<Option<Instant>>}
 impl DisplayState {
     pub(crate) fn topology_generation(&self)->u64{self.topology_epoch.load(Ordering::Acquire)}
     pub fn list(&self)->Vec<DisplayInfo>{self.displays.lock().unwrap_or_else(|e|e.into_inner()).clone()}
@@ -102,13 +102,13 @@ impl DisplayState {
         }
         if !app.state::<crate::Lifecycle>().tray_ready.load(Ordering::Acquire){self.request_recovery(app);}
     }
-    fn identity(&self,epoch:u64,name:&str,x:i32,y:i32,w:u32,h:u32)->String{
+    fn identity(&self,epoch:u64,name:&str,x:i32,y:i32,w:u32,h:u32)->Option<String>{
         let key=(epoch,name.to_owned(),x,y,w,h);
         let mut ids=self.identities.lock().unwrap_or_else(|e|e.into_inner());
         if let Some((at,id))=ids.get(&key){if at.elapsed()<Duration::from_secs(8){return id.clone();}}
         ids.retain(|_,(at,_)|at.elapsed()<Duration::from_secs(30));
         if ids.len()>128{ids.clear();}
-        let id=hardware_identity(x,y).unwrap_or_else(||name.to_owned());
+        let id=hardware_identity(x,y);
         ids.insert(key,(Instant::now(),id.clone()));id
     }
     fn creation_status(&self,id:&str)->String{
@@ -183,18 +183,27 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     let mut inventory=Vec::new();
     let cursor=cursor_point();
     let mut desired = HashSet::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
     let mut monitors = monitors;
     monitors.sort_by_key(|m| (m.position().x, m.position().y));
-    for monitor in monitors {
-        // Hardware device interface when available; fallback name disambiguated by position.
+    let identities: Vec<_> = monitors.iter().map(|monitor| {
+        let name = monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
+        MonitorIdentity {
+            hardware: state.identity(epoch,name,monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height),
+            name: name.to_owned(),
+            x: monitor.position().x,
+            y: monitor.position().y,
+        }
+    }).collect();
+    let labels = {
+        let mut ambiguous = state.ambiguous_hardware.lock().unwrap_or_else(|e|e.into_inner());
+        monitor_labels(&identities, &mut ambiguous)
+    };
+    let Some(labels) = labels else {
+        state.unavailable(app);
+        return Ok(());
+    };
+    for (monitor, label) in monitors.into_iter().zip(labels) {
         let fallback=monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
-        let identity=state.identity(epoch,fallback,monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height);
-        use sha2::{Digest,Sha256};
-        let encoded=format!("{:x}",Sha256::digest(identity.as_bytes()));
-        let count = seen.entry(encoded.clone()).or_default();
-        let label = format!("panel-{encoded}-{count}");
-        *count += 1;
         let area = monitor.work_area();
         let full_monitor=Rect{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height};
         let mut work=checked_work_area(full_monitor,Rect{x:area.position.x,y:area.position.y,width:area.size.width,height:area.size.height});
@@ -344,6 +353,56 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct MonitorIdentity {
+    hardware: Option<String>,
+    name: String,
+    x: i32,
+    y: i32,
+}
+
+fn monitor_labels(monitors: &[MonitorIdentity], ambiguous: &mut HashSet<String>) -> Option<Vec<String>> {
+    use sha2::{Digest, Sha256};
+
+    // Keep an unambiguous hardware label compatible with the original profile.
+    // Once a hardware ID collides, do not promote a surviving duplicate to that
+    // old label during this process lifetime. Position-based IDs identify layout
+    // slots, not physical devices; old ordinal profiles cannot be migrated safely.
+    let mut hardware_ids = HashSet::new();
+    for monitor in monitors {
+        if let Some(id) = &monitor.hardware {
+            if !hardware_ids.insert(id) {
+                ambiguous.insert(id.clone());
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    let mut labels = Vec::with_capacity(monitors.len());
+    for monitor in monitors {
+        let label = match &monitor.hardware {
+            Some(id) if !ambiguous.contains(id) => {
+                format!("panel-{:x}-0", Sha256::digest(id.as_bytes()))
+            }
+            hardware => {
+                let mut hash = Sha256::new();
+                // Length prefixes distinguish arbitrary names and device IDs.
+                for field in [hardware.as_deref().unwrap_or(""), monitor.name.as_str()] {
+                    hash.update((field.len() as u64).to_le_bytes());
+                    hash.update(field.as_bytes());
+                }
+                hash.update(monitor.x.to_le_bytes());
+                hash.update(monitor.y.to_le_bytes());
+                format!("panel-{:x}-slot", hash.finalize())
+            }
+        };
+        if !used.insert(label.clone()) {
+            return None;
+        }
+        labels.push(label);
+    }
+    Some(labels)
+}
+
 /// Work areas and panel visibility can change because of our own AppBar
 /// or focus/autohide; they do not represent a new physical topology.
 fn physical_topology_changed(old:&[DisplayInfo],new:&[DisplayInfo])->bool{
@@ -378,6 +437,50 @@ fn needs_recovery<'a>(tray_ready:bool,statuses:impl Iterator<Item=&'a str>)->boo
 #[cfg(test)]
 mod recovery_tests{
     use super::*;
+
+    fn monitor(hardware: Option<&str>, name: &str, x: i32, y: i32) -> MonitorIdentity {
+        MonitorIdentity { hardware: hardware.map(str::to_owned), name: name.into(), x, y }
+    }
+
+    #[test]
+    fn fallback_slots_do_not_shift_on_reordering_or_disconnect() {
+        let left = monitor(None, "same", -1920, 0);
+        let right = monitor(None, "same", 0, 0);
+        let mut ambiguous = HashSet::new();
+        let labels = monitor_labels(&[left.clone(), right.clone()], &mut ambiguous).unwrap();
+        assert_ne!(labels[0], labels[1]);
+        assert!(labels.iter().all(|id| id.ends_with("-slot")));
+        assert_eq!(monitor_labels(&[right.clone(), left], &mut ambiguous).unwrap(), vec![labels[1].clone(), labels[0].clone()]);
+        assert_eq!(monitor_labels(&[right], &mut ambiguous).unwrap(), vec![labels[1].clone()]);
+    }
+
+    #[test]
+    fn unique_hardware_keeps_legacy_profile_when_moved() {
+        use sha2::{Digest, Sha256};
+        let mut ambiguous = HashSet::new();
+        let expected = format!("panel-{:x}-0", Sha256::digest(b"device-id"));
+        for x in [-1920, 0, 2560] {
+            assert_eq!(monitor_labels(&[monitor(Some("device-id"), "display", x, 0)], &mut ambiguous).unwrap(), vec![expected.clone()]);
+        }
+    }
+
+    #[test]
+    fn duplicate_hardware_never_promotes_a_surviving_slot_in_this_session() {
+        let a = monitor(Some("duplicate"), "same", -1920, 0);
+        let b = monitor(Some("duplicate"), "same", 0, 0);
+        let mut ambiguous = HashSet::new();
+        let labels = monitor_labels(&[a, b.clone()], &mut ambiguous).unwrap();
+        assert_ne!(labels[0], labels[1]);
+        assert!(labels.iter().all(|id| id.ends_with("-slot")));
+        assert_eq!(monitor_labels(&[b], &mut ambiguous).unwrap(), vec![labels[1].clone()]);
+    }
+
+    #[test]
+    fn indistinguishable_slots_fail_closed() {
+        let a = monitor(None, "same", 0, 0);
+        assert!(monitor_labels(&[a.clone(), a], &mut HashSet::new()).is_none());
+    }
+
     #[test]fn only_successfully_visible_panels_can_expose_context(){
         let state=DisplayState::default();
         for status in ["pending","creating","disabled","hidden by focus","invalid work area","error: failure","collapsed","visible","visible (reservation unavailable; overlay)"]{
