@@ -1,86 +1,16 @@
-use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
+use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex}};
 use opensill_core::images;
 use crate::explorer_worker::ExplorerContext;
+use crate::image_operations::{Operations, OperationProgress, Phase};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 use serde::Serialize;
 #[derive(Default)]
 pub struct Files(Mutex<FileBatch>,crate::utility::Busy,Operations);
-/// Cancellation is independent of the utility lease. Exact IDs prevent
-/// delayed cancellation from stopping a later operation.
-#[derive(Clone,Default)]
-struct Operations(Arc<Mutex<OperationState>>);
-#[derive(Default)]
-struct OperationState{revision:Option<u64>,last_counter:u64,active:Option<(String,Arc<AtomicBool>)>,progress:Option<OperationProgress>}
-#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
-pub struct OperationProgress{phase:&'static str,completed:usize,total:usize,cancelled:bool}
-struct Operation{owner:Operations,id:String,cancelled:Arc<AtomicBool>}
-impl Operations{
-    fn begin(&self,revision:&str,id:&str)->Result<Operation,String>{
-        let suffix=id.strip_prefix(revision).and_then(|s|s.strip_prefix(':')).ok_or("Invalid image operation identity")?;
-        if id.len()>64||suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_digit()){return Err("Invalid image operation identity".into());}
-        let generation=revision.parse::<u64>().map_err(|_|"Invalid image revision")?;
-        let counter=suffix.parse::<u64>().map_err(|_|"Invalid image operation counter")?;
-        if revision!=generation.to_string()||suffix!=counter.to_string()||counter==0{return Err("Invalid image operation identity".into());}
-        let mut slot=self.0.lock().map_err(|_|"Image operation unavailable")?;
-        if slot.active.is_some(){return Err("Another image operation is active".into());}
-        if slot.revision.is_some_and(|previous|generation<previous){return Err("Obsolete image revision".into());}
-        if slot.revision==Some(generation)&&counter<=slot.last_counter{return Err("Image operation identity already used".into());}
-        let cancelled=Arc::new(AtomicBool::new(false));
-        slot.revision=Some(generation);slot.last_counter=counter;
-        slot.active=Some((id.to_owned(),cancelled.clone()));slot.progress=None;
-        Ok(Operation{owner:self.clone(),id:id.to_owned(),cancelled})
-    }
-    fn progress(&self,id:&str)->Option<OperationProgress>{
-        let slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        let (_,flag)=slot.active.as_ref().filter(|(active,_)|active==id)?;
-        let mut progress=slot.progress.clone()?;progress.cancelled=flag.load(Ordering::Acquire);Some(progress)
-    }
-    fn cancel(&self,id:&str)->bool{
-        let slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        if let Some((_,flag))=slot.active.as_ref().filter(|(active,_)|active==id){
-            flag.store(true,Ordering::Release);true
-        }else{false}
-    }
-}
-impl Operation{
-    fn cancelled(&self)->bool{self.cancelled.load(Ordering::Acquire)}
-    fn progress(&self,phase:&'static str,completed:usize,total:usize){
-        let mut slot=self.owner.0.lock().unwrap_or_else(|e|e.into_inner());
-        if slot.active.as_ref().is_some_and(|(active,_)|active==&self.id){
-            slot.progress=Some(OperationProgress{phase,completed:completed.min(total),total,cancelled:self.cancelled()});
-        }
-    }
-}
-impl Drop for Operation{
-    fn drop(&mut self){
-        let mut slot=self.owner.0.lock().unwrap_or_else(|e|e.into_inner());
-        if slot.active.as_ref().is_some_and(|(active,_)|active==&self.id){slot.active=None;slot.progress=None;}
-    }
-}
 #[tauri::command]
 pub fn image_operation_progress(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,Files>,operation_id:String)->Result<Option<OperationProgress>,String>{
     crate::require_utility(&app,&window,"utility-files")?;
     Ok(state.2.progress(&operation_id))
-}
-#[cfg(test)]
-mod progress_tests{
-    use super::*;
-    #[test]fn progress_and_cancellation_are_bound_to_live_operation(){
-        let jobs=Operations::default();let first=jobs.begin("1","1:1").unwrap();
-        assert!(jobs.progress("1:1").is_none());
-        first.progress("choose_folder",0,3);
-        assert_eq!(jobs.progress("1:1").unwrap().phase,"choose_folder");
-        first.progress("convert",2,3);
-        assert_eq!(jobs.progress("1:1").unwrap().completed,2);
-        assert!(jobs.progress("1:2").is_none());
-        assert!(!jobs.cancel("1:2"));assert!(!jobs.progress("1:1").unwrap().cancelled);
-        assert!(jobs.cancel("1:1"));assert!(jobs.progress("1:1").unwrap().cancelled);
-        drop(first);assert!(jobs.progress("1:1").is_none());
-        let next=jobs.begin("1","1:2").unwrap();next.progress("ocr",99,4);
-        assert_eq!(jobs.progress("1:2").unwrap().completed,4);
-        assert!(jobs.progress("1:1").is_none());
-    }
 }
 #[tauri::command]
 pub fn cancel_image_operation(app:AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,Files>,operation_id:String)->Result<bool,String>{
@@ -344,7 +274,7 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
             let mut output=ImageOutput::before_processing_cancelled(&state,batch.revision);
             output.operation_id=Some(operation_id.clone());output
         };
-        operation.progress("choose_folder",0,batch.paths.len());
+        operation.progress(Phase::ChooseFolder,0,batch.paths.len());
         if operation.cancelled(){return Ok(cancelled_before_start());}
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(cancelled_before_start());};
         if operation.cancelled(){return Ok(cancelled_before_start());}
@@ -366,16 +296,16 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
         let mut output=ImageOutput::default();
         if format=="pdf"{
             let mut input_bytes=0u64;
-            operation.progress("prepare_pdf",0,paths.len());
+            operation.progress(Phase::PreparePdf,0,paths.len());
             let pages=paths.iter().enumerate().map(|(index,p)|{
                 current()?;
-                operation.progress("prepare_pdf",index,paths.len());
+                operation.progress(Phase::PreparePdf,index,paths.len());
                 let (img,len)=load_local_image(p).map_err(|e|format!("{}: {e}",p.display()))?;
                 input_bytes=input_bytes.checked_add(len).ok_or("Input size overflow")?;
                 images::prepare(img,bounds).map_err(|e|format!("{}: {e}",p.display()))
             });
             let result=images::pdf_iter(paths.len(),pages,quality).and_then(|bytes|{
-                operation.progress("save_pdf",paths.len(),paths.len());
+                operation.progress(Phase::SavePdf,paths.len(),paths.len());
                 let output_bytes=bytes.len() as u64;
                 let path=write_new_checked(&folder,"OpenSill","pdf",&bytes,&current)?;
                 Ok((path,SavedSize{input_bytes,output_bytes,width:None,height:None}))
@@ -386,7 +316,7 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
                 Err(error)=>return Err(error),
             }
         }else{
-            operation.progress("convert",0,paths.len());
+            operation.progress(Phase::Convert,0,paths.len());
             for (index,p) in paths.iter().enumerate() {
                 if cancelled(){output.cancelled=true;break;}
                 let result=(||->Result<(String,SavedSize),String>{
@@ -404,7 +334,7 @@ pub async fn process_images(app:AppHandle,window:tauri::WebviewWindow,format:Str
                     Err(_) if cancelled()=>{output.cancelled=true;break;}
                     Err(error)=>output.failed.push(FileFailure{file:p.to_string_lossy().into(),error}),
                 }
-                operation.progress("convert",index+1,paths.len());
+                operation.progress(Phase::Convert,index+1,paths.len());
             }
         }
         output.cancelled|=cancelled();
@@ -696,10 +626,10 @@ pub async fn recognize_images(app:AppHandle,window:tauri::WebviewWindow,expected
         let start=std::time::Instant::now();
         let stale=||crate::ensure_running(&app).is_err()||app.state::<Files>().revision().ok()!=Some(batch.revision);
         let cancelled=||operation.cancelled()||stale();
-        operation.progress("ocr",0,paths.len());
+        operation.progress(Phase::Ocr,0,paths.len());
         let mut completed=0usize;
         let mut result=ocr_batch_until(paths,|path|{
-            operation.progress("ocr",completed,paths.len());completed+=1;
+            operation.progress(Phase::Ocr,completed,paths.len());completed+=1;
             if cancelled(){return Err("Image window closed; OCR cancelled".into());}
             ocr_timeout(start.elapsed())?;
             let actual=crate::local_path::resolved_file(path)?;

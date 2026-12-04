@@ -17,6 +17,7 @@ mod audio;
 mod timer;
 mod settings;
 mod files;
+mod image_operations;
 mod explorer_worker;
 mod ai;
 mod actions;
