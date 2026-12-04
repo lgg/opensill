@@ -1,6 +1,6 @@
 //! Persistent native clipboard worker: terminate on delayed rendering rather than
 //! abandoning a thread that might hold the Windows clipboard lock.
-use crate::{clipboard::Snapshot,clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
+use crate::{clipboard::{Snapshot,CaptureStatus},clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
 use serde::{Serialize,Deserialize};
 use std::io;
 const MAX_REQUEST:usize=32*1024;
@@ -11,12 +11,15 @@ type Response=Result<(Snapshot,Bundle),()>;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum ReadError{Busy,Timeout,Unavailable,Cancelled}
 impl ReadError{
-    pub fn status(self)->&'static str{match self{
-        Self::Busy=>"busy",
-        Self::Cancelled=>"Clipboard capture changed",
-        Self::Timeout=>"Clipboard owner timed out; recovering with backoff. Refresh to retry.",
-        Self::Unavailable=>"Clipboard reader unavailable; recovering with backoff.",
-    }}
+    pub fn capture_status(self) -> CaptureStatus {
+        match self {
+            Self::Busy => CaptureStatus::Busy,
+            Self::Cancelled => CaptureStatus::Cancelled,
+            Self::Timeout => CaptureStatus::Timeout,
+            Self::Unavailable => CaptureStatus::Unavailable,
+        }
+    }
+    pub fn status(self) -> &'static str { self.capture_status().label() }
 }
 fn valid_request(r:&Request)->bool{
     !(r.rich&&r.image_only)&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.trim().is_empty()&&v.trim()==v.as_str()&&v.len()<=260&&!v.contains(['\\','/'])&&!v.chars().any(char::is_control))

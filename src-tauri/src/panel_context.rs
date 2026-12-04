@@ -108,7 +108,7 @@ impl SnapshotView{
                 else{None}
             }
         }else{None};
-        Self{kind:snapshot.kind,status:snapshot.status.clone(),source:snapshot.source.clone(),sequence:snapshot.sequence,preview}
+        Self{kind:snapshot.kind,status:snapshot.status.label().into(),source:snapshot.source.clone(),sequence:snapshot.sequence,preview}
     }
 }
 fn bounded_preview(text:&str)->String{
@@ -208,14 +208,14 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s));
     if !still_usable||(!same&&frozen.is_some()&&matches!(prefs.mode,opensill_core::settings::Mode::Hybrid)&&!app.state::<crate::displays::DisplayState>().focused(window.label())){profile.show_context=false;}
     let target_token=if same{identity.clone()}else{executable.clear();None};
-    let snapshot=if !profile.show_context{Snapshot::empty("context hidden on this display")}
+    let snapshot=if !profile.show_context{Snapshot::empty(crate::clipboard::CaptureStatus::Hidden)}
         else if same{selection.unwrap_or_else(||clipboard.current(policy))}else{clipboard.current(policy)};
     let current_epochs=(clipboard.generation(),selected.generation(),displays.topology_generation());
     let epochs=(clipboard_epoch,selection_epoch,display_epoch);
     // Never publish an actionable snapshot assembled across a capture reset or monitor change.
     let still_usable=still_usable&&current_epochs.2==display_epoch;
     if current_epochs!=epochs||app.state::<Preferences>().shared().1!=revision{profile.show_context=false;}
-    let snapshot=if !profile.show_context{Snapshot::empty("context hidden or changed")}else{snapshot};
+    let snapshot=if !profile.show_context{Snapshot::empty(crate::clipboard::CaptureStatus::Changed)}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable,window.label(),epochs);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
@@ -288,7 +288,7 @@ mod tests{
     #[test]fn custom_action_requires_current_visible_context_and_matching_key(){
         fn context(show:bool)->PanelContext{
             PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
-                snapshot:Snapshot::empty("waiting"),view:SnapshotView::new(&Snapshot::empty("waiting"),false),executable:String::new(),target_token:None,
+                snapshot:Snapshot::empty(crate::clipboard::CaptureStatus::Waiting),view:SnapshotView::new(&Snapshot::empty(crate::clipboard::CaptureStatus::Waiting),false),executable:String::new(),target_token:None,
                 actions:vec![Available{key:"custom:one".into(),name:"One".into()}],
                 builtins:vec![],call_control:None,quick_apps:vec![],
             }),profile:opensill_core::settings::Profile{show_context:show,..Default::default()},
@@ -307,7 +307,7 @@ mod tests{
         use opensill_core::builtins::{Group,Id,Item};
         fn context()->PanelContext{
             PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
-                snapshot:Snapshot::empty("waiting"),view:SnapshotView::new(&Snapshot::empty("waiting"),false),executable:String::new(),target_token:None,actions:vec![],
+                snapshot:Snapshot::empty(crate::clipboard::CaptureStatus::Waiting),view:SnapshotView::new(&Snapshot::empty(crate::clipboard::CaptureStatus::Waiting),false),executable:String::new(),target_token:None,actions:vec![],
                 builtins:vec![Item{id:Id::Shorten,group:Group::Links,label:"Shorten".into(),value:"v.gd".into()}],
                 call_control:None,quick_apps:vec![],
             }),profile:opensill_core::settings::Profile{show_context:true,..Default::default()},
@@ -326,7 +326,7 @@ mod tests{
         assert!(take_builtin_context(revoked,stamp,Id::Shorten,"v.gd").is_err());
     }
     #[test]fn panel_serialization_never_contains_full_text_or_paths(){
-        let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec!["C:/private.txt".into()],image_available:false,sequence:None};
+        let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:"selection".into(),files:vec!["C:/private.txt".into()],image_available:false,sequence:None};
         let view=SnapshotView::new(&snapshot,false);
         let mut data=ContextData{snapshot,view,executable:String::new(),target_token:None,actions:vec![],builtins:vec![],call_control:None,quick_apps:vec![]};
         let hidden=serde_json::to_value(&data).unwrap();
@@ -348,7 +348,7 @@ mod tests{
         assert_eq!(bounded_preview("  hello\r\n  world\t! \u{202e}\0"),"hello world !");
         assert_eq!(bounded_preview(&"x".repeat(100)),"x".repeat(100));
         assert_eq!(bounded_preview(&format!("{}  y","x".repeat(99))),format!("{}…","x".repeat(99)));
-        let mut snapshot=Snapshot::empty("ready");snapshot.files=vec!["C:/secret.txt".into()];snapshot.text="C:/secret.txt".into();
+        let mut snapshot=Snapshot::empty(crate::clipboard::CaptureStatus::Ready);snapshot.files=vec!["C:/secret.txt".into()];snapshot.text="C:/secret.txt".into();
         assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("1 file(s)"));
         snapshot.files.clear();snapshot.text.clear();snapshot.image_available=true;
         assert_eq!(SnapshotView::new(&snapshot,true).preview.as_deref(),Some("Clipboard image"));
@@ -382,7 +382,7 @@ mod tests{
         assert!(!publication_current(expected,expected,true,false));
     }
     #[test]fn stamp_changes_with_target_and_settings(){
-        let s=Snapshot::empty("waiting");
+        let s=Snapshot::empty(crate::clipboard::CaptureStatus::Waiting);
         let a=stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",(1,2,3));
         assert_eq!(a,stamp(&s,"notepad.exe",Some("1:2"),1,true,true,"panel-a",(1,2,3)));
         assert_ne!(a,stamp(&s,"notepad.exe",Some("2:2"),1,true,true,"panel-a",(1,2,3)));
@@ -398,7 +398,7 @@ mod tests{
 mod frozen_privacy_tests{
     use super::*;
     #[test]fn discarding_frozen_selection_retains_target_identity_only(){
-        let snapshot=Snapshot{text:"private".into(),kind:opensill_core::ContextKind::Text,status:"ready".into(),source:"selection".into(),files:vec![],image_available:false,sequence:None};
+        let snapshot=Snapshot{text:"private".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:"selection".into(),files:vec![],image_available:false,sequence:None};
         let state=KeyboardContext(Mutex::new(Some(Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:Some(snapshot)})));
         state.discard_selection();state.discard_selection();
         let guard=state.0.lock().unwrap();let value=guard.as_ref().unwrap();

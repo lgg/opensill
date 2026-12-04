@@ -5,22 +5,96 @@ use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CaptureStatus {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "reading")]
+    Reading,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "Clipboard owner is delayed; waiting for Windows")]
+    Delayed,
+    #[serde(rename = "Clipboard sequence unavailable")]
+    SequenceUnavailable,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "private clipboard")]
+    Private,
+    #[serde(rename = "excluded application")]
+    Excluded,
+    #[serde(rename = "invalid clipboard format")]
+    InvalidFormat,
+    #[serde(rename = "image copied")]
+    Image,
+    #[serde(rename = "files copied")]
+    Files,
+    #[serde(rename = "image or rich text copied")]
+    Rich,
+    #[serde(rename = "no supported clipboard format")]
+    UnsupportedFormat,
+    #[serde(rename = "Windows adapter only")]
+    UnsupportedPlatform,
+    #[serde(rename = "context hidden on this display")]
+    Hidden,
+    #[serde(rename = "context hidden or changed")]
+    Changed,
+    #[serde(rename = "busy")]
+    Busy,
+    #[serde(rename = "Clipboard capture changed")]
+    Cancelled,
+    #[serde(rename = "Clipboard owner timed out; recovering with backoff. Refresh to retry.")]
+    Timeout,
+    #[serde(rename = "Clipboard reader unavailable; recovering with backoff.")]
+    Unavailable,
+}
+impl CaptureStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Reading => "reading",
+            Self::Paused => "paused",
+            Self::Delayed => "Clipboard owner is delayed; waiting for Windows",
+            Self::SequenceUnavailable => "Clipboard sequence unavailable",
+            Self::Ready => "ready",
+            Self::Private => "private clipboard",
+            Self::Excluded => "excluded application",
+            Self::InvalidFormat => "invalid clipboard format",
+            Self::Image => "image copied",
+            Self::Files => "files copied",
+            Self::Rich => "image or rich text copied",
+            Self::UnsupportedFormat => "no supported clipboard format",
+            Self::UnsupportedPlatform => "Windows adapter only",
+            Self::Hidden => "context hidden on this display",
+            Self::Changed => "context hidden or changed",
+            Self::Busy => "busy",
+            Self::Cancelled => "Clipboard capture changed",
+            Self::Timeout => "Clipboard owner timed out; recovering with backoff. Refresh to retry.",
+            Self::Unavailable => "Clipboard reader unavailable; recovering with backoff.",
+        }
+    }
+
+    fn recordable(self) -> bool {
+        matches!(self, Self::Ready | Self::Image | Self::Files | Self::Rich)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Snapshot {
     pub text: String,
     pub kind: ContextKind,
-    pub status: String,
+    pub status: CaptureStatus,
     pub source: String,
     pub files: Vec<String>,
     pub image_available: bool,
     #[serde(default)] pub sequence:Option<u32>,
 }
 impl Snapshot {
-    pub(crate) fn empty(status: &'static str) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status:status.into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
+    pub(crate) fn empty(status: CaptureStatus) -> Self {
+        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: "ready".into(), source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
+        Self { kind: classify(&text), text, status: CaptureStatus::Ready, source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
     }
 }
 #[derive(Default)]
@@ -43,7 +117,7 @@ pub struct ClipboardState {
 impl Default for ClipboardState {
     fn default() -> Self {
         Self {
-            snapshot: Arc::new(Mutex::new((Snapshot::empty("waiting"),0,0,0))),
+            snapshot: Arc::new(Mutex::new((Snapshot::empty(CaptureStatus::Waiting),0,0,0))),
             counters:Arc::new(Counters::default()),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -56,28 +130,28 @@ impl Default for ClipboardState {
 impl ClipboardState {
     pub fn diagnostics(&self,policy:u64)->CaptureDiagnostics{
         let c=&self.counters;let load=|v:&AtomicU64|v.load(Ordering::Relaxed);
-        CaptureDiagnostics{enabled:self.enabled(),status:self.current(policy).status,reads:load(&c.reads),busy:load(&c.busy),timeouts:load(&c.timeouts),unavailable:load(&c.unavailable),discarded:load(&c.discarded),history_dropped:load(&c.history_dropped)}
+        CaptureDiagnostics{enabled:self.enabled(),status:self.current(policy).status.label().into(),reads:load(&c.reads),busy:load(&c.busy),timeouts:load(&c.timeouts),unavailable:load(&c.unavailable),discarded:load(&c.discarded),history_dropped:load(&c.history_dropped)}
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
-    fn is_reading(&self)->bool{self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).0.status=="reading"}
+    fn is_reading(&self)->bool{self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).0.status==CaptureStatus::Reading}
     pub fn refresh(&self) {
         let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
         let epoch=self.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);
         self.refresh.store(true,Ordering::Release);
         // Immediately release the old payload, not just its authorization.
-        *slot=(Snapshot::empty(if self.enabled(){"reading"}else{"paused"}),epoch,0,0);
+        *slot=(Snapshot::empty(if self.enabled(){CaptureStatus::Reading}else{CaptureStatus::Paused}),epoch,0,0);
     }
     pub(crate) fn current(&self,policy:u64)->Snapshot {
-        if !self.enabled(){return Snapshot::empty("paused");}
-        if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty("Clipboard owner is delayed; waiting for Windows");}
+        if !self.enabled(){return Snapshot::empty(CaptureStatus::Paused);}
+        if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty(CaptureStatus::Delayed);}
         let live_sequence=sequence();
-        if live_sequence.is_none(){return Snapshot::empty("Clipboard sequence unavailable");}
+        if live_sequence.is_none(){return Snapshot::empty(CaptureStatus::SequenceUnavailable);}
         let slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
         let (s,generation,captured_owner,captured_policy)=&*slot;
-        if !self.enabled(){return Snapshot::empty("paused");}
-        if self.refresh.load(Ordering::Acquire)||*generation!=self.generation.load(Ordering::Acquire)||!same_known_sequence(s.sequence,live_sequence)||*captured_owner!=owner()||sequence()!=live_sequence||*captured_policy!=policy{return Snapshot::empty("reading");}
+        if !self.enabled(){return Snapshot::empty(CaptureStatus::Paused);}
+        if self.refresh.load(Ordering::Acquire)||*generation!=self.generation.load(Ordering::Acquire)||!same_known_sequence(s.sequence,live_sequence)||*captured_owner!=owner()||sequence()!=live_sequence||*captured_policy!=policy{return Snapshot::empty(CaptureStatus::Reading);}
         // Clone only after all cheap freshness checks have succeeded.
         s.clone()
     }
@@ -95,7 +169,7 @@ impl ClipboardState {
     }
     fn publish(&self, value: Snapshot) {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        *snapshot=(if self.enabled(){value}else{Snapshot::empty("paused")},self.generation.load(Ordering::Acquire),owner(),0);
+        *snapshot=(if self.enabled(){value}else{Snapshot::empty(CaptureStatus::Paused)},self.generation.load(Ordering::Acquire),owner(),0);
     }
     fn publish_capture(&self,value:Snapshot,generation:u64,captured_owner:isize,policy:u64)->bool{
         let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
@@ -137,7 +211,7 @@ impl ClipboardState {
                     // Do not display unversioned content or record the first copy
                     // observed after access recovers as a known new copy.
                     if seq.is_none(){
-                        state.publish(Snapshot::empty("Clipboard sequence unavailable"));
+                        state.publish(Snapshot::empty(CaptureStatus::SequenceUnavailable));
                         *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                         observed_once=false;record_change=false;previous_capture=None;
                         last=None;last_owner=clipboard_owner;retry=0;retry_at=None;
@@ -168,7 +242,7 @@ impl ClipboardState {
                         capture_generation=state.generation.load(Ordering::Acquire);
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
-                        state.publish(Snapshot::empty("reading"));
+                        state.publish(Snapshot::empty(CaptureStatus::Reading));
                         *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now());
                         last = seq;last_owner=clipboard_owner;last_policy=Some(policy);
                         retry = 0;
@@ -228,7 +302,7 @@ impl ClipboardState {
                                 }
                                 if retry>=3{
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                    let mut value=Snapshot::empty(error.status());value.sequence=seq;let _=state.publish_capture(value,capture_generation,initial_owner,policy);
+                                    let mut value=Snapshot::empty(error.capture_status());value.sequence=seq;let _=state.publish_capture(value,capture_generation,initial_owner,policy);
                                     // A transient lock held by another clipboard manager must not
                                     // permanently hide otherwise unchanged clipboard content.
                                     // Slow owners and broken helpers are retried at bounded backoff.
@@ -257,7 +331,7 @@ impl ClipboardState {
 
 fn history_eligible(snapshot: &Snapshot) -> bool {
     snapshot.sequence.is_some()
-        && !matches!(snapshot.status.as_str(), "private clipboard" | "excluded application" | "invalid clipboard format")
+        && snapshot.status.recordable()
 }
 fn same_known_sequence(a:Option<u32>,b:Option<u32>)->bool{a.is_some_and(|n|n!=0&&b==Some(n))}
 // None preserves the current recording decision for a retry of the same copy.
@@ -389,21 +463,21 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     {
         if unsafe{OpenClipboard(std::ptr::null_mut())}==0{return Err(());}
         let _lock=Lock;
-        if private()?{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),bundle));}
+        if private()?{return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),bundle));}
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
-        if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
+        if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty(CaptureStatus::Excluded),sequence()),bundle));}
         bundle = match capture_parts(formats, rich, image_only, read, private)? {
             Some(parts) => parts,
-            None => return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default())),
+            None => return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),Bundle::default())),
         };
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         captured_sequence=sequence();
         if captured_sequence.is_none(){return Err(());}
     } // no database, decoding or UI while holding clipboard
-    if image_only{let mut s=Snapshot::empty("image copied");s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
-    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{"image copied"}else{"no supported clipboard format"});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
+    if image_only{let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
+    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{CaptureStatus::Image}else{CaptureStatus::UnsupportedFormat});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     // A malformed text or file-drop format must not suppress other valid formats.
     bundle.parts.retain(|p|match p.format{
         Format::Files=>!crate::clipboard_formats::parse_drop(&p.bytes).is_empty(),
@@ -411,26 +485,37 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         _=>true,
     });
     if bundle.parts.is_empty()||bundle.validate().is_err(){
-        let mut s=Snapshot::empty("invalid clipboard format");s.image_available=image_available;
+        let mut s=Snapshot::empty(CaptureStatus::InvalidFormat);s.image_available=image_available;
         return Ok((with_sequence(s,captured_sequence),Bundle::default()));
     }
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:"files copied".into(),source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:CaptureStatus::Files,source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
-        else{Snapshot::empty("image or rich text copied")};
+        else{Snapshot::empty(CaptureStatus::Rich)};
     snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
     Ok((with_sequence(snapshot,captured_sequence),bundle))
 }
 fn with_sequence(mut snapshot:Snapshot,sequence:Option<u32>)->Snapshot{snapshot.sequence=sequence;snapshot}
 #[cfg(not(windows))]
-pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty("Windows adapter only"),Bundle::default()))}
+pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn capture_status_roundtrips_with_legacy_json_labels_and_binary_ipc() {
+        for status in [CaptureStatus::Ready, CaptureStatus::Private, CaptureStatus::Reading, CaptureStatus::Timeout] {
+            let snapshot = Snapshot::empty(status);
+            assert_eq!(serde_json::to_value(&snapshot).unwrap()["status"], status.label());
+            let bytes = bincode::serialize(&snapshot).unwrap();
+            let decoded: Snapshot = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(decoded.status, status);
+        }
+    }
+
+    #[test]
     fn history_rejects_private_excluded_invalid_or_unversioned_capture() {
-        for reason in ["private clipboard", "excluded application", "invalid clipboard format"] {
+        for reason in [CaptureStatus::Private, CaptureStatus::Excluded, CaptureStatus::InvalidFormat, CaptureStatus::Reading, CaptureStatus::Timeout, CaptureStatus::Unavailable] {
             assert!(!history_eligible(&with_sequence(Snapshot::empty(reason), Some(42))));
         }
         assert!(!history_eligible(&Snapshot::text("value".into())));
@@ -520,14 +605,14 @@ mod tests {
         assert_ne!(state.generation(),epoch);assert!(state.snapshot().text.is_empty());assert!(state.is_reading());
         assert!(!state.publish_capture(Snapshot::text("late".into()),epoch,owner(),0));
         state.set_enabled(false);state.refresh();
-        assert!(!state.is_reading());assert_eq!(state.snapshot().status,"paused");
+        assert!(!state.is_reading());assert_eq!(state.snapshot().status,CaptureStatus::Paused);
     }
     #[test] fn disabling_clears_and_prevents_publication() {
         let s = ClipboardState::default();
         s.publish(Snapshot::text("secret".into()));
         s.set_enabled(false);
         s.publish(Snapshot::text("stale".into()));
-        assert_eq!(s.snapshot().status, "paused");
+        assert_eq!(s.snapshot().status, CaptureStatus::Paused);
         assert!(s.snapshot().text.is_empty());
     }
     #[test] fn diagnostics_do_not_serialize_capture_content(){
@@ -541,7 +626,7 @@ mod tests {
         let mut value=Snapshot::text("old".into());value.sequence=sequence();
         assert!(!s.publish_capture(value,old,owner(),0));assert!(s.snapshot().text.is_empty());
     }
-    #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty("ready"),Some(42)).sequence,Some(42));}
+    #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty(CaptureStatus::Ready),Some(42)).sequence,Some(42));}
     #[test] fn distinguishes_clipboard_source() {
         assert_eq!(Snapshot::text("https://example.org".into()).kind, ContextKind::Url);
         assert_eq!(Snapshot::text("text".into()).source, "clipboard");
@@ -594,7 +679,7 @@ mod output_version_tests{
     use super::*;
     #[test]fn clipboard_output_baseline_requires_exact_owner_sequence_and_native_input(){
         let first=Version{sequence:42,owner:"ab".into()};let changed=Version{sequence:42,owner:"cd".into()};
-        let mut snapshot=Snapshot::empty("ready");snapshot.sequence=Some(42);
+        let mut snapshot=Snapshot::empty(CaptureStatus::Ready);snapshot.sequence=Some(42);
         assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&changed)).is_none());
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&changed),Some(&changed)).is_none());
