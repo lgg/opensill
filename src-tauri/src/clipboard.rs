@@ -387,6 +387,27 @@ fn retain_format(format: &Format, rich: bool, image_only: bool, bundle: &Bundle)
         || !bundle.parts.iter().any(|part| matches!(part.format, Format::Png | Format::DibV5))
 }
 
+// Materialize each advertised supported format once, including formats
+// introduced by an earlier renderer. A finite list bounds the number of
+// requests; the worker deadline also bounds a non-responsive renderer.
+fn materialize_formats(
+    formats: &[(Format, u32)],
+    mut available: impl FnMut(u32) -> bool,
+    mut materialize: impl FnMut(u32) -> Result<(), ()>,
+    mut private: impl FnMut() -> Result<bool, ()>,
+) -> Result<bool, ()> {
+    if formats.iter().any(|(_, id)| *id == 0) { return Err(()); }
+    let mut processed = vec![false; formats.len()];
+    loop {
+        if private()? { return Ok(false); }
+        let next = formats.iter().enumerate()
+            .find(|(index, (_, id))| !processed[*index] && available(*id));
+        let Some((index, (_, id))) = next else { return Ok(true); };
+        materialize(*id)?;
+        processed[index] = true;
+    }
+}
+
 // Called while the native clipboard is locked. No caller receives a partial
 // bundle when privacy checks fail, even if text has already been read.
 fn capture_parts(
@@ -467,6 +488,12 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty(CaptureStatus::Excluded),sequence()),bundle));}
+        if !materialize_formats(&formats,
+            |id| unsafe { IsClipboardFormatAvailable(id) } != 0,
+            |id| read(id, 0).map(|_| ()), &private)? {
+            return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private), sequence()), Bundle::default()));
+        }
+        let materialized_sequence = sequence().ok_or(())?;
         bundle = match capture_parts(formats, rich, image_only, read, private)? {
             Some(parts) => parts,
             None => return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),Bundle::default())),
@@ -474,7 +501,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         captured_sequence=sequence();
-        if captured_sequence.is_none(){return Err(());}
+        if captured_sequence != Some(materialized_sequence) { return Err(()); }
     } // no database, decoding or UI while holding clipboard
     if image_only{let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{CaptureStatus::Image}else{CaptureStatus::UnsupportedFormat});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
@@ -535,6 +562,29 @@ mod tests {
         assert!(!retain_format(&Format::Dib, true, false, &png));
         assert!(retain_format(&Format::Dib, false, true, &png));
         assert!(!retain_format(&Format::Text, false, true, &png));
+    }
+
+    #[test]
+    fn newly_advertised_supported_format_is_materialized_before_publication() {
+        use std::cell::{Cell, RefCell};
+        let newly_available = Cell::new(false);
+        let private = Cell::new(false);
+        let order = RefCell::new(Vec::new());
+        let allowed = materialize_formats(&[(Format::Text, 1), (Format::Html, 2)],
+            |id| id == 2 || newly_available.get(),
+            |id| {
+                order.borrow_mut().push(id);
+                if id == 2 { newly_available.set(true); } else { private.set(true); }
+                Ok(())
+            }, || Ok(private.get())).unwrap();
+        assert!(!allowed);
+        assert_eq!(*order.borrow(), vec![2, 1]);
+    }
+
+    #[test]
+    fn materialization_rejects_unavailable_native_format_id_and_failed_renderer() {
+        assert!(materialize_formats(&[(Format::Text, 0)], |_| true, |_| Ok(()), || Ok(false)).is_err());
+        assert!(materialize_formats(&[(Format::Html, 2)], |_| true, |_| Err(()), || Ok(false)).is_err());
     }
 
     #[test]
