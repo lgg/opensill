@@ -40,7 +40,7 @@ impl Reader{
             let request=Request{rich,image_only,excluded:excluded.to_vec()};
             if !valid_request(&request){return Err(ReadError::Unavailable);}
             self.client.request_cancellable("--opensill-clipboard-worker",request,MAX_REQUEST,MAX_RESPONSE,
-                std::time::Duration::from_millis(if image_only{5000}else if rich{1000}else{2000}),cancel)
+                std::time::Duration::from_millis(if image_only{5000}else{2000}),cancel)
                 .map_err(|e|match e{worker_ipc::TransportError::Timeout=>ReadError::Timeout,worker_ipc::TransportError::Cancelled=>ReadError::Cancelled,_=>ReadError::Unavailable})?
                 .map_err(|_|ReadError::Busy)
         }

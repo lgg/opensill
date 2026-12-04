@@ -1,4 +1,5 @@
-//! Single reader, bounded native text capture. No history or writes here.
+//! Bounded native clipboard capture and opt-in history coordination.
+//! Explicit clipboard writes are handled by a separate worker.
 use opensill_core::{classify, ContextKind};
 use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
@@ -182,44 +183,31 @@ impl ClipboardState {
                             notified=true;continue;
                         }
                         let stale=||crate::ensure_running(&app).is_err()||!state.enabled()||owner()!=initial_owner||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
+                        let retain_history = record_change && history.enabled() && history.generation() == generation;
+                        // The worker checks privacy after materializing supported formats
+                        // in one clipboard lock. No preliminary content is published.
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
-                            false,&prefs.excluded_apps,false,&stale);
+                            retain_history,&prefs.excluded_apps,false,&stale);
                         match result {
                             Ok((value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
                                 // Discard a capture if the clipboard changed during read.
                                 let captured=value.sequence;
                                 if same_known_sequence(captured,sequence())&&!stale() {
-                                    let should_record=record_change&&captured.is_some()&&state.enabled()&&history.enabled()&&history.generation()==generation
-                                        &&!matches!(value.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format");
+                                    let should_record = retain_history
+                                        && history.enabled() && history.generation() == generation
+                                        && history_eligible(&value);
                                     retry=0;recovery_attempts=0;retry_at=None;
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     let different=previous_capture!=Some((captured,initial_owner));
-                                    // Publish lightweight context before asking optional rich formats
-                                    // to render. A broken image/HTML owner cannot delay the initial text.
                                     if !state.publish_capture(value,capture_generation,initial_owner,policy){state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true;continue;}
                                     record_change=false;
                                     previous_capture=Some((captured,initial_owner));last=captured;last_owner=initial_owner;
-                                    if should_record{
-                                        let rich=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(true,&prefs.excluded_apps,false,||stale()||!history.enabled()||history.generation()!=generation);
-                                        // Rich rendering may reveal a privacy marker not
-                                        // present in the first lightweight capture. Revoke
-                                        // the published preview too, not just its history.
-                                        if let Ok((status,_))=&rich{
-                                            if revokes_preview(status,captured){
-                                                let _=state.publish_capture(status.clone(),capture_generation,initial_owner,policy);
-                                            }
-                                        }
-                                        let candidate=history_candidate(rich,captured,bundle);
-                                        if different&&candidate.parts.is_empty(){
+                                    if should_record && different && !bundle.parts.is_empty() && !stale()
+                                        && sequence()==captured && history.enabled() && history.generation()==generation {
+                                        if record_tx.try_send(PendingHistory{bundle,history_generation:generation,capture_generation,policy}).is_err(){
                                             state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
-                                        }
-                                        if different&&!candidate.parts.is_empty()&&!stale()&&sequence()==captured
-                                            &&state.generation.load(Ordering::Acquire)==capture_generation
-                                            &&!state.refresh.load(Ordering::Acquire)&&history.enabled()&&history.generation()==generation{
-                                            if record_tx.try_send(PendingHistory{bundle:candidate,history_generation:generation,capture_generation,policy}).is_err(){
-                                                state.counters.history_dropped.fetch_add(1,Ordering::Relaxed);eprintln!("Clipboard history queue full or unavailable");
-                                            }
+                                            eprintln!("Clipboard history queue full or unavailable");
                                         }
                                     }
                                 } else { state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true; }
@@ -267,23 +255,13 @@ impl ClipboardState {
     }
 }
 
-// None preserves the decision (and its generation) for a retry of the
-// same observed clipboard state. Notifications alone must not opt in retroactively.
-// A transport/read error can mean the privacy marker itself could not be
-// read. Do not persist the earlier lightweight snapshot without successful
-// revalidation. A successful empty rich response may retain lightweight data.
-fn revokes_preview(status:&Snapshot,captured:Option<u32>)->bool{
-    same_known_sequence(status.sequence,captured)&&matches!(status.status.as_str(),"private clipboard"|"excluded application"|"invalid clipboard format")
-}
-fn history_candidate(rich:Result<(Snapshot,Bundle),crate::clipboard_worker::ReadError>,captured:Option<u32>,light:Bundle)->Bundle{
-    match rich{
-        Ok((status,data)) if same_known_sequence(status.sequence,captured)&&!revokes_preview(&status,captured)=>{
-            if data.parts.is_empty(){light}else{data}
-        }
-        _=>Bundle::default(),
-    }
+fn history_eligible(snapshot: &Snapshot) -> bool {
+    snapshot.sequence.is_some()
+        && !matches!(snapshot.status.as_str(), "private clipboard" | "excluded application" | "invalid clipboard format")
 }
 fn same_known_sequence(a:Option<u32>,b:Option<u32>)->bool{a.is_some_and(|n|n!=0&&b==Some(n))}
+// None preserves the current recording decision for a retry of the same copy.
+// A notification alone must not opt in retroactively.
 fn recording_decision(reset:bool,changed:bool,observed:bool,sequence:Option<u32>,enabled:bool)->Option<bool>{
     if reset{Some(false)}else if changed{Some(observed&&sequence.is_some()&&enabled)}else{None}
 }
@@ -319,14 +297,34 @@ pub(crate) fn version()->Option<Version>{
     Some(Version{sequence:seq,owner:format!("{:x}",hwnd as usize)})
 }
 
+fn retain_format(format: &Format, rich: bool, image_only: bool, bundle: &Bundle) -> bool {
+    if image_only {
+        return matches!(format, Format::Png | Format::DibV5 | Format::Dib);
+    }
+    if matches!(format, Format::Text | Format::Files) {
+        return true;
+    }
+    if !rich {
+        return false;
+    }
+    // Still materialize alternate image formats, but retain only the preferred
+    // history encoding. Explicit image actions may retain alternatives.
+    !matches!(format, Format::Dib | Format::DibV5)
+        || !bundle.parts.iter().any(|part| matches!(part.format, Format::Png | Format::DibV5))
+}
+
 #[cfg(windows)]
 pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
     fn read(id:u32,limit:usize)->Result<Option<Vec<u8>>,()>{
-        if id==0||limit==0||unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
+        if id==0{return Err(());}
+        if unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
+        // Request even unretained supported formats: delayed rendering can
+        // change the privacy markers. A zero budget avoids copying their bytes.
         let h=unsafe{GetClipboardData(id)};if h.is_null(){return Err(());}
+        if limit==0{return Ok(None);}
         let n=unsafe{GlobalSize(h)};if n==0||n>limit{return Ok(None);}
         let p=unsafe{GlobalLock(h)};if p.is_null(){return Err(());}
         let _g=Global(h);Ok(Some(unsafe{std::slice::from_raw_parts(p.cast::<u8>(),n)}.to_vec()))
@@ -342,7 +340,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         }}
         Ok(false)
     };
-    let kinds=if image_only{vec![Format::Png,Format::DibV5,Format::Dib]}else if rich{vec![Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib]}else{vec![Format::Text,Format::Files]};
+    let kinds=[Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib];
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
     let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
     let owner=unsafe{GetClipboardOwner()};
@@ -357,17 +355,14 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         // Reject changes between the process lookup and opening the clipboard.
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
         if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty("excluded application"),sequence()),bundle));}
-        image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         let mut remaining=if image_only{crate::clipboard_formats::MAX_IMAGE_INPUT}else{MAX_PAYLOAD};
         for (format,id) in formats{
-            // DIBV5 and PNG are preferred; don't retain multiple bulky image encodings.
-            if !image_only&&matches!(format,Format::Dib|Format::DibV5)&&bundle.parts.iter().any(|p|matches!(p.format,Format::Png|Format::DibV5)){continue;}
-            let limit=if matches!(format,Format::Text|Format::Files){remaining.min(256*1024)}else{remaining};
-            let payload=match read(id,limit){
-                Ok(data)=>data,
-                Err(()) if !matches!(format,Format::Text|Format::Files)=>None,
-                Err(())=>return Err(()),
-            };
+            let retained = retain_format(&format, rich, image_only, &bundle);
+            let limit = if !retained { 0 } else if matches!(format,Format::Text|Format::Files) { remaining.min(256*1024) } else { remaining };
+            let payload=read(id,limit)?;
+            // A renderer may add a marker while answering any supported
+            // format, including one whose bytes are not retained.
+            if private()?{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default()));}
             if let Some(mut bytes)=payload{
                 if format==Format::Text{
                     if bytes.len()%2!=0{continue;}
@@ -382,6 +377,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
         }
         if private()?{return Ok((with_sequence(Snapshot::empty("private clipboard"),sequence()),Bundle::default()));}
         if unsafe{GetClipboardOwner()}!=owner{return Err(());}
+        image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         captured_sequence=sequence();
         if captured_sequence.is_none(){return Err(());}
     } // no database, decoding or UI while holding clipboard
@@ -411,28 +407,30 @@ pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]fn history_fallback_requires_successful_privacy_revalidation(){
-        use crate::clipboard_worker::ReadError;
-        let light=Bundle::text("earlier");let seq=Some(42);
-        for error in [ReadError::Busy,ReadError::Timeout,ReadError::Unavailable,ReadError::Cancelled]{
-            assert!(history_candidate(Err(error),seq,light.clone()).parts.is_empty());
+    #[test]
+    fn history_rejects_private_excluded_invalid_or_unversioned_capture() {
+        for reason in ["private clipboard", "excluded application", "invalid clipboard format"] {
+            assert!(!history_eligible(&with_sequence(Snapshot::empty(reason), Some(42))));
         }
-        for status in ["private clipboard","excluded application","invalid clipboard format"]{
-            assert!(history_candidate(Ok((with_sequence(Snapshot::empty(status),seq),Bundle::default())),seq,light.clone()).parts.is_empty());
-        }
-        assert!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),Some(43)),Bundle::default())),seq,light.clone()).parts.is_empty());
-        assert_eq!(history_candidate(Ok((with_sequence(Snapshot::empty("ready"),seq),Bundle::default())),seq,light.clone()),light);
+        assert!(!history_eligible(&Snapshot::text("value".into())));
+        assert!(history_eligible(&with_sequence(Snapshot::text("value".into()), Some(42))));
     }
-    #[test]fn late_private_marker_revokes_only_matching_preview(){
-        for reason in ["private clipboard","excluded application","invalid clipboard format"]{
-            let private=with_sequence(Snapshot::empty(reason),Some(42));
-            assert!(revokes_preview(&private,Some(42)));
-            assert!(!revokes_preview(&private,Some(43)));
-            assert!(!revokes_preview(&private,None));
+
+    #[test]
+    fn capture_retention_is_separate_from_format_materialization() {
+        let empty = Bundle::default();
+        for format in [Format::Html, Format::Rtf, Format::Png, Format::DibV5, Format::Dib] {
+            assert!(!retain_format(&format, false, false, &empty));
+            assert!(retain_format(&format, true, false, &empty));
         }
-        let visible=with_sequence(Snapshot::text("value".into()),Some(42));
-        assert!(!revokes_preview(&visible,Some(42)));
+        assert!(retain_format(&Format::Text, false, false, &empty));
+        assert!(retain_format(&Format::Files, false, false, &empty));
+        let png = Bundle { parts: vec![Part { format: Format::Png, bytes: vec![1] }] };
+        assert!(!retain_format(&Format::Dib, true, false, &png));
+        assert!(retain_format(&Format::Dib, false, true, &png));
+        assert!(!retain_format(&Format::Text, false, true, &png));
     }
+
     #[test]fn unknown_sequence_never_authorizes_content(){
         assert!(!same_known_sequence(None,None));
         assert!(!same_known_sequence(Some(0),Some(0)));
