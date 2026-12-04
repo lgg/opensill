@@ -17,6 +17,7 @@ mod audio;
 mod timer;
 mod settings;
 mod files;
+mod qr;
 mod image_operations;
 mod explorer_worker;
 mod ai;
@@ -131,7 +132,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                     review.check(&app,&window)?;
                     open_browser(url,&prefs.browser,position(),move||review.check(&app,&window))?;Ok("Opened URL".into())
                 }
-                Id::Qr=>{show_qr(&app,monitor.clone(),text,||review.check(&app,&window))?;Ok("QR preview opened".into())}
+                Id::Qr=>{qr::show_qr(&app,monitor.clone(),text,||review.check(&app,&window))?;Ok("QR preview opened".into())}
                 Id::OpenFolder=>{
                     let path=existing_local_path(text)?;let directory=local_directory_for(&path)?;
                     review.check(&app,&window)?;
@@ -287,106 +288,6 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
         }
         Ok(yes)
     }).await.map_err(|e| e.to_string())?
-}
-
-#[derive(Default)]
-struct QrPreview(Mutex<QrStore>,utility::Busy);
-#[derive(Default)]
-struct QrStore{generation:u64,record:Option<QrRecord>}
-struct QrRecord{svg:String,png:Vec<u8>,dib:Vec<u8>,token:String}
-#[derive(serde::Serialize)]
-struct QrView{svg:String,token:String}
-impl QrStore{
-    fn publish(&mut self,svg:String,png:Vec<u8>,dib:Vec<u8>){
-        self.generation=self.generation.wrapping_add(1);
-        self.record=Some(QrRecord{svg,png,dib,token:self.generation.to_string()});
-    }
-    fn checked(&self,token:&str)->Result<&QrRecord,String>{
-        self.record.as_ref().filter(|r|r.token==token).ok_or("QR changed or closed; reload it first".into())
-    }
-    fn view(&self)->Result<QrView,String>{
-        let r=self.record.as_ref().ok_or("QR unavailable")?;
-        Ok(QrView{svg:r.svg.clone(),token:r.token.clone()})
-    }
-}
-fn qr_pixels(text:&str)->Result<(Vec<u8>,Vec<u8>),String>{
-    let image=opensill_core::qr_bitmap(text)?;
-    let png=opensill_core::images::encode(&image,"png",100)?;
-    let bmp=opensill_core::images::encode(&image,"bmp",100)?;
-    // CF_DIB is a packed bitmap without the 14-byte BITMAPFILEHEADER.
-    // The encoder receives RGB8, so no palette or external pixel data.
-    if bmp.len()<54||!bmp.starts_with(b"BM"){return Err("Invalid QR bitmap".into());}
-    Ok((png,bmp[14..].to_vec()))
-}
-fn show_qr(app:&tauri::AppHandle,monitor:Option<tauri::window::Monitor>,text:&str,current:impl Fn()->Result<(),String>)->Result<(),String>{
-    let _lease=app.state::<QrPreview>().1.acquire()?;
-    current()?;
-    let svg=opensill_core::qr_svg(text)?;
-    let (png,dib)=qr_pixels(text)?;
-    current()?;
-    app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?.publish(svg,png,dib);
-    if let Err(e)=utility::show(app,monitor,"utility-qr","qr.html","OpenSill — QR",340.,420.,true){
-        app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner()).record=None;return Err(e);
-    }
-    Ok(())
-}
-#[tauri::command]
-fn qr_data(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,QrPreview>)->Result<QrView,String>{
-    require_utility_label(window.label(),"utility-qr")?;require_current_window(&app,&window)?;
-    state.0.lock().map_err(|_|"QR state unavailable")?.view()
-}
-fn require_qr(app:&tauri::AppHandle,window:&tauri::WebviewWindow,token:&str)->Result<(),String>{
-    require_utility(app,window,"utility-qr")?;
-    app.state::<QrPreview>().0.lock().map_err(|_|"QR state unavailable")?.checked(token)?;
-    Ok(())
-}
-#[tauri::command]
-async fn copy_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<(),String>{
-    require_qr(&app,&window,&expected_token)?;
-    let lease=app.state::<QrPreview>().1.acquire()?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=lease;require_qr(&app,&window,&expected_token)?;
-        use clipboard_formats::{Bundle,Part,Format};
-        let bundle={
-            let state=app.state::<QrPreview>();let store=state.0.lock().map_err(|_|"QR state unavailable")?;
-            let r=store.checked(&expected_token)?;
-            Bundle{parts:vec![Part{format:Format::Png,bytes:r.png.clone()},Part{format:Format::Dib,bytes:r.dib.clone()}]}
-        };
-        clipboard_write::bundle_checked(bundle,||require_qr(&app,&window,&expected_token).is_err())
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn save_qr(app:tauri::AppHandle,window:tauri::WebviewWindow,expected_token:String)->Result<Option<String>,String>{
-    require_qr(&app,&window,&expected_token)?;
-    let lease=app.state::<QrPreview>().1.acquire()?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=lease;require_qr(&app,&window,&expected_token)?;
-        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
-        let folder=folder.into_path().map_err(|e|e.to_string())?;
-        require_qr(&app,&window,&expected_token)?;
-        let png={
-            let state=app.state::<QrPreview>();let store=state.0.lock().map_err(|_|"QR state unavailable")?;
-            store.checked(&expected_token)?.png.clone()
-        };
-        files::write_new_checked(&folder,"OpenSill-QR","png",&png,||require_qr(&app,&window,&expected_token)).map(Some)
-    }).await.map_err(|e|e.to_string())?
-}
-#[cfg(test)]
-mod qr_export_tests{
-    use super::*;
-    #[test]fn export_bitmap_has_matching_png_and_native_dib_pixels(){
-        use clipboard_formats::{Part,Format};
-        let (png,dib)=qr_pixels("https://example.org/").unwrap();
-        let a=clipboard_formats::decode_image(&Part{format:Format::Png,bytes:png.clone()}).unwrap();
-        let b=clipboard_formats::decode_image(&Part{format:Format::Dib,bytes:dib.clone()}).unwrap();
-        assert_eq!(a.to_rgb8(),b.to_rgb8());
-        let mut state=QrStore::default();
-        state.publish("first".into(),png.clone(),dib.clone());let first=state.view().unwrap();
-        assert_eq!(state.checked(&first.token).unwrap().png,png);
-        state.record=None;assert!(state.checked(&first.token).is_err());
-        state.publish("second".into(),png,dib);
-        assert!(state.checked(&first.token).is_err());assert_ne!(state.view().unwrap().token,first.token);
-    }
 }
 
 /// Every private utility uses the caller's native label, never a label
@@ -920,9 +821,9 @@ fn main() {
         .manage(SettingsSave::default())
         .manage(HistoryPolicySave::default())
         .manage(Lifecycle::default())
-        .manage(QrPreview::default())
+        .manage(qr::QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr_data, copy_qr, save_qr, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, files::selected_paths, files::selected_path_action, files::selected_subset_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, files::selected_paths, files::selected_path_action, files::selected_subset_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
@@ -933,7 +834,7 @@ fn main() {
                     "utility-ai"=>app.state::<ai::AiState>().clear(),
                     "utility-files"=>app.state::<files::Files>().clear(),
                     "utility-paths"=>app.state::<files::SelectedPaths>().clear(),
-                    "utility-qr"=>app.state::<QrPreview>().0.lock().unwrap_or_else(|e|e.into_inner()).record=None,
+                    "utility-qr"=>app.state::<qr::QrPreview>().clear(),
                     "utility-result"=>app.state::<ActionResult>().0.lock().unwrap_or_else(|e|e.into_inner()).clear(),
                     _=>{}
                 }
