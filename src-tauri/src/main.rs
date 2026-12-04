@@ -17,6 +17,7 @@ mod audio;
 mod timer;
 mod settings;
 mod files;
+mod explorer_worker;
 mod ai;
 mod actions;
 mod plugin_rpc;
@@ -883,6 +884,9 @@ fn main() {
     }
     if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-clipboard-writer"){
         std::process::exit(if clipboard_write::serve().is_ok(){0}else{1});
+    }
+    if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-explorer-worker"){
+        std::process::exit(if explorer_worker::serve().is_ok(){0}else{1});
     }
     if std::env::args_os().nth(1).is_some_and(|v|v=="--opensill-winrt-worker"){
         std::process::exit(if winrt_worker::serve().is_ok(){0}else{1});

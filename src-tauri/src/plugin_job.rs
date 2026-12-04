@@ -231,7 +231,7 @@ mod native {
                 let _ = send.send(result);
             });
             let pid: u32 = receive.recv_timeout(Duration::from_secs(8)).unwrap().unwrap().trim().parse().unwrap();
-            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZATION_SYNCHRONIZE, 0, pid) };
             assert!(!raw.is_null(), "fixture descendant must still be running");
             let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
             let mut member = 0;

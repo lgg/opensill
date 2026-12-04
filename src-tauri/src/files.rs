@@ -793,54 +793,12 @@ mod ocr_tests{
     }
 }
 
-/// Query Explorer ShellWindows for the foreground HWND. No clipboard mutation or Ctrl+C.
-/// The script is fixed; the only interpolated value is a native integer window handle.
-#[derive(Default,serde::Deserialize)]
-struct ExplorerContext{#[serde(default)]folder:Option<PathBuf>,#[serde(default)]paths:Vec<PathBuf>,#[serde(default)]total:usize}
-#[cfg(windows)]
-fn explorer_context(hwnd:isize,include_paths:bool)->Result<ExplorerContext,String>{
-    use std::{time::{Instant,Duration},io::Read};
-    let include=if include_paths{"$true"}else{"$false"};
-    let script=format!(r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $w=@((New-Object -ComObject Shell.Application).Windows()) | Where-Object {{ [Int64]$_.HWND -eq {hwnd} }} | Select-Object -First 1; if($null -eq $w) {{ '{{"folder":null,"paths":[],"total":0}}'; exit }}; $paths=@(); $total=0; if({include}) {{ $items=$w.Document.SelectedItems(); $total=[int]$items.Count; $paths=@($items | Select-Object -First 100 | ForEach-Object {{ $_.Path }} | Where-Object {{ $_ }}) }}; $folder=$w.Document.Folder.Self.Path; ConvertTo-Json -InputObject @{{folder=$folder;paths=$paths;total=$total}} -Compress"#);
-    let payload=opensill_core::powershell_payload(&script)?;
-    let root=std::env::var_os("SystemRoot").ok_or("SystemRoot unavailable")?;
-    let exe = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut child = crate::plugin_job::Child::spawn(&exe, &["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",&payload], None, || Ok(()))?;
-    child.stdin.take();
-    let Some(mut stdout)=child.stdout.take()else{child.stop();return Err("Explorer query unavailable".into());};
-    let reader=match std::thread::Builder::new().name("explorer-output".into()).spawn(move||{
-        let mut bytes=Vec::new();stdout.by_ref().take(256*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-        if bytes.len()>256*1024{return Err("Explorer output exceeds limit".to_owned());}
-        Ok(bytes)
-    }){
-        Ok(reader)=>reader,Err(e)=>{child.stop();return Err(e.to_string());}
-    };
-    let mut reader=Some(reader);let mut output=None;
-    let start=Instant::now();
-    let status=loop{
-        if start.elapsed()>=Duration::from_secs(5){child.stop();return Err("Explorer query timed out".into());}
-        if reader.as_ref().is_some_and(|thread|thread.is_finished()){
-            match reader.take().unwrap().join(){
-                Ok(Ok(bytes))=>output=Some(bytes),
-                Ok(Err(e))=>{child.stop();return Err(e);},
-                Err(_)=>{child.stop();return Err("Explorer output reader failed".into());}
-            }
-        }
-        match child.try_wait(){Ok(Some(status))=>break status,Ok(None)=>{},Err(e)=>{child.stop();return Err(e.to_string());}}
-        std::thread::sleep(Duration::from_millis(30));
-    };
-    child.finish_descendants();
-    while reader.as_ref().is_some_and(|thread|!thread.is_finished())&&start.elapsed()<Duration::from_secs(5){std::thread::sleep(Duration::from_millis(20));}
-    if start.elapsed()>=Duration::from_secs(5)||reader.as_ref().is_some_and(|thread|!thread.is_finished()){return Err("Explorer output timed out".into());}
-    let bytes=match reader{Some(thread)=>thread.join().map_err(|_|"Explorer output reader failed")??,None=>output.ok_or("Explorer output unavailable")?};
-    if !status.success(){return Err("Explorer query failed".into());}
-    let mut result:ExplorerContext=serde_json::from_slice(&bytes).map_err(|_|"Cannot read Explorer context")?;
-    if result.paths.len()>100||result.total<result.paths.len(){return Err("Invalid Explorer selection".into());}
-    result.paths.retain(|p|local(p)&&(p.is_file()||p.is_dir()));result.folder=result.folder.filter(|p|local(p)&&p.is_dir());
+fn explorer_context(hwnd: isize, include_paths: bool) -> Result<crate::explorer_worker::ExplorerContext, String> {
+    let mut result = crate::explorer_worker::query(hwnd, include_paths)?;
+    result.paths.retain(|p| local(p) && (p.is_file() || p.is_dir()));
+    result.folder = result.folder.filter(|p| local(p) && p.is_dir());
     Ok(result)
 }
-#[cfg(not(windows))]
-fn explorer_context(_:isize,_:bool)->Result<ExplorerContext,String>{Err("Windows adapter only".into())}
 pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(explorer_context(hwnd,false)?.folder)}
 
 fn is_image(p:&Path)->bool{
