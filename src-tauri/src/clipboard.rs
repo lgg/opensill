@@ -182,9 +182,9 @@ impl ClipboardState {
         let (record_tx,record_rx)=std::sync::mpsc::sync_channel::<PendingHistory>(4);
         let writer=history.clone();let writer_app=app.clone();let writer_capture=self.clone();
         std::thread::spawn(move||while let Ok(pending)=record_rx.recv(){
-            if let Err(e)=writer.record_generation_if(&pending.bundle,pending.history_generation,||crate::ensure_running(&writer_app).is_ok()&&writer_capture.allows_recording(pending.capture_generation)&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==pending.policy){
+            if writer.record_generation_if(&pending.bundle,pending.history_generation,||crate::ensure_running(&writer_app).is_ok()&&writer_capture.allows_recording(pending.capture_generation)&&writer_app.state::<crate::settings::Preferences>().shared().0.capture_policy()==pending.policy).is_err(){
                 writer_capture.counters.history_dropped.fetch_add(1,Ordering::Relaxed);
-                eprintln!("History write failed: {e}");
+                eprintln!("Clipboard history write failed");
             }
         });
         let events=crate::clipboard_listener::start();
@@ -302,7 +302,13 @@ impl ClipboardState {
                                 }
                                 if retry>=3{
                                     *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                    let mut value=Snapshot::empty(error.capture_status());value.sequence=seq;let _=state.publish_capture(value,capture_generation,initial_owner,policy);
+                                    let mut value = Snapshot::empty(error.capture_status());
+                                    value.sequence = seq;
+                                    if !state.publish_capture(value, capture_generation, initial_owner, policy) {
+                                        state.counters.discarded.fetch_add(1, Ordering::Relaxed);
+                                        notified = true;
+                                        continue;
+                                    }
                                     // A transient lock held by another clipboard manager must not
                                     // permanently hide otherwise unchanged clipboard content.
                                     // Slow owners and broken helpers are retried at bounded backoff.
@@ -465,13 +471,12 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     let ids=["ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"].map(|s|{let w:Vec<_>=s.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(w.as_ptr())}});
     // A delayed renderer can materialize additional native formats. Check
     // privacy indicators both before and after the content reads.
-    let private=||->Result<bool,()>{
-        if ids.contains(&0)||unsafe{IsClipboardFormatAvailable(ids[0])}!=0{return Ok(true);}
-        for id in &ids[1..]{if unsafe{IsClipboardFormatAvailable(*id)}!=0{
-            let data=read(*id,64)?.unwrap_or_default();
-            if !privacy_marker_allows(&data){return Ok(true);}
-        }}
-        Ok(false)
+    let private = || {
+        privacy_markers_private(
+            ids,
+            |id| unsafe { IsClipboardFormatAvailable(id) } != 0,
+            |id| read(id, 64),
+        )
     };
     let kinds=[Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib];
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
@@ -704,6 +709,35 @@ impl ClipboardState{
 fn excluded_owner(owner:isize,name:&str,excluded:&[String])->bool{
     !excluded.is_empty()&&((owner!=0&&name.is_empty())||excluded.iter().any(|v|v.eq_ignore_ascii_case(name)))
 }
+// A delayed privacy marker can itself advertise another marker. Check the
+// exclusion flag on every iteration and inspect newly advertised flags
+// before declaring the clipboard eligible. At most two marker reads occur.
+fn privacy_markers_private(
+    ids: [u32; 3],
+    mut available: impl FnMut(u32) -> bool,
+    mut read: impl FnMut(u32) -> Result<Option<Vec<u8>>, ()>,
+) -> Result<bool, ()> {
+    if ids.contains(&0) {
+        return Ok(true);
+    }
+    let mut processed = [false; 2];
+    loop {
+        if available(ids[0]) {
+            return Ok(true);
+        }
+        let next = (0..processed.len())
+            .find(|&index| !processed[index] && available(ids[index + 1]));
+        let Some(index) = next else {
+            return Ok(false);
+        };
+        let data = read(ids[index + 1])?.unwrap_or_default();
+        if !privacy_marker_allows(&data) {
+            return Ok(true);
+        }
+        processed[index] = true;
+    }
+}
+
 fn privacy_marker_allows(data:&[u8])->bool{
     data.get(..4).is_some_and(|v|v==[1,0,0,0])
 }
@@ -718,6 +752,41 @@ mod privacy_tests{
         assert!(!excluded_owner(0,"",&exclusions));
         assert!(!excluded_owner(1,"",&[]));
     }
+    #[test]
+    fn delayed_privacy_marker_can_advertise_an_earlier_marker() {
+        use std::cell::Cell;
+        let earlier = Cell::new(false);
+        let result = privacy_markers_private(
+            [1, 2, 3],
+            |id| id == 3 || (id == 2 && earlier.get()),
+            |id| {
+                if id == 3 {
+                    earlier.set(true);
+                    Ok(Some(vec![1, 0, 0, 0]))
+                } else {
+                    Ok(Some(vec![0, 0, 0, 0]))
+                }
+            },
+        );
+        assert_eq!(result, Ok(true));
+    }
+
+    #[test]
+    fn delayed_marker_can_advertise_exclusion_or_fail() {
+        use std::cell::Cell;
+        let exclude = Cell::new(false);
+        assert_eq!(privacy_markers_private(
+            [1, 2, 3],
+            |id| id == 3 || (id == 1 && exclude.get()),
+            |_| {
+                exclude.set(true);
+                Ok(Some(vec![1, 0, 0, 0]))
+            },
+        ), Ok(true));
+        assert_eq!(privacy_markers_private([1, 2, 3], |id| id == 3, |_| Err(())), Err(()));
+        assert_eq!(privacy_markers_private([1, 2, 3], |id| id != 1, |_| Ok(Some(vec![1, 0, 0, 0]))), Ok(false));
+    }
+
     #[test]fn fail_closed_marker(){
         assert!(privacy_marker_allows(&[1,0,0,0]));
         for data in [&[][..],&[0,0,0,0],&[2,0,0,0],&[1,0,0]]{assert!(!privacy_marker_allows(data));}
