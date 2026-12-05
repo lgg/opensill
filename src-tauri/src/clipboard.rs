@@ -607,24 +607,76 @@ mod tests {
     }
 }
 
-impl ClipboardState{
-    pub(crate) fn image_parts(&self,excluded:&[String],policy_changed:impl Fn()->bool)->Result<Bundle,String>{
-    if !self.enabled(){return Err("Clipboard capture is paused".into());}
-    let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
-    if seq.is_none(){return Err("Clipboard sequence unavailable; retry".into());}
-    let baseline = CaptureBaseline::observe(seq, CaptureOwner::current()).ok_or("Clipboard changed; retry")?;
-    let stale=||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||!baseline.owner_current()||policy_changed();
-    let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
-    let (snapshot,bundle)=reader.read(baseline,false,excluded,true,&stale).map_err(|e|e.status().to_owned())?;
-    if stale(){return Err("Clipboard capture changed; retry".into());}
-    if snapshot.sequence!=seq||!snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
-    Ok(bundle)
+impl CaptureSlot {
+    fn image_baseline(&self, expected: Option<u32>, generation: u64, policy: u64) -> Option<CaptureBaseline> {
+        if self.generation != generation || self.policy != policy
+            || !self.snapshot.status.recordable() || !self.snapshot.image_available
+            || !same_known_sequence(self.snapshot.sequence, expected) {
+            return None;
+        }
+        let baseline = CaptureBaseline { sequence: expected?, owner: self.owner };
+        baseline.valid().then_some(baseline)
+    }
+}
+
+impl ClipboardState {
+    pub(crate) fn image_parts(
+        &self,
+        expected: Option<u32>,
+        policy: u64,
+        excluded: &[String],
+        policy_changed: impl Fn() -> bool,
+    ) -> Result<Bundle, String> {
+        let generation = self.generation();
+        // Derive the native request from the already published capture,
+        // never from a fresh owner observation that could identify a new copy.
+        let baseline = {
+            let slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.enabled() || self.refresh.load(Ordering::Acquire) {
+                return Err("Clipboard capture is paused or refreshing".into());
+            }
+            slot.image_baseline(expected, generation, policy)
+                .ok_or("No current allowed clipboard image; retry")?
+        };
+        let stale = || !self.enabled() || self.generation() != generation
+            || self.refresh.load(Ordering::Acquire)
+            || !baseline.matches_initial(sequence(), CaptureOwner::current())
+            || policy_changed();
+        let mut reader = self.reader.try_lock().map_err(|_| "Clipboard reader busy; retry")?;
+        let (snapshot, bundle) = reader.read(baseline, false, excluded, true, &stale)
+            .map_err(|e| e.status().to_owned())?;
+        if stale() {
+            return Err("Clipboard capture changed; retry".into());
+        }
+        if snapshot.sequence != expected || !snapshot.status.recordable()
+            || !snapshot.image_available || bundle.parts.is_empty() {
+            return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());
+        }
+        Ok(bundle)
     }
 }
 
 #[cfg(test)]
 mod output_version_tests{
     use super::*;
+    #[test]
+    fn image_reread_requires_the_published_owner_sequence_and_policy() {
+        let owner = CaptureOwner { hwnd: 123, pid: Some(42) };
+        let mut snapshot = Snapshot::empty(CaptureStatus::Image);
+        snapshot.sequence = Some(10);
+        snapshot.image_available = true;
+        let mut slot = CaptureSlot::new(snapshot, 2, owner, 5);
+        let baseline = slot.image_baseline(Some(10), 2, 5).unwrap();
+        assert_eq!(baseline.owner, owner);
+        assert!(!baseline.matches_initial(Some(10), CaptureOwner { hwnd: 123, pid: Some(43) }));
+        assert!(slot.image_baseline(Some(11), 2, 5).is_none());
+        assert!(slot.image_baseline(Some(10), 3, 5).is_none());
+        assert!(slot.image_baseline(Some(10), 2, 6).is_none());
+        assert!(slot.image_baseline(None, 2, 5).is_none());
+        slot.snapshot.status = CaptureStatus::Private;
+        assert!(slot.image_baseline(Some(10), 2, 5).is_none());
+    }
+
     #[test]
     fn native_capture_baseline_rejects_new_copy_and_reused_hwnd_before_rendering() {
         let owner = CaptureOwner { hwnd: 123, pid: Some(42) };

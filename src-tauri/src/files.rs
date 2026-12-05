@@ -783,7 +783,7 @@ fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,S
     if !state.enabled()||!state.checked_current(expected_sequence,policy)?.image_available{return Err("No allowed clipboard image detected".into());}
     let sequence=expected_sequence;
     if crate::clipboard::sequence()!=sequence{return Err("Clipboard changed; retry".into());}
-    let bundle=state.image_parts(&prefs.excluded_apps,&changed)?;
+    let bundle=state.image_parts(expected_sequence, policy, &prefs.excluded_apps, &changed)?;
     if crate::clipboard::sequence()!=sequence||!state.enabled()||changed(){return Err("Clipboard changed; retry".into());}
     let image=crate::clipboard_formats::decode_first_image(&bundle)?;
     images::encode(&image,"png",100)
