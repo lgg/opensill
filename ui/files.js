@@ -1,7 +1,7 @@
 "use strict";
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
 let busy=false,token=null,hasImages=false,ocrToken=null,knownLanguages=[],jobCounter=0,activeJob=null,outputEpoch=0;
-let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false,previewEpoch=0,progressPolling=false,progressFailures=0;
+let selectionModel=null,outputModel=null,ocrModel=null,viewEpoch=0,statusMessage="",cancelPending=false,previewEpoch=0,progressPoll=null,progressFailures=0;
 function status(message){statusMessage=message;if(!document.hidden)$("status").textContent=message;}
 function updateControls(){
  $("controls").disabled=busy||document.hidden;
@@ -12,6 +12,7 @@ function updateControls(){
  $("copy-output-paths").disabled=busy||document.hidden||!outputModel?.token||!outputModel.saved.length;
 }
 function clearProgress(){
+ progressPoll=null;
  progressFailures=0;
  $("job-progress").hidden=true;
  $("job-progress-label").textContent="";
@@ -25,18 +26,22 @@ function progressUnavailable(id,epoch){
  }
 }
 async function pollProgress(){
- const id=activeJob,epoch=viewEpoch;if(id===null||progressPolling||document.hidden)return;
- progressPolling=true;
+ const id=activeJob,epoch=viewEpoch;
+ if(id===null||progressPoll!==null||document.hidden)return;
+ // A pending IPC belongs to this view/job only. An obsolete request must
+ // neither block the next job nor release a newer request's polling lease.
+ const poll={id,epoch};
+ progressPoll=poll;
  try{
   const result=await invoke("image_operation_progress",{operationId:id});
-  if(activeJob!==id||epoch!==viewEpoch||document.hidden)return;
+  if(progressPoll!==poll||activeJob!==id||epoch!==viewEpoch||document.hidden)return;
   const labels={choose_folder:"Choose output folder",prepare_pdf:"Processing PDF pages",save_pdf:"Saving PDF",convert:"Converting images",ocr:"Recognizing images"};
   if(!result||!Object.hasOwn(labels,result.phase)||typeof result.cancelled!=="boolean"||!Number.isInteger(result.total)||result.total<1||result.total>20||!Number.isInteger(result.completed)||result.completed<0||result.completed>result.total){progressUnavailable(id,epoch);return;}
   progressFailures=0;
   $("job-progress").max=result.total;$("job-progress").value=result.completed;$("job-progress").hidden=false;
   $("job-progress-label").textContent=(result.cancelled?"Cancellation requested · ":"")+labels[result.phase]+" · "+result.completed+"/"+result.total;
- }catch(_){progressUnavailable(id,epoch);}
- finally{progressPolling=false;}
+ }catch(_){if(progressPoll===poll)progressUnavailable(id,epoch);}
+ finally{if(progressPoll===poll)progressPoll=null;}
 }
 setInterval(pollProgress,500);
 async function job(work){
