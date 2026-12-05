@@ -257,30 +257,31 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
         call_timer,metrics,countdown};
     // Rule compilation, native focus queries and widget reads can take
     // time. Revalidate at publication, not just before assembling actions.
-    let target_current=!same||(live==crate::foreground::target()&&target.and_then(token)==identity
-        &&frozen.as_ref().is_none_or(|s|app.state::<KeyboardContext>().still_current(&window,s)));
-    let usable_now=still_usable&&usable_panel(&app,&window);
-    let current=(clipboard.generation(),selected.generation(),displays.topology_generation(),app.state::<Preferences>().shared().1);
-    let expected=(clipboard_epoch,selection_epoch,display_epoch,revision);
-    let context_still_visible=!result.profile.show_context||context_on_display(prefs.mode,displays.focused(window.label()),frozen.as_ref().is_some_and(|s|app.state::<KeyboardContext>().still_current(&window,s)));
-    let snapshot_current = if !result.profile.show_context {
-        true
-    } else {
-        // The snapshot is owned by either the returned context or the
-        // unchanged-stamp branch, never copied just for the final check.
-        let reviewed = result.context.as_ref().map(|data| &data.snapshot).or(retained_snapshot.as_ref());
-        reviewed.is_some_and(|reviewed| snapshot_still_current(true, reviewed, || {
+    // The snapshot is owned by either the returned context or the
+    // unchanged-stamp branch, never copied just for the final check.
+    let reviewed = result.context.as_ref().map(|data| &data.snapshot).or(retained_snapshot.as_ref());
+    let snapshot_current = reviewed.is_some_and(|reviewed| {
+        snapshot_still_current(result.profile.show_context, reviewed, || {
             if same {
                 read_selection().unwrap_or_else(|| clipboard.current(policy))
             } else {
                 clipboard.current(policy)
             }
-        }))
-    };
-    // Read epochs again after the second native snapshot lookup.
-    let final_epochs = (clipboard.generation(), selected.generation(), displays.topology_generation(), app.state::<Preferences>().shared().1);
-    if !publication_current(expected,current,usable_now,target_current)
-        || final_epochs != expected || !context_still_visible || !snapshot_current {
+        })
+    });
+    let target_current = !same || (live == crate::foreground::target()
+        && target.and_then(token) == identity
+        && frozen.as_ref().is_none_or(|s| app.state::<KeyboardContext>().still_current(&window, s)));
+    let usable_now = still_usable && usable_panel(&app, &window);
+    let context_still_visible = !result.profile.show_context || context_on_display(
+        prefs.mode,
+        displays.focused(window.label()),
+        frozen.as_ref().is_some_and(|s| app.state::<KeyboardContext>().still_current(&window, s)),
+    );
+    let current = (clipboard.generation(), selected.generation(), displays.topology_generation(), app.state::<Preferences>().shared().1);
+    let expected = (clipboard_epoch, selection_epoch, display_epoch, revision);
+    if !publication_current(expected, current, usable_now, target_current)
+        || !context_still_visible || !snapshot_current {
         result.revoke();
     }
     result
