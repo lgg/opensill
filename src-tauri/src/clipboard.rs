@@ -104,25 +104,39 @@ pub struct CaptureDiagnostics{enabled:bool,status:String,reads:u64,busy:u64,time
 // A queued recording carries both independent epochs. History opt-in and
 // capture refresh/pause must not revive obsolete queued clipboard payloads.
 struct PendingHistory{bundle:Bundle,history_generation:u64,capture_generation:u64,policy:u64}
+struct CaptureSlot {
+    snapshot: Snapshot,
+    generation: u64,
+    owner: isize,
+    policy: u64,
+    reading_since: Option<std::time::Instant>,
+}
+
+impl CaptureSlot {
+    fn new(snapshot: Snapshot, generation: u64, owner: isize, policy: u64) -> Self {
+        let reading_since = (snapshot.status == CaptureStatus::Reading)
+            .then(std::time::Instant::now);
+        Self { snapshot, generation, owner, policy, reading_since }
+    }
+}
+
 #[derive(Clone)]
 pub struct ClipboardState {
-    snapshot: Arc<Mutex<(Snapshot,u64,isize,u64)>>,
+    snapshot: Arc<Mutex<CaptureSlot>>,
     counters:Arc<Counters>,
     refresh: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     generation:Arc<AtomicU64>,
-    reading_since:Arc<Mutex<Option<std::time::Instant>>>,
     reader:Arc<Mutex<crate::clipboard_worker::Reader>>,
 }
 impl Default for ClipboardState {
     fn default() -> Self {
         Self {
-            snapshot: Arc::new(Mutex::new((Snapshot::empty(CaptureStatus::Waiting),0,0,0))),
+            snapshot: Arc::new(Mutex::new(CaptureSlot::new(Snapshot::empty(CaptureStatus::Waiting), 0, 0, 0))),
             counters:Arc::new(Counters::default()),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
             generation:Arc::new(AtomicU64::new(0)),
-            reading_since:Arc::new(Mutex::new(None)),
             reader:Arc::new(Mutex::new(crate::clipboard_worker::Reader::default())),
         }
     }
@@ -133,27 +147,54 @@ impl ClipboardState {
         CaptureDiagnostics{enabled:self.enabled(),status:self.current(policy).status.label().into(),reads:load(&c.reads),busy:load(&c.busy),timeouts:load(&c.timeouts),unavailable:load(&c.unavailable),discarded:load(&c.discarded),history_dropped:load(&c.history_dropped)}
     }
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+        self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).snapshot.clone()
     }
-    fn is_reading(&self)->bool{self.snapshot.lock().unwrap_or_else(|e|e.into_inner()).0.status==CaptureStatus::Reading}
+
+    fn is_reading(&self) -> bool {
+        self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).snapshot.status
+            == CaptureStatus::Reading
+    }
+
+    fn refresh_locked(&self, slot: &mut CaptureSlot, enabled: bool) {
+        let epoch = self.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        self.refresh.store(true, Ordering::Release);
+        // Immediately release the old payload and its read deadline.
+        let status = if enabled { CaptureStatus::Reading } else { CaptureStatus::Paused };
+        *slot = CaptureSlot::new(Snapshot::empty(status), epoch, 0, 0);
+        slot.reading_since = None;
+    }
+
     pub fn refresh(&self) {
-        let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
-        let epoch=self.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);
-        self.refresh.store(true,Ordering::Release);
-        // Immediately release the old payload, not just its authorization.
-        *slot=(Snapshot::empty(if self.enabled(){CaptureStatus::Reading}else{CaptureStatus::Paused}),epoch,0,0);
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_locked(&mut slot, self.enabled());
     }
-    pub(crate) fn current(&self,policy:u64)->Snapshot {
-        if !self.enabled(){return Snapshot::empty(CaptureStatus::Paused);}
-        if self.reading_since.lock().unwrap_or_else(|e|e.into_inner()).is_some_and(|at|at.elapsed()>Duration::from_secs(2)){return Snapshot::empty(CaptureStatus::Delayed);}
-        let live_sequence=sequence();
-        if live_sequence.is_none(){return Snapshot::empty(CaptureStatus::SequenceUnavailable);}
-        let slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
-        let (s,generation,captured_owner,captured_policy)=&*slot;
-        if !self.enabled(){return Snapshot::empty(CaptureStatus::Paused);}
-        if self.refresh.load(Ordering::Acquire)||*generation!=self.generation.load(Ordering::Acquire)||!same_known_sequence(s.sequence,live_sequence)||*captured_owner!=owner()||sequence()!=live_sequence||*captured_policy!=policy{return Snapshot::empty(CaptureStatus::Reading);}
+
+    pub(crate) fn current(&self, policy: u64) -> Snapshot {
+        let live_sequence = sequence();
+        let slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.enabled() {
+            return Snapshot::empty(CaptureStatus::Paused);
+        }
+        if live_sequence.is_none() {
+            return Snapshot::empty(CaptureStatus::SequenceUnavailable);
+        }
+        if self.refresh.load(Ordering::Acquire) || slot.generation != self.generation() {
+            return Snapshot::empty(CaptureStatus::Reading);
+        }
+        if slot.snapshot.status == CaptureStatus::Reading
+            && slot.reading_since.is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+        {
+            return Snapshot::empty(CaptureStatus::Delayed);
+        }
+        if !same_known_sequence(slot.snapshot.sequence, live_sequence)
+            || slot.owner != owner()
+            || sequence() != live_sequence
+            || slot.policy != policy
+        {
+            return Snapshot::empty(CaptureStatus::Reading);
+        }
         // Clone only after all cheap freshness checks have succeeded.
-        s.clone()
+        slot.snapshot.clone()
     }
     pub(crate) fn checked_current(&self,expected:Option<u32>,policy:u64)->Result<Snapshot,String>{
         let current=self.current(policy);
@@ -164,17 +205,46 @@ impl ClipboardState {
     pub(crate) fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
     fn allows_recording(&self,generation:u64)->bool{self.enabled()&&self.generation()==generation}
     pub fn set_enabled(&self, enabled: bool) {
-        if self.enabled.swap(enabled,Ordering::AcqRel)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
-        self.refresh();
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        // Pause before invalidation; resume only after the new epoch and
+        // empty slot are published. No reader can revive the old payload.
+        if !enabled {
+            self.enabled.store(false, Ordering::Release);
+        }
+        self.refresh_locked(&mut slot, enabled);
+        if enabled {
+            self.enabled.store(true, Ordering::Release);
+        }
     }
+
+    #[cfg(test)]
     fn publish(&self, value: Snapshot) {
-        let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        *snapshot=(if self.enabled(){value}else{Snapshot::empty(CaptureStatus::Paused)},self.generation.load(Ordering::Acquire),owner(),0);
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let value = if self.enabled() { value } else { Snapshot::empty(CaptureStatus::Paused) };
+        *slot = CaptureSlot::new(value, self.generation(), owner(), 0);
     }
-    fn publish_capture(&self,value:Snapshot,generation:u64,captured_owner:isize,policy:u64)->bool{
-        let mut slot=self.snapshot.lock().unwrap_or_else(|e|e.into_inner());
-        if !self.enabled()||self.generation.load(Ordering::Acquire)!=generation||self.refresh.load(Ordering::Acquire)||!same_known_sequence(value.sequence,sequence())||owner()!=captured_owner{return false;}
-        *slot=(value,generation,captured_owner,policy);true
+
+    fn publish_status(&self, status: CaptureStatus, generation: u64, captured_owner: isize, policy: u64) -> bool {
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.enabled() || self.generation() != generation || self.refresh.load(Ordering::Acquire) {
+            return false;
+        }
+        *slot = CaptureSlot::new(Snapshot::empty(status), generation, captured_owner, policy);
+        true
+    }
+
+    fn publish_capture(&self, value: Snapshot, generation: u64, captured_owner: isize, policy: u64) -> bool {
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.enabled()
+            || self.generation() != generation
+            || self.refresh.load(Ordering::Acquire)
+            || !same_known_sequence(value.sequence, sequence())
+            || owner() != captured_owner
+        {
+            return false;
+        }
+        *slot = CaptureSlot::new(value, generation, captured_owner, policy);
+        true
     }
     pub fn start(&self, history: crate::history::History,app:tauri::AppHandle) {
         use tauri::Manager;
@@ -211,8 +281,7 @@ impl ClipboardState {
                     // Do not display unversioned content or record the first copy
                     // observed after access recovers as a known new copy.
                     if seq.is_none(){
-                        state.publish(Snapshot::empty(CaptureStatus::SequenceUnavailable));
-                        *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
+                        let _ = state.publish_status(CaptureStatus::SequenceUnavailable, state.generation(), clipboard_owner, 0);
                         observed_once=false;record_change=false;previous_capture=None;
                         last=None;last_owner=clipboard_owner;retry=0;retry_at=None;
                         recovery_attempts=0;notified=true;
@@ -242,8 +311,10 @@ impl ClipboardState {
                         capture_generation=state.generation.load(Ordering::Acquire);
                         observed_once = true;
                         // Invalidate old text before any potentially delayed native rendering.
-                        state.publish(Snapshot::empty(CaptureStatus::Reading));
-                        *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now());
+                        if !state.publish_status(CaptureStatus::Reading, capture_generation, clipboard_owner, policy) {
+                            notified = true;
+                            continue;
+                        }
                         last = seq;last_owner=clipboard_owner;last_policy=Some(policy);
                         retry = 0;
                     }
@@ -272,7 +343,6 @@ impl ClipboardState {
                                         && history.enabled() && history.generation() == generation
                                         && history_eligible(&value);
                                     retry=0;recovery_attempts=0;retry_at=None;
-                                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     let different=previous_capture!=Some((captured,initial_owner));
                                     if !state.publish_capture(value,capture_generation,initial_owner,policy){state.counters.discarded.fetch_add(1,Ordering::Relaxed);notified=true;continue;}
                                     record_change=false;
@@ -288,7 +358,6 @@ impl ClipboardState {
                             }
                             Err(crate::clipboard_worker::ReadError::Cancelled)=>{
                                 state.counters.discarded.fetch_add(1,Ordering::Relaxed);
-                                *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                 notified=true;continue;
                             }
                             Err(error) => {
@@ -301,7 +370,6 @@ impl ClipboardState {
                                     retry=3;
                                 }
                                 if retry>=3{
-                                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                                     let mut value = Snapshot::empty(error.capture_status());
                                     value.sequence = seq;
                                     if !state.publish_capture(value, capture_generation, initial_owner, policy) {
@@ -323,7 +391,6 @@ impl ClipboardState {
                 } else {
                     if let Ok(mut reader)=state.reader.try_lock(){reader.reset();}
                     was_enabled=false;retry_at=None;recovery_attempts=0;notified=false;retry=0;
-                    *state.reading_since.lock().unwrap_or_else(|e|e.into_inner())=None;
                 }
                 // Notifications wake capture immediately; timeout handles retry and lost events.
                 let wait=Duration::from_millis(if retry>0&&retry<3{100}else{350});
@@ -687,6 +754,24 @@ mod tests {
         assert_eq!(recording_decision(false,true,true,Some(12),true),Some(true));
         assert_eq!(recording_decision(true,true,true,Some(12),true),Some(false));
     }
+    #[test]
+    fn refresh_revokes_read_status_and_its_deadline() {
+        let state = ClipboardState::default();
+        state.refresh.store(false, Ordering::Release);
+        let epoch = state.generation();
+        assert!(state.publish_status(CaptureStatus::Reading, epoch, 0, 0));
+        assert!(state.snapshot.lock().unwrap().reading_since.is_some());
+        state.refresh();
+        assert!(state.snapshot.lock().unwrap().reading_since.is_none());
+        assert!(!state.publish_status(CaptureStatus::Reading, epoch, 0, 0));
+        state.set_enabled(false);
+        assert!(state.snapshot.lock().unwrap().reading_since.is_none());
+        assert_eq!(state.snapshot().status, CaptureStatus::Paused);
+        state.set_enabled(true);
+        assert!(!state.publish_status(CaptureStatus::Busy, epoch, 0, 0));
+        assert_eq!(state.snapshot().status, CaptureStatus::Reading);
+    }
+
     #[test]fn explicit_refresh_releases_previous_payload_and_rejects_old_capture(){
         let state=ClipboardState::default();state.publish(Snapshot::text("previous private payload".into()));
         let epoch=state.generation();state.refresh();
