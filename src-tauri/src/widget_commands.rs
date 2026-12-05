@@ -1,6 +1,6 @@
 //! Native widget commands for audio, playback, calls and countdowns.
 use crate::{
-    audio, confirm_native, displays, foreground, input, media_state,
+    audio, confirm_native, current_window, displays, ensure_running, foreground, input, media_state,
     panel_context, require_current_window, require_utility_label, settings, timer,
 };
 use tauri::Manager;
@@ -34,38 +34,83 @@ pub fn timer_set(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::S
     state.set(running,&expected_token)
 }
 
-fn media_action_visible(profile:&opensill_core::settings::Profile,action:&str)->bool{
-    match action{
-        "volume_up"|"volume_down"|"mute"=>profile.show_media||profile.show_call,
-        "play"|"pause"|"play_pause"|"next"|"previous"=>profile.show_media,
-        _=>false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaAction {
+    Play,
+    Pause,
+    PlayPause,
+    Next,
+    Previous,
+    Mute,
+    VolumeUp,
+    VolumeDown,
+}
+
+impl MediaAction {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "play" => Self::Play,
+            "pause" => Self::Pause,
+            "play_pause" => Self::PlayPause,
+            "next" => Self::Next,
+            "previous" => Self::Previous,
+            "mute" => Self::Mute,
+            "volume_up" => Self::VolumeUp,
+            "volume_down" => Self::VolumeDown,
+            _ => return None,
+        })
+    }
+
+    fn session_command(self) -> Option<&'static str> {
+        match self {
+            Self::Play => Some("play"),
+            Self::Pause => Some("pause"),
+            Self::PlayPause => Some("play_pause"),
+            Self::Next => Some("next"),
+            Self::Previous => Some("previous"),
+            Self::Mute | Self::VolumeUp | Self::VolumeDown => None,
+        }
+    }
+
+    fn visible(self, profile: &opensill_core::settings::Profile) -> bool {
+        profile.show_media || (self.session_command().is_none() && profile.show_call)
+    }
+
+    fn fallback_key(self, expected_app: Option<&str>) -> Option<u16> {
+        // Never send a global playback key for a reviewed specific session
+        // that disappeared, and never emulate exact play/pause with a toggle.
+        match self {
+            Self::PlayPause if expected_app.is_none() => Some(0xb3),
+            Self::Next if expected_app.is_none() => Some(0xb0),
+            Self::Previous if expected_app.is_none() => Some(0xb1),
+            Self::Mute => Some(0xad),
+            Self::VolumeUp => Some(0xaf),
+            Self::VolumeDown => Some(0xae),
+            _ => None,
+        }
     }
 }
+
 #[tauri::command]
 pub async fn media_key(app:tauri::AppHandle,window:tauri::WebviewWindow,action:String,expected_app:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-    let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-        if matches!(action.as_str(),"play"|"pause"|"play_pause"|"next"|"previous"){
-            match state.control(&action,expected_app.as_deref(),||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_err())?{
-                Some(true)=>return Ok(()),
-                Some(false)=>return Err("The active media session rejected this action".into()),
-                None if expected_app.is_none()&&matches!(action.as_str(),"play_pause"|"next"|"previous")=>{}, // Generic system fallback only.
-                None=>return Err("Media session disappeared; refresh before retrying".into()),
+    let action = MediaAction::parse(&action).ok_or("Unknown media action")?;
+    panel_context::require_widget(&app, &window, |p| action.visible(p))?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let allowed = || panel_context::require_widget(&app, &window, |p| action.visible(p));
+        allowed()?;
+        if let Some(command) = action.session_command() {
+            match state.control(command, expected_app.as_deref(), || allowed().is_err())? {
+                Some(true) => return Ok(()),
+                Some(false) => return Err("The active media session rejected this action".into()),
+                None => {}
             }
         }
-        panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-        media_key_fallback(&action,||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_ok())
-    }).await.map_err(|e|e.to_string())?
-}
-fn media_key_fallback(action:&str,allowed:impl FnOnce()->bool)->Result<(),String>{
-    let key=match action{
-        "play_pause"=>0xb3,"next"=>0xb0,"previous"=>0xb1,
-        "mute"=>0xad,"volume_up"=>0xaf,"volume_down"=>0xae,
-        _=>return Err("Unknown media action".into())
-    };
-    input::send_checked(&[key],allowed)
+        let key = action.fallback_key(expected_app.as_deref())
+            .ok_or("Media session disappeared; refresh before retrying")?;
+        allowed()?;
+        input::send_checked(&[key], || allowed().is_ok())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -113,6 +158,31 @@ pub fn countdown_status(app:tauri::AppHandle,window:tauri::WebviewWindow,state:t
 #[cfg(test)]
 mod media_scope_tests{
     use super::*;
+    fn media_action_visible(profile: &opensill_core::settings::Profile, action: &str) -> bool {
+        MediaAction::parse(action).is_some_and(|action| action.visible(profile))
+    }
+
+    #[test]
+    fn only_generic_playback_actions_may_fall_back_to_global_keys() {
+        for (command, key) in [("play_pause", 0xb3), ("next", 0xb0), ("previous", 0xb1)] {
+            let action = MediaAction::parse(command).unwrap();
+            assert_eq!(action.session_command(), Some(command));
+            assert_eq!(action.fallback_key(None), Some(key));
+            assert_eq!(action.fallback_key(Some("player.exe")), None);
+        }
+        for command in ["play", "pause"] {
+            let action = MediaAction::parse(command).unwrap();
+            assert_eq!(action.fallback_key(None), None);
+            assert_eq!(action.fallback_key(Some("player.exe")), None);
+        }
+        for command in ["mute", "volume_up", "volume_down"] {
+            let action = MediaAction::parse(command).unwrap();
+            assert!(action.session_command().is_none());
+            assert!(action.fallback_key(None).is_some());
+        }
+        assert!(MediaAction::parse("invalid").is_none());
+    }
+
     #[test]fn call_only_profiles_can_control_speaker_without_enabling_playback(){
         let mut p=opensill_core::settings::Profile::default();p.show_media=false;p.show_call=true;
         for action in ["volume_up","volume_down","mute"]{assert!(media_action_visible(&p,action));}
