@@ -515,6 +515,9 @@ pub(crate) fn write_new_checked(folder:&Path,stem:&str,ext:&str,bytes:&[u8],curr
         // file is dropped and already committed outputs remain untouched.
         current()?;
         if crate::local_path::checked_directory(folder)?!=reviewed||crate::local_path::checked_directory(&resolved)?!=reviewed{return Err("Output directory changed; choose it again".into());}
+        // Directory validation may block on removable media. Recheck
+        // authorization after it, not just before starting the probes.
+        current()?;
         match tmp.persist_noclobber(&path){Ok(_)=>return Ok(path.to_string_lossy().into()),Err(e)if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{tmp=e.file;},Err(e)=>return Err(e.error.to_string())}
     }
     Err("No free output filename".into())
@@ -565,6 +568,22 @@ mod tests{
         assert!(error.contains("cancelled"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
     }
+    #[test]
+    fn cancellation_after_final_directory_validation_discards_temporary_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::cell::Cell::new(0);
+        let result = write_new_checked(dir.path(), "test", "png", b"data", || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                Err("Review revoked".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err("Review revoked".into()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]fn no_overwrite(){let dir=tempfile::tempdir().unwrap();let a=write_new(dir.path(),"test","png",b"one").unwrap();let b=write_new(dir.path(),"test","png",b"two").unwrap();assert_ne!(a,b);assert_eq!(std::fs::read(a).unwrap(),b"one");}
 }
 
@@ -796,7 +815,8 @@ fn check_clipboard_review(
 ) -> Result<(), String> {
     review.check(app, window)?;
     let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
-    app.state::<crate::clipboard::ClipboardState>().checked_current(expected, policy)
+    app.state::<crate::clipboard::ClipboardState>().checked_current(expected, policy)?;
+    review.check(app, window)
 }
 
 pub(crate) async fn context_images(
