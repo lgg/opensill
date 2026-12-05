@@ -17,6 +17,7 @@ mod audio;
 mod timer;
 mod settings;
 mod files;
+mod selected_paths;
 mod qr;
 mod image_operations;
 mod explorer_worker;
@@ -93,10 +94,10 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
         Id::Shorten=>shorten_reviewed(app,window,monitor,prefs.shortener,snapshot.text,version,review).await,
         Id::Explorer=>{
             let target=context.target_token.ok_or("Explorer target unavailable")?;
-            files::explorer_paths(app,window,target,review).await?;Ok("Explorer selection opened".into())
+            selected_paths::explorer_paths(app,window,target,review).await?;Ok("Explorer selection opened".into())
         }
         Id::ClipboardFiles=>{
-            files::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok("Clipboard paths opened".into())
+            selected_paths::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok("Clipboard paths opened".into())
         }
         Id::Images=>{
             let paths=if value=="clipboard"{snapshot.files}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
@@ -260,7 +261,7 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
         let cwd=if configured.is_empty(){
             if let Some((hwnd,pid))=explorer{
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
-                let folder = files::explorer_folder(hwnd, pid)?;
+                let folder = selected_paths::explorer_folder(hwnd, pid)?;
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}
@@ -810,7 +811,7 @@ fn main() {
         .manage(timer::Countdown::default())
         .manage(settings::Preferences::default())
         .manage(files::Files::default())
-        .manage(files::SelectedPaths::default())
+        .manage(selected_paths::SelectedPaths::default())
         .manage(actions::ActionCatalog::default())
         .manage(ai::AiState::default())
         .manage(desktop::Desktop::default())
@@ -823,7 +824,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(qr::QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, files::selected_paths, files::selected_path_action, files::selected_subset_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, selected_paths::selected_paths, selected_paths::selected_path_action, selected_paths::selected_subset_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
@@ -833,7 +834,7 @@ fn main() {
                     "utility-history"=>app.state::<system_clipboard::PreviewState>().clear(),
                     "utility-ai"=>app.state::<ai::AiState>().clear(),
                     "utility-files"=>app.state::<files::Files>().clear(),
-                    "utility-paths"=>app.state::<files::SelectedPaths>().clear(),
+                    "utility-paths"=>app.state::<selected_paths::SelectedPaths>().clear(),
                     "utility-qr"=>app.state::<qr::QrPreview>().clear(),
                     "utility-result"=>app.state::<ActionResult>().0.lock().unwrap_or_else(|e|e.into_inner()).clear(),
                     _=>{}
