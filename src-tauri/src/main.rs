@@ -260,7 +260,7 @@ pub(crate) async fn confirm_terminal_reviewed(app:tauri::AppHandle,window:tauri:
         let cwd=if configured.is_empty(){
             if let Some((hwnd,pid))=explorer{
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
-                let folder=files::explorer_folder(hwnd)?;
+                let folder = files::explorer_folder(hwnd, pid)?;
                 if foreground::window_pid(hwnd)!=Some(pid)||panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer context changed; retry".into());}
                 match folder{Some(folder)=>folder,None=>app.path().home_dir().map_err(|e|e.to_string())?}
             }else{app.path().home_dir().map_err(|e|e.to_string())?}

@@ -19,7 +19,18 @@ pub(crate) struct ExplorerContext {
 #[derive(Serialize, Deserialize)]
 struct Request {
     hwnd: isize,
+    pid: u32,
     include_paths: bool,
+}
+
+impl Request {
+    fn valid(&self) -> bool {
+        self.hwnd != 0 && self.pid != 0
+    }
+
+    fn matches_owner(&self, owner: Option<u32>) -> bool {
+        self.valid() && owner == Some(self.pid)
+    }
 }
 
 fn selection_count(count: i32) -> Result<(usize, usize), String> {
@@ -40,31 +51,66 @@ fn validate_context(context: &ExplorerContext, include_paths: bool) -> Result<()
     Ok(())
 }
 
+// Filesystem probes can block on removable media or a retargeted junction.
+// Keep them inside the same bounded worker as the COM query.
+fn filter_local(
+    mut context: ExplorerContext,
+    mut allowed: impl FnMut(&std::path::Path, bool) -> bool,
+) -> ExplorerContext {
+    context.paths.retain(|path| allowed(path, false));
+    context.folder = context.folder.filter(|path| allowed(path, true));
+    context
+}
+
 pub fn serve() -> io::Result<()> {
     crate::worker_ipc::serve(REQUEST_LIMIT, RESPONSE_LIMIT, |request: Request| {
-        if request.hwnd == 0 { return Err(crate::worker_ipc::invalid()); }
-        let result = native_query(request.hwnd, request.include_paths).and_then(|context| {
+        if !request.valid() {
+            return Err(crate::worker_ipc::invalid());
+        }
+        let result = native_query(&request).and_then(|context| {
             validate_context(&context, request.include_paths)?;
+            let context = filter_local(context, |path, directory_only| {
+                let Ok(actual) = crate::local_path::canonical_local(path) else {
+                    return false;
+                };
+                if directory_only {
+                    actual.is_dir()
+                } else {
+                    actual.is_file() || actual.is_dir()
+                }
+            });
+            if !request.matches_owner(crate::foreground::window_pid(request.hwnd)) {
+                return Err("Explorer window changed during query".into());
+            }
             Ok(context)
         });
         Ok(result)
     })
 }
 
-pub(crate) fn query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, String> {
-    if hwnd == 0 { return Err("Explorer window unavailable".into()); }
+pub(crate) fn query(hwnd: isize, pid: u32, include_paths: bool) -> Result<ExplorerContext, String> {
+    let request = Request { hwnd, pid, include_paths };
+    if !request.matches_owner(crate::foreground::window_pid(hwnd)) {
+        return Err("Explorer window unavailable or changed".into());
+    }
     #[cfg(windows)]
     {
         use crate::worker_ipc::{Client, TransportError};
         let mut client = Client::<Request, Result<ExplorerContext, String>>::default();
-        let context = client.request("--opensill-explorer-worker", Request { hwnd, include_paths },
-            REQUEST_LIMIT, RESPONSE_LIMIT, std::time::Duration::from_secs(5))
+        let context = client.request_cancellable(
+            "--opensill-explorer-worker", request, REQUEST_LIMIT, RESPONSE_LIMIT,
+            std::time::Duration::from_secs(5),
+            || crate::foreground::window_pid(hwnd) != Some(pid),
+        )
             .map_err(|e| match e {
                 TransportError::Timeout => "Explorer query timed out",
                 TransportError::Cancelled => "Explorer query cancelled",
                 TransportError::Unavailable => "Explorer query unavailable",
             })??;
         validate_context(&context, include_paths)?;
+        if crate::foreground::window_pid(hwnd) != Some(pid) {
+            return Err("Explorer window changed during query".into());
+        }
         Ok(context)
     }
     #[cfg(not(windows))]
@@ -72,7 +118,8 @@ pub(crate) fn query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext,
 }
 
 #[cfg(windows)]
-fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, String> {
+fn native_query(request: &Request) -> Result<ExplorerContext, String> {
+    let Request { hwnd, pid, include_paths } = *request;
     use windows::{
         core::Interface,
         Win32::{
@@ -103,7 +150,9 @@ fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, Str
         let thread = unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
         if thread == 0 || pid == 0 || unsafe { IsWindow(hwnd as _) } == 0 { None } else { Some(pid) }
     };
-    let Some(pid) = owner() else { return Ok(ExplorerContext::default()); };
+    if !request.matches_owner(owner()) {
+        return Err("Explorer window changed before query".into());
+    }
     if !crate::foreground::window_executable(hwnd).eq_ignore_ascii_case("explorer.exe") {
         return Ok(ExplorerContext::default());
     }
@@ -148,7 +197,7 @@ fn native_query(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, Str
 }
 
 #[cfg(not(windows))]
-fn native_query(_: isize, _: bool) -> Result<ExplorerContext, String> {
+fn native_query(_: &Request) -> Result<ExplorerContext, String> {
     Err("Windows adapter only".into())
 }
 
@@ -174,7 +223,35 @@ mod tests {
         assert!(validate_context(&context, false).is_err());
     }
     #[test]
+    fn request_binds_window_to_reviewed_process() {
+        let request = Request { hwnd: 123, pid: 42, include_paths: true };
+        assert!(request.matches_owner(Some(42)));
+        assert!(!request.matches_owner(Some(43)));
+        assert!(!request.matches_owner(None));
+        let encoded = bincode::serialize(&request).unwrap();
+        let decoded: Request = bincode::deserialize(&encoded).unwrap();
+        assert_eq!(decoded.hwnd, 123);
+        assert!(decoded.matches_owner(Some(42)));
+    }
+
+    #[test]
+    fn local_filter_preserves_order_and_original_selection_count() {
+        let context = ExplorerContext {
+            folder: Some("remote-folder".into()),
+            paths: vec!["first".into(), "remote-file".into(), "last".into()],
+            total: 4,
+        };
+        let filtered = filter_local(context, |path, directory_only| {
+            !directory_only && !path.to_str().unwrap().starts_with("remote")
+        });
+        assert!(filtered.folder.is_none());
+        assert_eq!(filtered.paths, vec![PathBuf::from("first"), PathBuf::from("last")]);
+        assert_eq!(filtered.total, 4);
+    }
+
+    #[test]
     fn no_window_never_starts_worker() {
-        assert!(query(0, true).is_err());
+        assert!(query(0, 1, true).is_err());
+        assert!(query(1, 0, true).is_err());
     }
 }

@@ -724,13 +724,9 @@ mod ocr_tests{
     }
 }
 
-fn explorer_context(hwnd: isize, include_paths: bool) -> Result<ExplorerContext, String> {
-    let mut result = crate::explorer_worker::query(hwnd, include_paths)?;
-    result.paths.retain(|p| local(p) && (p.is_file() || p.is_dir()));
-    result.folder = result.folder.filter(|p| local(p) && p.is_dir());
-    Ok(result)
+pub(crate) fn explorer_folder(hwnd: isize, pid: u32) -> Result<Option<PathBuf>, String> {
+    Ok(crate::explorer_worker::query(hwnd, pid, false)?.folder)
 }
-pub(crate) fn explorer_folder(hwnd:isize)->Result<Option<PathBuf>,String>{Ok(explorer_context(hwnd,false)?.folder)}
 
 fn is_image(p:&Path)->bool{
     local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
@@ -1007,7 +1003,7 @@ pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,tar
         let _lease=lease;
         review.check(&app,&window)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
-        let context=explorer_context(hwnd,true)?;
+        let context = crate::explorer_worker::query(hwnd, pid, true)?;
         review.check(&app,&window)?;
         if crate::foreground::window_pid(hwnd)!=Some(pid)||crate::panel_context::action_target(&app,&window)!=Some(hwnd){return Err("Explorer lost focus; retry".into());}
         if context.paths.is_empty()&&context.folder.is_none(){return Err("No local Explorer folder or selection".into());}
