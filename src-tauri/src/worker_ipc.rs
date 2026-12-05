@@ -48,6 +48,31 @@ mod native{
     #[derive(Debug,Clone,Copy,PartialEq,Eq)]
     pub enum TransportError{Timeout,Unavailable,Cancelled}
     type Task<Req,Res>=(Req,mpsc::SyncSender<io::Result<Res>>);
+
+    struct SessionConfig {
+        executable: std::path::PathBuf,
+        args: Vec<String>,
+        request_limit: usize,
+        response_limit: usize,
+    }
+
+    impl SessionConfig {
+        fn new(executable: &std::path::Path, args: &[&str], request_limit: usize, response_limit: usize) -> Self {
+            Self {
+                executable: executable.to_owned(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                request_limit,
+                response_limit,
+            }
+        }
+
+        fn matches(&self, executable: &std::path::Path, args: &[&str], request_limit: usize, response_limit: usize) -> bool {
+            self.executable == executable
+                && self.args.iter().map(String::as_str).eq(args.iter().copied())
+                && self.request_limit == request_limit
+                && self.response_limit == response_limit
+        }
+    }
     pub struct Client<Req,Res>{session:Option<Session<Req,Res>>}
     impl<Req,Res> Default for Client<Req,Res>{fn default()->Self{Self{session:None}}}
     impl<Req,Res> Client<Req,Res>
@@ -77,7 +102,20 @@ mod native{
             let start=std::time::Instant::now();
             if preflight(){return Err(TransportError::Cancelled);}
             if start.elapsed()>=timeout{return Err(TransportError::Timeout);}
-            if self.session.is_none(){self.session=Some(Session::new(exe,args,request_limit,response_limit).map_err(|_|TransportError::Unavailable)?);}
+            // A persistent child is bound to its launch command and framing
+            // limits. Never send a request to a different helper's session.
+            if self.session.as_ref().is_some_and(|session| {
+                !session.config.matches(exe, args, request_limit, response_limit)
+            }) {
+                self.session.take();
+            }
+            if self.session.is_none() {
+                if start.elapsed() >= timeout {
+                    return Err(TransportError::Timeout);
+                }
+                self.session = Some(Session::new(exe, args, request_limit, response_limit)
+                    .map_err(|_| TransportError::Unavailable)?);
+            }
             let remaining=timeout.saturating_sub(start.elapsed());
             if remaining.is_zero(){self.session.take();return Err(TransportError::Timeout);}
             let result=self.session.as_mut().unwrap().request(request,remaining,preflight,cancel);
@@ -88,6 +126,7 @@ mod native{
     }
     struct Session<Req, Res> {
         tx: mpsc::SyncSender<Task<Req, Res>>,
+        config: SessionConfig,
         // The child's RAII guard terminates its job and closes its handles.
         // Drop the sender first so an idle IPC thread can also exit.
         _child: Child,
@@ -110,7 +149,11 @@ mod native{
                 }
             });
             started.map_err(|e| e.to_string())?;
-            Ok(Self { tx, _child: child })
+            Ok(Self {
+                tx,
+                config: SessionConfig::new(exe, args, request_limit, response_limit),
+                _child: child,
+            })
         }
         fn request(&mut self,request:Req,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
             let start=std::time::Instant::now();
@@ -133,6 +176,31 @@ mod native{
     #[cfg(test)]
     mod process_tests{
         use super::*;
+        #[test]
+        fn session_identity_includes_executable_arguments_and_both_limits() {
+            let path = std::path::Path::new("helper.exe");
+            let config = SessionConfig::new(path, &["--reader"], 128, 256);
+            assert!(config.matches(path, &["--reader"], 128, 256));
+            assert!(!config.matches(path, &["--writer"], 128, 256));
+            assert!(!config.matches(std::path::Path::new("other.exe"), &["--reader"], 128, 256));
+            assert!(!config.matches(path, &["--reader"], 127, 256));
+            assert!(!config.matches(path, &["--reader"], 128, 255));
+        }
+
+        #[test]
+        fn changed_worker_command_cannot_reuse_old_session() {
+            let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let mut client = Client::<u32, u32>::default();
+            let script = "$i=[Console]::OpenStandardInput(); $o=[Console]::OpenStandardOutput(); $b=New-Object byte[] 8; $n=0; while($n -lt 8){$k=$i.Read($b,$n,8-$n); if($k -le 0){exit 2}; $n+=$k}; $o.Write($b,0,8); $o.Flush(); Start-Sleep -Seconds 30";
+            let changed = script.replace("$o.Write($b,0,8)", "$b[4]=43; $o.Write($b,0,8)");
+            let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script];
+            assert_eq!(client.request_with(&exe, &args, 42, 128, 128, Duration::from_secs(5)), Ok(42));
+            let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", changed.as_str()];
+            assert_eq!(client.request_with(&exe, &args, 42, 128, 128, Duration::from_secs(5)), Ok(43));
+            client.reset();
+        }
+
         #[test]
         fn preflight_time_is_included_in_request_budget(){
             let mut client=Client::<u32,u32>::default();

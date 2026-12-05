@@ -10,7 +10,7 @@ impl Status {
 #[cfg(windows)]
 mod native {
     use super::*;
-    use std::{os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, ptr::{null, null_mut}, time::{Duration, Instant}};
+    use std::{os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, ptr::{null, null_mut}};
     use windows_sys::Win32::{
         Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
@@ -111,9 +111,14 @@ mod native {
             let (parent_output, child_output) = pipe()?;
             let error = std::fs::OpenOptions::new().write(true).open("NUL").map_err(|e| e.to_string())?;
             let handles = [child_input.as_raw_handle(), child_output.as_raw_handle(), error.as_raw_handle()];
-            for handle in handles { inheritable(handle)?; }
             let jobs = [job.as_raw_handle()];
             let mut attributes = Attributes::new()?;
+            // Verify potentially expensive executable approval before marking
+            // the standard handles inheritable. Keep that interval short.
+            verify_executable()?;
+            for handle in handles {
+                inheritable(handle)?;
+            }
             // Windows 10 supports creation-time job assignment. The explicit
             // handle list prevents this child from inheriting unrelated handles.
             // SAFETY: both arrays and every handle outlive attributes and creation.
@@ -129,7 +134,6 @@ mod native {
             startup.StartupInfo.hStdError = handles[2];
             startup.lpAttributeList = attributes.list();
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-            verify_executable()?;
             current()?;
             let ok = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 1,
                 CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, null(),
@@ -171,21 +175,22 @@ mod native {
 
         pub fn finish_descendants(&mut self) { drop(self.job.take()); }
 
-        pub fn stop(&mut self) {
+        fn stop(&mut self) {
             if let Some(job) = self.job.take() {
+                // Explicit termination also covers a job with another open
+                // handle. Closing the job still applies kill-on-close.
                 unsafe { TerminateJobObject(job.as_raw_handle(), 1); }
                 drop(job);
             }
             // Also handle a failed membership check while the child is suspended.
-            if !matches!(self.try_wait(), Ok(Some(_))) {
-                unsafe { TerminateProcess(self.process.as_raw_handle(), 1); }
+            if matches!(self.try_wait(), Ok(Some(_))) {
+                return;
             }
-            let deadline = Instant::now() + Duration::from_millis(350);
-            while Instant::now() < deadline {
-                match self.try_wait() {
-                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                    _ => break,
-                }
+            unsafe { TerminateProcess(self.process.as_raw_handle(), 1); }
+            if unsafe { WaitForSingleObject(self.process.as_raw_handle(), 350) } != WAIT_OBJECT_0 {
+                // Drop cannot report an error to its caller. Do not log paths,
+                // arguments, process IDs, or claim termination was observed.
+                eprintln!("Contained process termination not confirmed");
             }
         }
     }
@@ -196,6 +201,7 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::time::{Duration, Instant};
         fn powershell() -> std::path::PathBuf {
             std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe")
         }
@@ -219,7 +225,7 @@ mod native {
         #[test]
         fn immediate_descendant_is_terminated_when_root_exits() {
             use std::io::{BufRead, BufReader};
-            let script = "$p=Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru; [Console]::WriteLine($p.Id)";
+            let script = "$p=Start-Process -NoNewWindow -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru; [Console]::WriteLine($p.Id)";
             let payload = opensill_core::powershell_payload(script).unwrap();
             let mut child = Child::spawn(&powershell(), &["-NoProfile", "-NonInteractive", "-EncodedCommand", &payload], None, || Ok(())).unwrap();
             child.stdin.take();
@@ -268,5 +274,4 @@ impl Child {
     }
     pub fn try_wait(&mut self) -> io::Result<Option<Status>> { Err(io::Error::other("Unsupported platform")) }
     pub fn finish_descendants(&mut self) {}
-    pub fn stop(&mut self) {}
 }
