@@ -6,7 +6,7 @@ use std::{sync::Mutex,time::Instant};
 use serde::Serialize;
 #[path = "monitor_identity.rs"]
 mod identity;
-use identity::{MonitorIdentity, monitor_labels};
+use identity::{MonitorIdentity, monitor_labels, unique_active_device_id};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +118,23 @@ impl DisplayState {
         }
         self.identities.lock().unwrap_or_else(|e|e.into_inner()).clear();
     }
+    // A missed native notification must revoke the old review epoch before
+    // repositioning or showing a window on a different physical layout.
+    fn begin_inventory(&self, epoch: u64, mut next: Vec<DisplayInfo>) -> Option<u64> {
+        let mut current = self.displays.lock().unwrap_or_else(|e| e.into_inner());
+        if self.topology_generation() != epoch {
+            return None;
+        }
+        if physical_topology_changed(&current, &next) {
+            let next_epoch = self.topology_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            invalidate(&mut next);
+            *current = next;
+            Some(next_epoch)
+        } else {
+            Some(epoch)
+        }
+    }
+
     fn publish_inventory(&self,epoch:u64,inventory:Vec<DisplayInfo>)->Option<u64>{
         let mut current=self.displays.lock().unwrap_or_else(|e|e.into_inner());
         if self.topology_epoch.load(Ordering::Acquire)!=epoch{return None;}
@@ -158,10 +175,14 @@ impl DisplayState {
     fn identity(&self,epoch:u64,name:&str,x:i32,y:i32,w:u32,h:u32)->Option<String>{
         let key=(epoch,name.to_owned(),x,y,w,h);
         let mut ids=self.identities.lock().unwrap_or_else(|e|e.into_inner());
-        if let Some((at,id))=ids.get(&key){if at.elapsed()<Duration::from_secs(8){return id.clone();}}
+        if let Some((at, id)) = ids.get(&key) {
+            if at.elapsed() < Duration::from_secs(1) {
+                return id.clone();
+            }
+        }
         ids.retain(|_,(at,_)|at.elapsed()<Duration::from_secs(30));
         if ids.len()>128{ids.clear();}
-        let id=hardware_identity(x,y);
+        let id = hardware_identity(Rect { x, y, width: w, height: h });
         ids.insert(key,(Instant::now(),id.clone()));id
     }
     fn creation_status(&self,id:&str)->PanelStatus{
@@ -255,6 +276,29 @@ pub fn reconcile(app: &AppHandle) -> tauri::Result<()> {
         state.unavailable(app);
         return Ok(());
     };
+    let next_topology = monitors.iter().zip(&labels).map(|(monitor, label)| {
+        let position = monitor.position();
+        let size = monitor.size();
+        DisplayInfo {
+            id: label.clone(),
+            name: monitor.name().map(|name| name.as_str()).unwrap_or("unknown").to_owned(),
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+            work_x: position.x,
+            work_y: position.y,
+            work_width: 0,
+            work_height: 0,
+            scale: monitor.scale_factor(),
+            focused: false,
+            panel_status: PanelStatus::InventoryUnavailable,
+        }
+    }).collect();
+    let Some(epoch) = state.begin_inventory(epoch, next_topology) else {
+        return Ok(());
+    };
+
     for (monitor, label) in monitors.into_iter().zip(labels) {
         let fallback=monitor.name().map(|n|n.as_str()).unwrap_or("unknown");
         let area = monitor.work_area();
@@ -487,6 +531,30 @@ mod recovery_tests{
         assert!(state.publish_inventory(state.topology_generation(),vec![display]).is_some());
         assert!(state.usable("panel-a"));
     }
+    #[test]
+    fn topology_is_revoked_before_native_panel_changes() {
+        let state = DisplayState::default();
+        let display = DisplayInfo {
+            id: "panel-a".into(), name: "Monitor".into(), x: 0, y: 0,
+            width: 1920, height: 1080, work_x: 0, work_y: 0,
+            work_width: 1920, work_height: 1040, scale: 1.0,
+            focused: true, panel_status: PanelStatus::Visible,
+        };
+        let epoch = state.topology_generation();
+        assert_eq!(state.publish_inventory(epoch, vec![display.clone()]), Some(epoch));
+        assert_eq!(state.begin_inventory(epoch, vec![display.clone()]), Some(epoch));
+        assert!(state.usable("panel-a"));
+        let mut moved = display.clone();
+        moved.x = -1920;
+        let new_epoch = state.begin_inventory(epoch, vec![moved.clone()]).unwrap();
+        assert_ne!(new_epoch, epoch);
+        assert!(!state.usable("panel-a"));
+        assert!(!state.focused("panel-a"));
+        assert!(state.publish_inventory(epoch, vec![display]).is_none());
+        assert_eq!(state.publish_inventory(new_epoch, vec![moved]), Some(new_epoch));
+        assert!(state.usable("panel-a"));
+    }
+
     #[test]fn polling_revokes_reviews_on_missed_topology_or_dpi_events(){
         let state=DisplayState::default();
         let mut display=DisplayInfo{id:"panel-a".into(),name:"Monitor".into(),x:0,y:0,width:1920,height:1080,work_x:0,work_y:0,work_width:1920,work_height:1040,scale:1.,focused:true,panel_status:PanelStatus::Visible};
@@ -580,21 +648,57 @@ fn foreground_monitor_point()->Option<(i32,i32)> {
 fn foreground_monitor_point()->Option<(i32,i32)>{None}
 
 #[cfg(windows)]
-fn hardware_identity(x:i32,y:i32)->Option<String>{
-    use windows_sys::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL,GetMonitorInfoW,MONITORINFOEXW,MONITORINFO,EnumDisplayDevicesW,DISPLAY_DEVICEW},UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME};
-    unsafe{
-        let monitor=MonitorFromPoint(POINT{x,y},MONITOR_DEFAULTTONULL);if monitor.is_null(){return None;}
-        let mut info:MONITORINFOEXW=std::mem::zeroed();
-        info.monitorInfo.cbSize=std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(monitor,(&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>())==0{return None;}
-        let mut display:DISPLAY_DEVICEW=std::mem::zeroed();display.cb=std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
-        if EnumDisplayDevicesW(info.szDevice.as_ptr(),0,&mut display,EDD_GET_DEVICE_INTERFACE_NAME)==0{return None;}
-        let end=display.DeviceID.iter().position(|&c|c==0).unwrap_or(display.DeviceID.len());
-        let id=String::from_utf16_lossy(&display.DeviceID[..end]);if id.is_empty(){None}else{Some(id)}
+fn hardware_identity(expected: Rect) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{
+            MonitorFromPoint, MONITOR_DEFAULTTONULL, GetMonitorInfoW,
+            MONITORINFOEXW, MONITORINFO, EnumDisplayDevicesW, DISPLAY_DEVICEW,
+            DISPLAY_DEVICE_ACTIVE,
+        },
+        UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME,
+    };
+    const MAX_DEVICES: u32 = 64;
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: expected.x, y: expected.y }, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) == 0 {
+            return None;
+        }
+        let bounds = info.monitorInfo.rcMonitor;
+        if bounds.left != expected.x
+            || bounds.top != expected.y
+            || i64::from(bounds.right) - i64::from(bounds.left) != i64::from(expected.width)
+            || i64::from(bounds.bottom) - i64::from(bounds.top) != i64::from(expected.height)
+        {
+            return None;
+        }
+        // A GDI source can have more than one monitor device (e.g. clone mode).
+        // The first enumeration entry alone is not proof of a physical identity.
+        let mut active = Vec::new();
+        for index in 0..MAX_DEVICES {
+            let mut display: DISPLAY_DEVICEW = std::mem::zeroed();
+            display.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(info.szDevice.as_ptr(), index, &mut display, EDD_GET_DEVICE_INTERFACE_NAME) == 0 {
+                return unique_active_device_id(active);
+            }
+            if display.StateFlags & DISPLAY_DEVICE_ACTIVE != 0 {
+                let end = display.DeviceID.iter().position(|&c| c == 0)?;
+                active.push(String::from_utf16(&display.DeviceID[..end]).ok()?);
+            }
+        }
+        // An incomplete enumeration cannot establish uniqueness.
+        None
     }
 }
 #[cfg(not(windows))]
-fn hardware_identity(_:i32,_:i32)->Option<String>{None}
+fn hardware_identity(_: Rect) -> Option<String> {
+    None
+}
 
 fn in_rect(x:i32,y:i32,r:Rect)->bool{
     i64::from(x)>=i64::from(r.x)&&i64::from(y)>=i64::from(r.y)&&i64::from(x)<i64::from(r.x)+i64::from(r.width)&&i64::from(y)<i64::from(r.y)+i64::from(r.height)

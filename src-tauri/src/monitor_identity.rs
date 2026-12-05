@@ -9,6 +9,17 @@ pub(super) struct MonitorIdentity {
     pub(super) y: i32,
 }
 
+// A unique hardware profile is only eligible when exactly one active
+// monitor interface is associated with the GDI source.
+pub(super) fn unique_active_device_id(ids: Vec<String>) -> Option<String> {
+    let mut ids = ids.into_iter();
+    let id = ids.next()?;
+    if id.trim().is_empty() || ids.next().is_some() {
+        return None;
+    }
+    Some(id)
+}
+
 pub(super) fn monitor_labels(monitors: &[MonitorIdentity], ambiguous: &mut HashSet<String>) -> Option<Vec<String>> {
     use sha2::{Digest, Sha256};
 
@@ -57,6 +68,15 @@ mod tests {
 
     fn monitor(hardware: Option<&str>, name: &str, x: i32, y: i32) -> MonitorIdentity {
         MonitorIdentity { hardware: hardware.map(str::to_owned), name: name.into(), x, y }
+    }
+
+    #[test]
+    fn active_device_identity_requires_one_nonempty_interface() {
+        assert_eq!(unique_active_device_id(vec!["interface".into()]), Some("interface".into()));
+        assert!(unique_active_device_id(vec![]).is_none());
+        assert!(unique_active_device_id(vec![" ".into()]).is_none());
+        assert!(unique_active_device_id(vec!["first".into(), "second".into()]).is_none());
+        assert!(unique_active_device_id(vec!["same".into(), "same".into()]).is_none());
     }
 
     #[test]
