@@ -39,13 +39,20 @@ fn selection_count(count: i32) -> Result<(usize, usize), String> {
 }
 
 fn validate_context(context: &ExplorerContext, include_paths: bool) -> Result<(), String> {
-    if context.paths.len() > MAX_SELECTION || context.total < context.paths.len()
-        || (!include_paths && (context.total != 0 || !context.paths.is_empty())) {
+    if context.paths.len() > MAX_SELECTION
+        || context.total < context.paths.len()
+        || (!include_paths && (context.total != 0 || !context.paths.is_empty()))
+    {
         return Err("Invalid Explorer selection".into());
     }
-    let valid_path = |path: &std::path::Path| path.to_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= MAX_PATH_UNITS);
+    let valid_path = |path: &std::path::Path| {
+        path.to_str().is_some_and(|s| {
+            !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= MAX_PATH_UNITS
+        })
+    };
     if context.folder.as_deref().is_some_and(|p| !valid_path(p))
-        || context.paths.iter().any(|p| !valid_path(p)) {
+        || context.paths.iter().any(|p| !valid_path(p))
+    {
         return Err("Invalid Explorer path".into());
     }
     Ok(())
@@ -89,7 +96,11 @@ pub fn serve() -> io::Result<()> {
 }
 
 pub(crate) fn query(hwnd: isize, pid: u32, include_paths: bool) -> Result<ExplorerContext, String> {
-    let request = Request { hwnd, pid, include_paths };
+    let request = Request {
+        hwnd,
+        pid,
+        include_paths,
+    };
     if !request.matches_owner(crate::foreground::window_pid(hwnd)) {
         return Err("Explorer window unavailable or changed".into());
     }
@@ -97,11 +108,15 @@ pub(crate) fn query(hwnd: isize, pid: u32, include_paths: bool) -> Result<Explor
     {
         use crate::worker_ipc::{Client, TransportError};
         let mut client = Client::<Request, Result<ExplorerContext, String>>::default();
-        let context = client.request_cancellable(
-            "--opensill-explorer-worker", request, REQUEST_LIMIT, RESPONSE_LIMIT,
-            std::time::Duration::from_secs(5),
-            || crate::foreground::window_pid(hwnd) != Some(pid),
-        )
+        let context = client
+            .request_cancellable(
+                "--opensill-explorer-worker",
+                request,
+                REQUEST_LIMIT,
+                RESPONSE_LIMIT,
+                std::time::Duration::from_secs(5),
+                || crate::foreground::window_pid(hwnd) != Some(pid),
+            )
             .map_err(|e| match e {
                 TransportError::Timeout => "Explorer query timed out",
                 TransportError::Cancelled => "Explorer query cancelled",
@@ -114,28 +129,50 @@ pub(crate) fn query(hwnd: isize, pid: u32, include_paths: bool) -> Result<Explor
         Ok(context)
     }
     #[cfg(not(windows))]
-    { let _ = include_paths; Err("Windows adapter only".into()) }
+    {
+        let _ = include_paths;
+        Err("Windows adapter only".into())
+    }
 }
 
 #[cfg(windows)]
 fn native_query(request: &Request) -> Result<ExplorerContext, String> {
-    let Request { hwnd, pid, include_paths } = *request;
+    let Request {
+        hwnd,
+        pid,
+        include_paths,
+    } = *request;
     use windows::{
         core::Interface,
         Win32::{
-            System::{Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, Variant::VARIANT},
-            UI::Shell::{Folder2, FolderItem, IShellFolderViewDual, IShellWindows, IWebBrowser2, ShellWindows},
+            System::{
+                Com::{
+                    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL,
+                    COINIT_APARTMENTTHREADED,
+                },
+                Variant::VARIANT,
+            },
+            UI::Shell::{
+                Folder2, FolderItem, IShellFolderViewDual, IShellWindows, IWebBrowser2,
+                ShellWindows,
+            },
         },
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
     struct Apartment;
     impl Drop for Apartment {
-        fn drop(&mut self) { unsafe { CoUninitialize(); } }
+        fn drop(&mut self) {
+            unsafe {
+                CoUninitialize();
+            }
+        }
     }
     fn path(item: &FolderItem) -> Result<Option<PathBuf>, String> {
         // SAFETY: this interface is owned by the current initialized COM apartment.
         unsafe {
-            if item.IsFileSystem().map_err(|e| e.to_string())?.0 == 0 { return Ok(None); }
+            if item.IsFileSystem().map_err(|e| e.to_string())?.0 == 0 {
+                return Ok(None);
+            }
             let value = item.Path().map_err(|e| e.to_string())?;
             if value.len() > MAX_PATH_UNITS || value.contains(&0) {
                 return Err("Invalid Explorer path".into());
@@ -148,7 +185,11 @@ fn native_query(request: &Request) -> Result<ExplorerContext, String> {
         let mut pid = 0;
         // SAFETY: the HWND is treated as an opaque integer and never dereferenced.
         let thread = unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
-        if thread == 0 || pid == 0 || unsafe { IsWindow(hwnd as _) } == 0 { None } else { Some(pid) }
+        if thread == 0 || pid == 0 || unsafe { IsWindow(hwnd as _) } == 0 {
+            None
+        } else {
+            Some(pid)
+        }
     };
     if !request.matches_owner(owner()) {
         return Err("Explorer window changed before query".into());
@@ -158,33 +199,65 @@ fn native_query(request: &Request) -> Result<ExplorerContext, String> {
     }
     // SAFETY: initialize COM on this dedicated helper thread; the guard outlives
     // all interface references and balances each successful initialization.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(|e| e.to_string())?; }
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|e| e.to_string())?;
+    }
     let _apartment = Apartment;
     let context = unsafe {
-        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let windows: IShellWindows =
+            CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
         let count = windows.Count().map_err(|e| e.to_string())?;
-        if !(0..=MAX_WINDOWS).contains(&count) { return Err("Invalid ShellWindows count".into()); }
+        if !(0..=MAX_WINDOWS).contains(&count) {
+            return Err("Invalid ShellWindows count".into());
+        }
         let mut matched = None;
         for index in 0..count {
             // ShellWindows may contain closed or non-Explorer automation entries.
-            let entry = match windows.Item(&VARIANT::from(index)) { Ok(entry) => entry, Err(_) => continue };
-            let browser: IWebBrowser2 = match entry.cast() { Ok(browser) => browser, Err(_) => continue };
-            if browser.HWND().map(|value| value.0).ok() != Some(hwnd) { continue; }
-            if matched.is_some() { return Err("Ambiguous Explorer window".into()); }
+            let entry = match windows.Item(&VARIANT::from(index)) {
+                Ok(entry) => entry,
+                Err(_) => continue,
+            };
+            let browser: IWebBrowser2 = match entry.cast() {
+                Ok(browser) => browser,
+                Err(_) => continue,
+            };
+            if browser.HWND().map(|value| value.0).ok() != Some(hwnd) {
+                continue;
+            }
+            if matched.is_some() {
+                return Err("Ambiguous Explorer window".into());
+            }
             matched = Some(browser);
         }
-        let Some(browser) = matched else { return Ok(ExplorerContext::default()); };
-        let view: IShellFolderViewDual = browser.Document().and_then(|document| document.cast()).map_err(|e| e.to_string())?;
-        let folder: Folder2 = view.Folder().and_then(|folder| folder.cast()).map_err(|e| e.to_string())?;
+        let Some(browser) = matched else {
+            return Ok(ExplorerContext::default());
+        };
+        let view: IShellFolderViewDual = browser
+            .Document()
+            .and_then(|document| document.cast())
+            .map_err(|e| e.to_string())?;
+        let folder: Folder2 = view
+            .Folder()
+            .and_then(|folder| folder.cast())
+            .map_err(|e| e.to_string())?;
         let folder = path(&folder.Self_().map_err(|e| e.to_string())?)?;
-        let mut context = ExplorerContext { folder, ..Default::default() };
+        let mut context = ExplorerContext {
+            folder,
+            ..Default::default()
+        };
         if include_paths {
             let items = view.SelectedItems().map_err(|e| e.to_string())?;
             let (total, limit) = selection_count(items.Count().map_err(|e| e.to_string())?)?;
             context.total = total;
             for index in 0..limit {
-                let item = items.Item(&VARIANT::from(index as i32)).map_err(|e| e.to_string())?;
-                if let Some(path) = path(&item)? { context.paths.push(path); }
+                let item = items
+                    .Item(&VARIANT::from(index as i32))
+                    .map_err(|e| e.to_string())?;
+                if let Some(path) = path(&item)? {
+                    context.paths.push(path);
+                }
             }
         }
         if browser.HWND().map(|value| value.0).ok() != Some(hwnd) {
@@ -192,7 +265,9 @@ fn native_query(request: &Request) -> Result<ExplorerContext, String> {
         }
         context
     };
-    if owner() != Some(pid) { return Err("Explorer window changed during query".into()); }
+    if owner() != Some(pid) {
+        return Err("Explorer window changed during query".into());
+    }
     Ok(context)
 }
 
@@ -212,7 +287,11 @@ mod tests {
     }
     #[test]
     fn response_validates_mode_counts_and_unicode_paths() {
-        let mut context = ExplorerContext { folder: Some("C:/тест".into()), paths: vec!["C:/тест/文.txt".into()], total: 2 };
+        let mut context = ExplorerContext {
+            folder: Some("C:/тест".into()),
+            paths: vec!["C:/тест/文.txt".into()],
+            total: 2,
+        };
         assert!(validate_context(&context, true).is_ok());
         assert!(validate_context(&context, false).is_err());
         context.total = 0;
@@ -224,7 +303,11 @@ mod tests {
     }
     #[test]
     fn request_binds_window_to_reviewed_process() {
-        let request = Request { hwnd: 123, pid: 42, include_paths: true };
+        let request = Request {
+            hwnd: 123,
+            pid: 42,
+            include_paths: true,
+        };
         assert!(request.matches_owner(Some(42)));
         assert!(!request.matches_owner(Some(43)));
         assert!(!request.matches_owner(None));
@@ -245,7 +328,10 @@ mod tests {
             !directory_only && !path.to_str().unwrap().starts_with("remote")
         });
         assert!(filtered.folder.is_none());
-        assert_eq!(filtered.paths, vec![PathBuf::from("first"), PathBuf::from("last")]);
+        assert_eq!(
+            filtered.paths,
+            vec![PathBuf::from("first"), PathBuf::from("last")]
+        );
         assert_eq!(filtered.total, 4);
     }
 

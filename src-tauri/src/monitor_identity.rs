@@ -20,7 +20,10 @@ pub(super) fn unique_active_device_id(ids: Vec<String>) -> Option<String> {
     Some(id)
 }
 
-pub(super) fn monitor_labels(monitors: &[MonitorIdentity], ambiguous: &mut HashSet<String>) -> Option<Vec<String>> {
+pub(super) fn monitor_labels(
+    monitors: &[MonitorIdentity],
+    ambiguous: &mut HashSet<String>,
+) -> Option<Vec<String>> {
     use sha2::{Digest, Sha256};
 
     // Keep an unambiguous hardware label compatible with the original profile.
@@ -67,12 +70,20 @@ mod tests {
     use super::*;
 
     fn monitor(hardware: Option<&str>, name: &str, x: i32, y: i32) -> MonitorIdentity {
-        MonitorIdentity { hardware: hardware.map(str::to_owned), name: name.into(), x, y }
+        MonitorIdentity {
+            hardware: hardware.map(str::to_owned),
+            name: name.into(),
+            x,
+            y,
+        }
     }
 
     #[test]
     fn active_device_identity_requires_one_nonempty_interface() {
-        assert_eq!(unique_active_device_id(vec!["interface".into()]), Some("interface".into()));
+        assert_eq!(
+            unique_active_device_id(vec!["interface".into()]),
+            Some("interface".into())
+        );
         assert!(unique_active_device_id(vec![]).is_none());
         assert!(unique_active_device_id(vec![" ".into()]).is_none());
         assert!(unique_active_device_id(vec!["first".into(), "second".into()]).is_none());
@@ -87,8 +98,14 @@ mod tests {
         let labels = monitor_labels(&[left.clone(), right.clone()], &mut ambiguous).unwrap();
         assert_ne!(labels[0], labels[1]);
         assert!(labels.iter().all(|id| id.ends_with("-slot")));
-        assert_eq!(monitor_labels(&[right.clone(), left], &mut ambiguous).unwrap(), vec![labels[1].clone(), labels[0].clone()]);
-        assert_eq!(monitor_labels(&[right], &mut ambiguous).unwrap(), vec![labels[1].clone()]);
+        assert_eq!(
+            monitor_labels(&[right.clone(), left], &mut ambiguous).unwrap(),
+            vec![labels[1].clone(), labels[0].clone()]
+        );
+        assert_eq!(
+            monitor_labels(&[right], &mut ambiguous).unwrap(),
+            vec![labels[1].clone()]
+        );
     }
 
     #[test]
@@ -97,7 +114,14 @@ mod tests {
         let mut ambiguous = HashSet::new();
         let expected = format!("panel-{:x}-0", Sha256::digest(b"device-id"));
         for x in [-1920, 0, 2560] {
-            assert_eq!(monitor_labels(&[monitor(Some("device-id"), "display", x, 0)], &mut ambiguous).unwrap(), vec![expected.clone()]);
+            assert_eq!(
+                monitor_labels(
+                    &[monitor(Some("device-id"), "display", x, 0)],
+                    &mut ambiguous
+                )
+                .unwrap(),
+                vec![expected.clone()]
+            );
         }
     }
 
@@ -109,7 +133,10 @@ mod tests {
         let labels = monitor_labels(&[a, b.clone()], &mut ambiguous).unwrap();
         assert_ne!(labels[0], labels[1]);
         assert!(labels.iter().all(|id| id.ends_with("-slot")));
-        assert_eq!(monitor_labels(&[b], &mut ambiguous).unwrap(), vec![labels[1].clone()]);
+        assert_eq!(
+            monitor_labels(&[b], &mut ambiguous).unwrap(),
+            vec![labels[1].clone()]
+        );
     }
 
     #[test]
@@ -117,5 +144,4 @@ mod tests {
         let a = monitor(None, "same", 0, 0);
         assert!(monitor_labels(&[a.clone(), a], &mut HashSet::new()).is_none());
     }
-
 }

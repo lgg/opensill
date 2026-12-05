@@ -46,7 +46,7 @@ pub(super) fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod manifest_roundtrip_tests {
     use super::*;
-    use opensill_core::actions::{self, Rule, Action};
+    use opensill_core::actions::{self, Action, Rule};
 
     fn manifest(count: usize, length: usize) -> Manifest {
         Manifest {
@@ -61,9 +61,11 @@ mod manifest_roundtrip_tests {
                     name: "Copy".into(),
                     enabled: true,
                     trigger: actions::Trigger::Always,
-                    action: Action::Copy { template: "x".repeat(length) }
+                    action: Action::Copy {
+                        template: "x".repeat(length),
+                    },
                 })
-                .collect()
+                .collect(),
         }
     }
 
@@ -77,7 +79,11 @@ mod manifest_roundtrip_tests {
         assert_eq!(read_manifest(&path).unwrap(), value);
         assert!(read_manifest(d.path()).is_err());
         assert!(read_manifest(&d.path().join("missing.json")).is_err());
-        for raw in [vec![], vec![b'x'; MANIFEST_LIMIT + 1], b"{invalid}".to_vec()] {
+        for raw in [
+            vec![],
+            vec![b'x'; MANIFEST_LIMIT + 1],
+            b"{invalid}".to_vec(),
+        ] {
             std::fs::write(&path, raw).unwrap();
             assert!(read_manifest(&path).is_err());
         }
@@ -95,7 +101,9 @@ mod manifest_roundtrip_tests {
         assert_eq!(serde_json::from_slice::<Manifest>(&bytes).unwrap(), small);
         let large = manifest(40, 4096);
         assert!(large.validate().is_ok());
-        assert!(encode_manifest(&large).unwrap_err().contains("import limit"));
+        assert!(encode_manifest(&large)
+            .unwrap_err()
+            .contains("import limit"));
     }
 
     #[test]

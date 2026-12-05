@@ -1,7 +1,10 @@
 //! Image-operation identity, progress and cancellation, independent of Tauri.
 //! The active lease is the only authority to publish progress.
 use serde::Serialize;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -40,13 +43,19 @@ pub(crate) struct Operation {
 
 impl Operations {
     pub(crate) fn begin(&self, revision: &str, id: &str) -> Result<Operation, String> {
-        let suffix = id.strip_prefix(revision).and_then(|s| s.strip_prefix(':'))
+        let suffix = id
+            .strip_prefix(revision)
+            .and_then(|s| s.strip_prefix(':'))
             .ok_or("Invalid image operation identity")?;
         if id.len() > 64 || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
             return Err("Invalid image operation identity".into());
         }
-        let generation = revision.parse::<u64>().map_err(|_| "Invalid image revision")?;
-        let counter = suffix.parse::<u64>().map_err(|_| "Invalid image operation counter")?;
+        let generation = revision
+            .parse::<u64>()
+            .map_err(|_| "Invalid image revision")?;
+        let counter = suffix
+            .parse::<u64>()
+            .map_err(|_| "Invalid image operation counter")?;
         if revision != generation.to_string() || suffix != counter.to_string() || counter == 0 {
             return Err("Invalid image operation identity".into());
         }
@@ -65,7 +74,11 @@ impl Operations {
         slot.last_counter = counter;
         slot.active = Some((id.to_owned(), cancelled.clone()));
         slot.progress = None;
-        Ok(Operation { owner: self.clone(), id: id.to_owned(), cancelled })
+        Ok(Operation {
+            owner: self.clone(),
+            id: id.to_owned(),
+            cancelled,
+        })
     }
 
     pub(crate) fn progress(&self, id: &str) -> Option<OperationProgress> {
@@ -94,7 +107,11 @@ impl Operation {
 
     pub(crate) fn progress(&self, phase: Phase, completed: usize, total: usize) {
         let mut slot = self.owner.0.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.active.as_ref().is_some_and(|(active, _)| active == &self.id) {
+        if slot
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active == &self.id)
+        {
             slot.progress = Some(OperationProgress {
                 phase,
                 completed: completed.min(total),
@@ -108,7 +125,11 @@ impl Operation {
 impl Drop for Operation {
     fn drop(&mut self) {
         let mut slot = self.owner.0.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.active.as_ref().is_some_and(|(active, _)| active == &self.id) {
+        if slot
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active == &self.id)
+        {
             slot.active = None;
             slot.progress = None;
         }
@@ -142,9 +163,17 @@ mod tests {
 
     #[test]
     fn phases_keep_the_existing_wire_names() {
-        for (phase, expected) in [(Phase::ChooseFolder, "choose_folder"), (Phase::PreparePdf, "prepare_pdf"),
-            (Phase::SavePdf, "save_pdf"), (Phase::Convert, "convert"), (Phase::Ocr, "ocr")] {
-            assert_eq!(serde_json::to_value(phase).unwrap(), serde_json::Value::String(expected.into()));
+        for (phase, expected) in [
+            (Phase::ChooseFolder, "choose_folder"),
+            (Phase::PreparePdf, "prepare_pdf"),
+            (Phase::SavePdf, "save_pdf"),
+            (Phase::Convert, "convert"),
+            (Phase::Ocr, "ocr"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(phase).unwrap(),
+                serde_json::Value::String(expected.into())
+            );
         }
     }
 }
