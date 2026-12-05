@@ -33,6 +33,7 @@ mod winrt;
 mod winrt_worker;
 mod system_clipboard;
 mod media_state;
+mod widget_commands;
 mod desktop;
 mod launch;
 mod shell_open;
@@ -327,69 +328,6 @@ fn require_recovery_panel(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->R
     require_current_window(app,window)?;
     if !window.label().starts_with("panel-")||!window.is_visible().unwrap_or(false){return Err("Only a visible panel can use this control".into());}Ok(())
 }
-#[tauri::command]
-async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
-    panel_context::require_widget(&app,&window,|p|p.show_call)?;
-    let Some(muted)=muted else{return state.get().microphone.ok_or("Microphone unavailable".into());};
-    let state=state.inner().clone();
-    let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh microphone before changing it")?;
-    tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_widget(&app,&window,|p|p.show_call)?;
-        state.change_mic(muted,expected,||panel_context::require_widget(&app,&window,|p|p.show_call).is_err())
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn speaker_volume(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,media_state::MediaState>,volume:Option<u8>,muted:Option<bool>,delta:Option<i8>,expected_device:Option<String>)->Result<audio::Speaker,String>{
-    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media||p.show_call)?;
-    if volume.is_none()&&muted.is_none()&&delta.is_none(){return state.get().speaker.ok_or("Speaker unavailable".into());}
-    if !audio::valid_speaker_request(volume,muted,delta){return Err("Choose one valid speaker operation".into());}
-    let state=state.inner().clone();
-    let expected=expected_device.filter(|s|audio::valid_device_token(s)).ok_or("Refresh speaker before changing it")?;
-    tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media||p.show_call)?;
-        state.change_speaker(volume,muted,delta,expected,||panel_context::require_desktop_or_widget(&app,&window,|p|p.show_media||p.show_call).is_err())
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn timer_set(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::CallTimer>,running:bool,expected_token:String)->Result<timer::CallStatus,String>{
-    panel_context::require_widget(&app,&window,|p|p.show_call)?;
-    state.set(running,&expected_token)
-}
-
-fn media_action_visible(profile:&opensill_core::settings::Profile,action:&str)->bool{
-    match action{
-        "volume_up"|"volume_down"|"mute"=>profile.show_media||profile.show_call,
-        "play"|"pause"|"play_pause"|"next"|"previous"=>profile.show_media,
-        _=>false,
-    }
-}
-#[tauri::command]
-async fn media_key(app:tauri::AppHandle,window:tauri::WebviewWindow,action:String,expected_app:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<(),String>{
-    panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-    let state=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-        if matches!(action.as_str(),"play"|"pause"|"play_pause"|"next"|"previous"){
-            match state.control(&action,expected_app.as_deref(),||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_err())?{
-                Some(true)=>return Ok(()),
-                Some(false)=>return Err("The active media session rejected this action".into()),
-                None if expected_app.is_none()&&matches!(action.as_str(),"play_pause"|"next"|"previous")=>{}, // Generic system fallback only.
-                None=>return Err("Media session disappeared; refresh before retrying".into()),
-            }
-        }
-        panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action))?;
-        media_key_fallback(&action,||panel_context::require_widget(&app,&window,|p|media_action_visible(p,&action)).is_ok())
-    }).await.map_err(|e|e.to_string())?
-}
-fn media_key_fallback(action:&str,allowed:impl FnOnce()->bool)->Result<(),String>{
-    let key=match action{
-        "play_pause"=>0xb3,"next"=>0xb0,"previous"=>0xb1,
-        "mute"=>0xad,"volume_up"=>0xaf,"volume_down"=>0xae,
-        _=>return Err("Unknown media action".into())
-    };
-    input::send_checked(&[key],allowed)
-}
-
 #[derive(serde::Serialize)]
 struct SettingsEditor{value:settings::PanelSettings,token:String,persistence_available:bool}
 #[derive(Default)]
@@ -614,47 +552,6 @@ async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monit
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn end_call(app:tauri::AppHandle,window:tauri::WebviewWindow,executable:String,target_token:String)->Result<bool,String>{
-    panel_context::require_widget(&app,&window,|p|p.show_call)?;
-    let control=opensill_core::calls::end_control(&executable).ok_or("No verified default shortcut for this application")?;
-    let (target,pid)=panel_context::checked_target(&app,&window,Some(&target_token))?;
-    if !foreground::window_executable(target).eq_ignore_ascii_case(&executable){return Err("Target application changed".into());}
-    let topology=app.state::<displays::DisplayState>().topology_generation();
-    tauri::async_runtime::spawn_blocking(move||{
-        panel_context::require_widget(&app,&window,|p|p.show_call)?;
-        if app.state::<displays::DisplayState>().topology_generation()!=topology||panel_context::checked_target(&app,&window,Some(&target_token))? != (target,pid){
-            return Err("Call target or monitor changed; choose the action again".into());
-        }
-        let question=format!("Send {} to the active {} window?\nThis uses the application's default shortcut. It may end an active call. If you changed the app's shortcuts, cancel.",control.shortcut,executable);
-        if !confirm_native(&app,control.name,&question)?{return Ok(false);}
-        let allowed=||{
-            let prefs=app.state::<settings::Preferences>().shared().0;
-            app.state::<displays::DisplayState>().topology_generation()==topology&&current_window(&app,&window)&&prefs.profile(window.label()).enabled&&prefs.profile(window.label()).show_call&&ensure_running(&app).is_ok()
-        };
-        if !allowed(){return Err("Call controls or display changed; no shortcut sent".into());}
-        if foreground::window_pid(target)!=Some(pid)||!foreground::restore_target(target)||!foreground::executable().eq_ignore_ascii_case(&executable){return Err("Target window lost focus; no shortcut sent".into());}
-        input::send_to_target_checked(&opensill_core::actions::parse_chord(control.shortcut)?,target,pid,||allowed()&&foreground::window_executable(target).eq_ignore_ascii_case(&executable))?;
-        Ok(true)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn countdown_start(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>,minutes:u32,expected_token:String)->Result<timer::CountdownStatus,String>{
-    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_countdown)?;
-    state.start(minutes,&expected_token)
-}
-#[tauri::command]
-fn countdown_set_paused(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>,paused:bool,expected_token:String)->Result<timer::CountdownStatus,String>{
-    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_countdown)?;
-    state.set_paused(paused,&expected_token)
-}
-#[tauri::command]
-fn countdown_stop(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>,expected_token:String)->Result<timer::CountdownStatus,String>{
-    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_countdown)?;
-    state.stop(&expected_token)
-}
-#[tauri::command]
-fn countdown_status(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,timer::Countdown>)->Result<timer::CountdownStatus,String>{require_utility_label(window.label(),"utility-desktop")?;require_current_window(&app,&window)?;Ok(state.status())}
-#[tauri::command]
 fn quit(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{require_recovery_panel(&app,&window)?;quit_at(app);Ok(())}
 pub(crate) fn quit_at(app: tauri::AppHandle) {app.state::<Lifecycle>().quitting.store(true,Ordering::Release);let handle=app.clone();let _=app.run_on_main_thread(move||{appbar::remove_all();handle.exit(0);});}
 
@@ -705,7 +602,7 @@ fn main() {
         .manage(Lifecycle::default())
         .manage(qr::QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, history_commands::show_history, history_commands::history_enabled, history_commands::history_available, history_commands::set_history_enabled, history_commands::history_entries, history_commands::history_revision, history_commands::history_policy, history_commands::save_history_policy, history_commands::history_search, history_commands::history_copy, history_commands::history_detail, history_commands::history_remove, history_commands::history_clear, history_commands::system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, selected_paths::selected_paths, selected_paths::selected_path_action, selected_paths::selected_subset_action, action_result, copy_action_result, history_commands::native_history_entries, history_commands::native_history_hide, history_commands::native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, history_commands::show_history, history_commands::history_enabled, history_commands::history_available, history_commands::set_history_enabled, history_commands::history_entries, history_commands::history_revision, history_commands::history_policy, history_commands::save_history_policy, history_commands::history_search, history_commands::history_copy, history_commands::history_detail, history_commands::history_remove, history_commands::history_clear, history_commands::system_history, widget_commands::microphone, widget_commands::speaker_volume, widget_commands::timer_set, widget_commands::media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, selected_paths::selected_paths, selected_paths::selected_path_action, selected_paths::selected_subset_action, action_result, copy_action_result, history_commands::native_history_entries, history_commands::native_history_hide, history_commands::native_history_restore, widget_commands::end_call, widget_commands::countdown_start, widget_commands::countdown_set_paused, widget_commands::countdown_stop, widget_commands::countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
@@ -829,18 +726,6 @@ mod utility_scope_tests{
             assert!(require_utility_label(wrong,"utility-history").is_err());
         }
         assert!(require_utility_label("utility-history","utility-qr").is_err());
-    }
-}
-
-#[cfg(test)]
-mod media_scope_tests{
-    use super::*;
-    #[test]fn call_only_profiles_can_control_speaker_without_enabling_playback(){
-        let mut p=opensill_core::settings::Profile::default();p.show_media=false;p.show_call=true;
-        for action in ["volume_up","volume_down","mute"]{assert!(media_action_visible(&p,action));}
-        for action in ["play","pause","play_pause","next","previous","invalid"]{assert!(!media_action_visible(&p,action));}
-        p.show_call=false;assert!(!media_action_visible(&p,"volume_up"));
-        p.show_media=true;assert!(media_action_visible(&p,"volume_up"));assert!(media_action_visible(&p,"play"));assert!(!media_action_visible(&p,"invalid"));
     }
 }
 
