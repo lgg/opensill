@@ -1,0 +1,223 @@
+name: Shared Windows build infrastructure
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      release_confirmed:
+        required: false
+        type: boolean
+        default: false
+concurrency:
+  group: opensill-windows-mvp
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/master' ||
+          (inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality'))) ||
+      (github.event_name == 'push' && inputs.mode == 'verify' &&
+        github.ref == 'refs/heads/refactor/post-mvp-quality' &&
+        startsWith(github.event.head_commit.message, 'ci: request Windows verification'))
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Pinned checkout and private Windows build
+        env:
+          OPEN_SILL_BUILD_MODE: ${{ inputs.mode }}
+          OPEN_SILL_RELEASE_CONFIRMED: ${{ inputs.release_confirmed }}
+          OPEN_SILL_REQUESTED_VERIFY: >-
+            ${{ github.event_name == 'push' && inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality' && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
+          GH_TOKEN: ${{ inputs.mode == 'publish' && secrets.GITHUB_TOKEN || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $VerbosePreference = 'SilentlyContinue'
+          $DebugPreference = 'SilentlyContinue'
+          $phase = 'environment'
+          try {
+            $mode = $env:OPEN_SILL_BUILD_MODE
+            $releaseToken = $env:GH_TOKEN
+            Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
+            $dispatch = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+            $requestedVerification = $env:GITHUB_EVENT_NAME -eq 'push' -and
+              $mode -eq 'verify' -and $env:GITHUB_REF -eq 'refs/heads/refactor/post-mvp-quality' -and
+              $env:OPEN_SILL_REQUESTED_VERIFY -eq 'true'
+            if ($env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or -not ($dispatch -or $requestedVerification)) {
+              throw 'Explicit verification or release request required.'
+            }
+            if ($mode -eq 'publish') {
+              if (-not $dispatch -or $env:GITHUB_REF -ne 'refs/heads/master' -or -not $releaseToken -or $env:OPEN_SILL_RELEASE_CONFIRMED -ne 'true') {
+                throw 'Explicit master release authorization required.'
+              }
+            } elseif ($mode -ne 'verify') {
+              throw 'Unsupported build mode.'
+            } elseif ($env:GITHUB_REF -notin @('refs/heads/master','refs/heads/refactor/post-mvp-quality')) {
+              throw 'Unapproved verification branch.'
+            }
+            if (-not $env:LOCALAPPDATA -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
+              Write-Host 'BLOCKED: required local build environment unavailable.'
+              exit 2
+            }
+            $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $git) { Write-Host 'BLOCKED: Git'; exit 2 }
+            $phase = 'cache-root'
+            $builds = Join-Path $env:LOCALAPPDATA 'OpenSillBuilds'
+            $null = New-Item -ItemType Directory -Path $builds -Force
+            $buildDirectory = Get-Item -LiteralPath $builds -Force
+            if (-not $buildDirectory.PSIsContainer -or ($buildDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache root.' }
+            $pointer = Join-Path $builds 'persistent-checkout-v1.txt'
+            if (Test-Path -LiteralPath $pointer) {
+              $pointerItem = Get-Item -LiteralPath $pointer -Force
+              if ($pointerItem.PSIsContainer -or ($pointerItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache pointer.' }
+            }
+            $root = Join-Path $builds ([Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $root
+            # Reuse a dedicated checkout on this runner only. The first
+            # migration can adopt a previous build at the exact known commit.
+            $reuse = $null
+            $phase = 'cache-discovery'
+            if (Test-Path -LiteralPath $pointer -PathType Leaf) {
+              $id = [IO.File]::ReadAllText($pointer).Trim()
+              if ($id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid cache pointer.' }
+              $reuse = Join-Path $builds $id
+            } else {
+              foreach ($dir in (Get-ChildItem -LiteralPath $builds -Directory | Sort-Object LastWriteTime -Descending)) {
+                if ($dir.Name -notmatch '^[0-9a-f]{32}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                $oldRev = Join-Path $dir.FullName 'revision.out'
+                $oldSource = Join-Path $dir.FullName 'source'
+                if ((Test-Path -LiteralPath $oldRev -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $oldSource '.git') -PathType Container) -and
+                    [IO.File]::ReadAllText($oldRev).Trim() -eq '22b1ed66673e802a50416ef275afa4cd81d306a0') {
+                  $reuse = $dir.FullName
+                  break
+                }
+              }
+            }
+            $phase = 'cache-validation'
+            if ($reuse) {
+              $source = Join-Path $reuse 'source'
+              foreach ($dir in @($reuse,$source,(Join-Path $source '.git'))) {
+                $item = Get-Item -LiteralPath $dir -Force
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe cache directory.' }
+              }
+              Write-Host 'PASS local checkout cache selected.'
+            } else {
+              $source = Join-Path $root 'source'
+              $null = New-Item -ItemType Directory -Path $source
+              $reuse = $root
+              Write-Host 'Local checkout cache cold.'
+            }
+            $phase = 'checkout'
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $env:GCM_INTERACTIVE = 'Never'
+            $env:GIT_TRACE = '0'
+            $env:GIT_TRACE_PACKET = '0'
+            $env:GIT_TRACE_CURL = '0'
+            $env:GIT_CURL_VERBOSE = '0'
+            function Invoke-GitPrivate([string]$stage, [string[]]$arguments) {
+              $out = Join-Path $root ($stage + '.out')
+              $err = Join-Path $root ($stage + '.err')
+              $p = Start-Process -FilePath $git.Source -ArgumentList $arguments -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+              if ($p.ExitCode -ne 0) { Write-Host "FAIL checkout: $stage"; throw 'Checkout failed.' }
+              return $out
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $source '.git') -PathType Container)) {
+              $null = Invoke-GitPrivate 'init' @('init','--quiet')
+            } else {
+              $status = Invoke-GitPrivate 'status' @('status','--porcelain','--untracked-files=no')
+              if ([IO.File]::ReadAllText($status).Trim()) { throw 'Cached source has tracked changes.' }
+            }
+            $null = Invoke-GitPrivate 'fetch' @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)
+            # Preserve the previously generated untracked Cargo.lock when the
+            # exact lockfile becomes tracked. Never discard an unrelated file.
+            $lock = Join-Path $source 'Cargo.lock'
+            if (Test-Path -LiteralPath $lock -PathType Leaf) {
+              $tracked = Invoke-GitPrivate 'tracked-lock' @('ls-files','--','Cargo.lock')
+              $incoming = Invoke-GitPrivate 'incoming-lock' @('ls-tree','FETCH_HEAD','Cargo.lock')
+              if (-not [IO.File]::ReadAllText($tracked).Trim() -and [IO.File]::ReadAllText($incoming).Trim()) {
+                if ((Get-Item -LiteralPath $lock -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe generated lockfile.' }
+                Move-Item -LiteralPath $lock -Destination (Join-Path $root 'previous-Cargo.lock')
+              }
+            }
+            $null = Invoke-GitPrivate 'checkout' @('-c','core.hooksPath=NUL','checkout','--quiet','--detach','FETCH_HEAD')
+            $rev = Invoke-GitPrivate 'revision' @('rev-parse','HEAD')
+            if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
+            [IO.File]::WriteAllText($pointer, (Split-Path -Leaf $reuse))
+            Write-Host 'PASS pinned source checkout.'
+            if ($mode -eq 'verify') {
+              # Inspect the latest completed/failed native test logs without rerunning the linker.
+              $phase = 'prior-diagnostics'
+              $oldLogs = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
+              if (Test-Path -LiteralPath $oldLogs -PathType Container) {
+                $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Where-Object {
+                  $_.Name -match '^[0-9a-f]{32}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName 'desktop-tests.stderr.log') -PathType Leaf)
+                } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($previous) {
+                  Write-Host 'PASS previous desktop test logs located.'
+                  foreach ($name in @('desktop-tests.stderr.log','desktop-tests.stdout.log')) {
+                    & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log (Join-Path $previous.FullName $name) | ForEach-Object {
+                      if ($_ -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$') { Write-Host ('Previous ' + $_) }
+                    }
+                  }
+                } else { Write-Host 'Previous desktop test logs unavailable on this runner.' }
+              }
+              $phase = 'build-storage'
+              $ready = & (Join-Path $source 'scripts/prepare-windows-ci-storage.ps1') -Source $source
+              if ($ready -ne $true) { exit 2 }
+              $env:CARGO_TARGET_DIR = Join-Path $source 'target'
+              $phase = 'verification'
+              $ps = Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $ps) { Write-Host 'BLOCKED: Windows PowerShell'; exit 2 }
+              $out = Join-Path $root 'verify.stdout.log'
+              $err = Join-Path $root 'verify.stderr.log'
+              $tracked = Invoke-GitPrivate 'verify-tracked-lock' @('ls-files','--','Cargo.lock')
+              if ([IO.File]::ReadAllText($tracked).Trim() -ne 'Cargo.lock') { throw 'Tracked dependency lockfile required.' }
+              $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile','-Locked')
+              Write-Host 'PASS tracked dependency lockfile selected.'
+              $p = Start-Process -FilePath $ps.Source -ArgumentList $verifyArgs -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+              # Emit only complete allowlisted status lines, not arbitrary child output.
+              foreach ($line in [IO.File]::ReadLines($out)) {
+                if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
+                    $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                    $line -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$' -or
+                    $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$' -or
+                    $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*$' -or
+                    $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
+                    $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
+                    $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
+                  Write-Host $line
+                }
+              }
+              if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+              exit $p.ExitCode
+            } else {
+              $phase = 'portable-release'
+              $ps = Get-Command powershell.exe -CommandType Application | Select-Object -First 1
+              $out = Join-Path $root 'portable-release.stdout.log'
+              $err = Join-Path $root 'portable-release.stderr.log'
+              # Quote path arguments for Start-Process; raw output remains local.
+              $args = @('-NoProfile','-NonInteractive','-File','scripts/publish-portable-preview.ps1','-Source',('"' + $source + '"'),'-LogDirectory',('"' + $root + '"'))
+              if (-not $ps) { throw 'Windows PowerShell unavailable.' }
+              # Only the release script receives the token; it removes it before
+              # launching the compiler. Git and verification never inherit it.
+              $env:GH_TOKEN = $releaseToken
+              try {
+                $p = Start-Process -FilePath $ps.Source -ArgumentList $args -WorkingDirectory $source -NoNewWindow -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError $err
+              } finally {
+                Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
+              }
+              foreach ($line in [IO.File]::ReadLines($out)) {
+                if ($line -match '^(?:START portable build \(locked dependencies; embedded UI\)|PASS portable build|PASS x64 GUI executable and embedded-path scan|EXE bytes: [0-9]+|EXE SHA256: [A-Fa-f0-9]{64}|PASS portable preview published|BLOCKED: (?:installed Rustup/MSVC toolchain not detected\.|installed Rust MSVC toolchain not found\.|at least 10 GiB free build space required\.|embedded local path detected\.|embedded machine identifier detected\.|embedded private-looking absolute path detected\.|portable release failed at (?:preflight|build|privacy-scan|publish)\.)|Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch))$') { Write-Host $line }
+              }
+              exit $p.ExitCode
+            }
+          } catch {
+            Write-Host ("BLOCKED: build wrapper failed at {0}; private diagnostics retained locally." -f $phase)
+            exit 1
+          }

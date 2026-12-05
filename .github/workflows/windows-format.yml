@@ -1,0 +1,76 @@
+name: Windows Rust formatting — explicit source request
+on:
+  push:
+    branches: [refactor/post-mvp-quality]
+    paths: ['.github/windows-format-request.txt']
+permissions: {}
+concurrency:
+  group: opensill-windows-mvp
+  cancel-in-progress: false
+jobs:
+  format:
+    if: >-
+      github.repository == 'lgg/opensill' &&
+      github.ref == 'refs/heads/refactor/post-mvp-quality' &&
+      startsWith(github.event.head_commit.message, 'ci: request Windows formatting')
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Format isolated public source only (no build)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $VerbosePreference = 'SilentlyContinue'
+          $DebugPreference = 'SilentlyContinue'
+          $phase = 'preflight'
+          try {
+            if ($env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or
+                $env:GITHUB_REF -ne 'refs/heads/refactor/post-mvp-quality' -or
+                $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$' -or -not $env:LOCALAPPDATA) {
+              throw 'Invalid source request.'
+            }
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $env:GCM_INTERACTIVE = 'Never'
+            $env:GIT_TRACE = '0'
+            $env:GIT_TRACE_PACKET = '0'
+            $env:GIT_TRACE_CURL = '0'
+            $env:GIT_CURL_VERBOSE = '0'
+            $git = Get-Command git.exe -CommandType Application | Select-Object -First 1
+            $node = Get-Command node.exe -CommandType Application | Select-Object -First 1
+            $base = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
+            $null = New-Item -ItemType Directory -Path $base -Force
+            $baseItem = Get-Item -LiteralPath $base -Force
+            if (-not $baseItem.PSIsContainer -or ($baseItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Unsafe log root.'
+            }
+            $root = Join-Path $base ([Guid]::NewGuid().ToString('N'))
+            $source = Join-Path $root 'format-source'
+            $null = New-Item -ItemType Directory -Path $source
+            function Invoke-Private([string]$name, [string]$exe, [string[]]$arguments) {
+              $out = Join-Path $root ($name + '.out')
+              $err = Join-Path $root ($name + '.err')
+              $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+              return $p.ExitCode
+            }
+            $phase = 'checkout'
+            if ((Invoke-Private 'init' $git.Source @('init','--quiet')) -ne 0) { throw 'Git init failed.' }
+            if ((Invoke-Private 'fetch' $git.Source @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$env:GITHUB_SHA)) -ne 0) { throw 'Git fetch failed.' }
+            if ((Invoke-Private 'checkout' $git.Source @('-c','core.hooksPath=NUL','-c','core.autocrlf=false','checkout','--quiet','--detach','FETCH_HEAD')) -ne 0) { throw 'Git checkout failed.' }
+            $phase = 'format'
+            $code = Invoke-Private 'format' $node.Source @('scripts/format-windows-source.cjs')
+            foreach ($line in [IO.File]::ReadLines((Join-Path $root 'format.out'))) {
+              if ($line -match '^FORMAT-(?:PASS|END) [0-9]{1,3}$' -or
+                  $line -match '^FORMAT-BLOCKED (?:preflight|format|format-check|public-source-export)$' -or
+                  $line -match '^FORMAT-FILE (?:src-tauri/(?:build\.rs|src/[A-Za-z0-9_]+\.rs)|crates/opensill-core/src/[A-Za-z0-9_]+\.rs) [0-9a-f]{40} [0-9]{1,6} [0-9]{1,4}$' -or
+                  $line -match '^FORMAT-DATA (?:src-tauri/(?:build\.rs|src/[A-Za-z0-9_]+\.rs)|crates/opensill-core/src/[A-Za-z0-9_]+\.rs) [0-9]{1,4} [A-Za-z0-9+/=]{1,960}$') {
+                Write-Host $line
+              }
+            }
+            exit $code
+          } catch {
+            Write-Host ("FORMAT-BLOCKED wrapper-{0}" -f $phase)
+            exit 1
+          }
