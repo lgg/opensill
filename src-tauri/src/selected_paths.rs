@@ -2,6 +2,7 @@
 use std::{path::{Path, PathBuf}, sync::Mutex};
 use crate::explorer_worker::ExplorerContext;
 use crate::files;
+use crate::local_path::{checked_document, document_supported};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -46,30 +47,35 @@ impl SelectedPaths{
 pub struct PathItem{pub path:String,pub name:String,pub directory:bool,pub image:bool,pub document:bool}
 #[derive(Clone,Serialize)]
 pub struct PathContext{items:Vec<PathItem>,folder:Option<String>,omitted:usize,token:String}
-pub(crate) fn document_supported(path:&Path)->bool{
-    path.extension().is_some_and(|v|opensill_core::builtins::DOCUMENT_EXTENSIONS.iter().any(|e|v.eq_ignore_ascii_case(e)))
+// Use a single resolved target per displayed item. Re-check the actual
+// target again before an action opens it; view metadata is not authority.
+fn path_item(path: &Path, actual: &Path, file: bool, directory: bool) -> Option<PathItem> {
+    if !file && !directory {
+        return None;
+    }
+    Some(PathItem {
+        path: path.to_str()?.to_owned(),
+        name: path.file_name().unwrap_or_default().to_str()?.to_owned(),
+        directory,
+        image: file && path.extension().is_some_and(|ext|
+            opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))),
+        document: file && document_supported(path) && document_supported(actual),
+    })
 }
-/// A document-looking alias must not bypass the shell launch allowlist.
-/// Return the canonical target so the caller can detect a changed alias
-/// after the native confirmation. This is not an atomic filesystem lock.
-pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
-    if !document_supported(path){return Err("Use Reveal in Explorer for this file type or unavailable file".into());}
-    let actual=crate::local_path::canonical_local(path)?;
-    if !actual.is_file()||!document_supported(&actual){return Err("Document alias points to an unsupported file type or unavailable file".into());}
-    Ok(actual)
-}
+
 #[tauri::command]
 pub async fn selected_paths(app:AppHandle,window:tauri::WebviewWindow)->Result<PathContext,String>{
     crate::require_utility_label(window.label(),"utility-paths")?;crate::require_current_window(&app,&window)?;
     let (paths,folder,total,revision)=app.state::<SelectedPaths>().begin_view()?;
     tauri::async_runtime::spawn_blocking(move||{
         crate::require_current_window(&app,&window)?;
-        let items:Vec<_>=paths.iter().filter(|p|files::local(p)&&(p.is_file()||p.is_dir())).filter_map(|p|Some(PathItem{
-            path:p.to_str()?.to_owned(),name:p.file_name().unwrap_or_default().to_str()?.to_owned(),
-            directory:p.is_dir(),image:files::is_image(p),document:checked_document(p).is_ok()
-        })).collect();
+        let items: Vec<_> = paths.iter().filter_map(|path| {
+            let actual = crate::local_path::canonical_local(path).ok()?;
+            let metadata = std::fs::metadata(&actual).ok()?;
+            path_item(path, &actual, metadata.is_file(), metadata.is_dir())
+        }).collect();
         let omitted=total.saturating_sub(items.len());
-        let folder=folder.filter(|p|files::local(p)&&p.is_dir()).and_then(|p|p.to_str().map(str::to_owned));
+        let folder=folder.filter(|p|crate::local_path::checked_directory(p).is_ok()).and_then(|p|p.to_str().map(str::to_owned));
         let token=revision.to_string();
         crate::require_current_window(&app,&window)?;
         app.state::<SelectedPaths>().publish_view(PathContext{items,folder,omitted,token})
@@ -227,7 +233,7 @@ pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,ex
         let _lease=lease;
         review.check(&app,&window)?;
         let total=paths.len();
-        let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|files::local(p)&&(p.is_file()||p.is_dir())).collect();
+        let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|crate::local_path::canonical_local(p).is_ok_and(|actual| actual.is_file() || actual.is_dir())).collect();
         if paths.is_empty(){return Err("No existing local clipboard items".into());}
         review.check(&app,&window)?;
         app.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence,policy)?;
@@ -238,34 +244,23 @@ pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,ex
 }
 
 #[cfg(test)]
-mod document_policy_tests{
-    use super::*;
-    #[test]fn checked_document_requires_existing_allowed_file(){
-        let dir=tempfile::tempdir().unwrap();
-        let file=dir.path().join("report.txt");std::fs::write(&file,b"report").unwrap();
-        assert_eq!(checked_document(&file).unwrap(),std::fs::canonicalize(&file).unwrap());
-        assert!(checked_document(&dir.path().join("missing.txt")).is_err());
-        let executable=dir.path().join("app.exe");std::fs::write(&executable,b"test").unwrap();
-        assert!(checked_document(&executable).is_err());
-    }
-    #[cfg(unix)]
-    #[test]fn document_alias_to_executable_is_rejected(){
-        let dir=tempfile::tempdir().unwrap();let target=dir.path().join("run.exe");
-        std::fs::write(&target,b"test").unwrap();
-        let alias=dir.path().join("report.txt");std::os::unix::fs::symlink(&target,&alias).unwrap();
-        assert!(checked_document(&alias).is_err());
-    }
-    #[test]fn safe_document_types_are_explicit(){
-        assert!(document_supported(Path::new("report.PDF")));
-        assert!(document_supported(Path::new("photo.jpeg")));
-        for name in ["script.ps1","app.exe","shortcut.lnk","run.cmd","report.pdf.exe","document.docm","noextension"]{assert!(!document_supported(Path::new(name)));}
-    }
-}
-
-
-#[cfg(test)]
 mod revision_tests {
     use super::*;
+    #[test]
+    fn path_view_uses_resolved_file_type_without_opening_it() {
+        let path = Path::new("report.txt");
+        let actual = Path::new("payload.exe");
+        let view = path_item(path, actual, true, false).unwrap();
+        assert_eq!(view.path, "report.txt");
+        assert!(!view.document);
+        assert!(path_item(path, Path::new("actual.pdf"), true, false).unwrap().document);
+        let image = path_item(Path::new("photo.PNG"), Path::new("photo.png"), true, false).unwrap();
+        assert!(image.image && !image.directory);
+        let folder = path_item(Path::new("folder.png"), Path::new("folder.png"), false, true).unwrap();
+        assert!(folder.directory && !folder.image && !folder.document);
+        assert!(path_item(path, actual, false, false).is_none());
+    }
+
     #[test]fn subset_preserves_explicit_order_and_rejects_duplicate_out_of_range_or_mixed_images(){
         let view=PathContext{items:vec![
             PathItem{path:"a.png".into(),name:"a".into(),directory:false,image:true,document:true},

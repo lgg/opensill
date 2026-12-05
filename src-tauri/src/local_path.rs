@@ -280,3 +280,43 @@ mod executable_approval_tests{
         assert!(hash_executable_limited(&path,5).is_ok());
     }
 }
+
+pub(crate) fn document_supported(path:&Path)->bool{
+    path.extension().is_some_and(|v|opensill_core::builtins::DOCUMENT_EXTENSIONS.iter().any(|e|v.eq_ignore_ascii_case(e)))
+}
+/// A document-looking alias must not bypass the shell launch allowlist.
+/// Return the canonical target so the caller can detect a changed alias
+/// after the native confirmation. This is not an atomic filesystem lock.
+pub(crate) fn checked_document(path:&Path)->Result<PathBuf,String>{
+    if !document_supported(path){return Err("Use Reveal in Explorer for this file type or unavailable file".into());}
+    let actual=crate::local_path::canonical_local(path)?;
+    if !actual.is_file()||!document_supported(&actual){return Err("Document alias points to an unsupported file type or unavailable file".into());}
+    Ok(actual)
+}
+
+#[cfg(test)]
+mod document_policy_tests{
+    use super::*;
+    #[test]fn checked_document_requires_existing_allowed_file(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("report.txt");std::fs::write(&file,b"report").unwrap();
+        assert_eq!(checked_document(&file).unwrap(),std::fs::canonicalize(&file).unwrap());
+        assert!(checked_document(&dir.path().join("missing.txt")).is_err());
+        let executable=dir.path().join("app.exe");std::fs::write(&executable,b"test").unwrap();
+        assert!(checked_document(&executable).is_err());
+    }
+    #[cfg(unix)]
+    #[test]fn document_alias_to_executable_is_rejected(){
+        let dir=tempfile::tempdir().unwrap();let target=dir.path().join("run.exe");
+        std::fs::write(&target,b"test").unwrap();
+        let alias=dir.path().join("report.txt");std::os::unix::fs::symlink(&target,&alias).unwrap();
+        assert!(checked_document(&alias).is_err());
+    }
+    #[test]fn safe_document_types_are_explicit(){
+        assert!(document_supported(Path::new("report.PDF")));
+        assert!(document_supported(Path::new("photo.jpeg")));
+        for name in ["script.ps1","app.exe","shortcut.lnk","run.cmd","report.pdf.exe","document.docm","noextension"]{assert!(!document_supported(Path::new(name)));}
+    }
+}
+
+

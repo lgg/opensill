@@ -1,8 +1,7 @@
 use std::{io::Write,path::{Path,PathBuf},sync::{Arc,Mutex}};
 use opensill_core::images;
 use crate::image_operations::{Operations, OperationProgress, Phase};
-// Shell document validation is shared with the main action dispatch.
-pub(crate) use crate::selected_paths::checked_document;
+use crate::local_path::checked_document;
 
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -160,7 +159,7 @@ impl PickOutcome{
 #[derive(Serialize)]
 pub struct FileInfo{pub name:String,pub path:String}
 fn info(paths:&[PathBuf])->Vec<FileInfo>{paths.iter().map(|p|FileInfo{name:p.file_name().unwrap_or_default().to_string_lossy().into(),path:p.to_string_lossy().into()}).collect()}
-pub(crate) fn local(path:&Path)->bool{crate::local_path::existing(path)}
+fn local(path:&Path)->bool{crate::local_path::existing(path)}
 #[tauri::command]
 pub async fn choose_images(app:AppHandle,window:tauri::WebviewWindow)->Result<PickOutcome,String>{
     crate::require_utility(&app,&window,"utility-files")?;
@@ -755,7 +754,7 @@ pub(crate) fn open_reviewed_images(
     Ok(true)
 }
 
-pub(crate) fn is_image(p:&Path)->bool{
+fn is_image(p:&Path)->bool{
     local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
 }
 pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<bool,String>{

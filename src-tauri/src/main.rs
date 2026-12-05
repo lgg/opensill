@@ -142,7 +142,7 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
                 Id::Reveal=>{reveal_local(text,position(),move||review.check(&app,&window))?;Ok("Revealed path".into())}
                 Id::TerminalHere=>{terminal_here_local(text,position(),||review.check(&app,&window))?;Ok("PowerShell launched".into())}
                 Id::OpenDocument=>{
-                    let path=existing_local_path(text)?;let reviewed=files::checked_document(&path)?;
+                    let path=existing_local_path(text)?;let reviewed=local_path::checked_document(&path)?;
                     if !confirm_native(&app,"OpenSill — open document",&format!("Open this file in its default application?\n{}\nResolved target: {}",path.display(),reviewed.display()))?{return Ok("Cancelled".into());}
                     review.check(&app,&window)?;
                     shell_open::document(path,reviewed,position(),move||review.check(&app,&window))?;Ok("Opened document".into())

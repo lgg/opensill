@@ -26,7 +26,7 @@ impl Target{
                 Ok(path.as_os_str().to_owned())
             }
             Self::Document{path,reviewed}=>{
-                if crate::files::checked_document(path)?!=*reviewed{return Err("Document target changed; retry".into());}
+                if crate::local_path::checked_document(path)?!=*reviewed{return Err("Document target changed; retry".into());}
                 Ok(path.as_os_str().to_owned())
             }
         }
