@@ -14,7 +14,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || (inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality'))
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/master' ||
+          (inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality'))) ||
+      (github.event_name == 'push' && inputs.mode == 'verify' &&
+        github.ref == 'refs/heads/refactor/post-mvp-quality' &&
+        startsWith(github.event.head_commit.message, 'ci: request Windows verification'))
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 120
     defaults:
@@ -25,6 +31,7 @@ jobs:
         env:
           OPEN_SILL_BUILD_MODE: ${{ inputs.mode }}
           OPEN_SILL_RELEASE_CONFIRMED: ${{ inputs.release_confirmed }}
+          OPEN_SILL_REQUESTED_VERIFY: ${{ github.event_name == 'push' && inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality' && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
           GH_TOKEN: ${{ inputs.mode == 'publish' && secrets.GITHUB_TOKEN || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -36,11 +43,15 @@ jobs:
             $mode = $env:OPEN_SILL_BUILD_MODE
             $releaseToken = $env:GH_TOKEN
             Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
-            if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -ne 'lgg/opensill') {
-              throw 'Explicit dispatch required.'
+            $dispatch = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+            $requestedVerification = $env:GITHUB_EVENT_NAME -eq 'push' -and
+              $mode -eq 'verify' -and $env:GITHUB_REF -eq 'refs/heads/refactor/post-mvp-quality' -and
+              $env:OPEN_SILL_REQUESTED_VERIFY -eq 'true'
+            if ($env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or -not ($dispatch -or $requestedVerification)) {
+              throw 'Explicit verification or release request required.'
             }
             if ($mode -eq 'publish') {
-              if ($env:GITHUB_REF -ne 'refs/heads/master' -or -not $releaseToken -or $env:OPEN_SILL_RELEASE_CONFIRMED -ne 'true') {
+              if (-not $dispatch -or $env:GITHUB_REF -ne 'refs/heads/master' -or -not $releaseToken -or $env:OPEN_SILL_RELEASE_CONFIRMED -ne 'true') {
                 throw 'Explicit master release authorization required.'
               }
             } elseif ($mode -ne 'verify') {

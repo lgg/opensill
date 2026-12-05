@@ -1,6 +1,10 @@
 name: Windows MVP — self-hosted verification
 on:
   workflow_dispatch:
+  # Only an explicitly committed request starts a branch verification.
+  push:
+    branches: [refactor/post-mvp-quality]
+    paths: ['.github/windows-verification-request.txt']
 permissions: {}
 jobs:
   verify:

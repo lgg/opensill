@@ -80,7 +80,7 @@ Record each case as PASS / FAIL / BLOCKED / NOT RUN, with build SHA, Windows ver
 
 ### Repeated Windows checks
 
-The owner-authorized master workflow now retains a dedicated local checkout and Cargo target between runs on the same runner account. A one-time migration can reuse the previous known checkout. A new runner/cache may still require a cold compilation. No cache or raw logs are uploaded. The log reports only allowlisted Rust codes and verified repository-relative source locations, plus failed test names. The original master workflow triggered verification on source changes. The post-MVP hardening candidate replaces that trigger with explicit dispatch only; neither branch pushes nor PR edits start a verification. No automatic retry loops. The local Cargo.lock is retained until it can be reviewed and committed.
+The owner-authorized master workflow now retains a dedicated local checkout and Cargo target between runs on the same runner account. A one-time migration can reuse the previous known checkout. A new runner/cache may still require a cold compilation. No cache or raw logs are uploaded. The log reports only allowlisted Rust codes and verified repository-relative source locations, plus failed test names. The original master workflow triggered verification on source changes. The post-MVP hardening candidate replaces that broad trigger with explicit dispatch or a narrowly scoped verification-request commit on the quality branch. Ordinary source pushes and PR edits do not start verification. No automatic retry loops. The local Cargo.lock is retained until it can be reviewed and committed.
 
 ### Native test build storage
 
@@ -99,7 +99,7 @@ The evidence-only run [47125555216](https://github.com/lgg/opensill/actions/runs
 
 ## Post-MVP hardening acceptance additions (issue #3)
 
-The shared workflow entry point `windows-mvp.yml` takes an explicit dispatch on the quality branch or master; it runs the shared locked Windows build in verification mode only. Release publication is separate and requires an explicit confirmation on master. Do not start a build for each source commit, rerun unrelated old runs, publish a release or install system tools. Execute one consolidated verification only after the remaining source review/formatting gate; require actual results before merge.
+The shared workflow entry point `windows-mvp.yml` takes an explicit dispatch on the quality branch or master, or an explicitly authorized request commit on `refactor/post-mvp-quality` which changes `.github/windows-verification-request.txt` and whose commit message starts with `ci: request Windows verification`. The request file records the source candidate being verified. This permits an authorized GitHub connector commit to start one consolidated verification without manual dispatch. The workflow checks out the triggering commit SHA, not a moving branch. Ordinary code commits do not match the path filter. Release publication is separate, dispatch-only, and requires explicit confirmation on master. Do not start a build for each source commit, rerun unrelated old runs, publish a release or install system tools. Require actual results and complete formatting/review before merge.
 
 Keep these interactive cases in issue #1, and record NOT RUN until reproduced on Windows:
 
