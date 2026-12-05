@@ -11,35 +11,80 @@ pub(crate) fn explorer_folder(hwnd: isize, pid: u32) -> Result<Option<PathBuf>, 
 }
 
 #[derive(Default)]
-pub struct SelectedPaths(Mutex<(ExplorerContext,u64,Option<PathContext>)>,crate::utility::Busy);
-impl SelectedPaths{
-    pub fn clear(&self){
-        let mut slot=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        let next=slot.1.wrapping_add(1);*slot=(ExplorerContext::default(),next,None);
+struct PathSlot {
+    source: ExplorerContext,
+    revision: u64,
+    view: Option<PathContext>,
+}
+
+impl PathSlot {
+    fn replace(&mut self, source: ExplorerContext) {
+        self.source = source;
+        self.invalidate_view();
     }
-    fn revision(&self)->Result<u64,String>{Ok(self.0.lock().map_err(|_|"Paths unavailable")?.1)}
-    fn replace_at(&self,value:ExplorerContext,expected:u64)->Result<(),String>{
-        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
-        if slot.1!=expected{return Err("Paths window closed or selection changed; reopen and choose again".into());}
-        let next=slot.1.wrapping_add(1);*slot=(value,next,None);Ok(())
+
+    fn invalidate_view(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.view = None;
     }
-    fn begin_view(&self)->Result<(Vec<PathBuf>,Option<PathBuf>,usize,u64),String>{
-        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
-        slot.1=slot.1.wrapping_add(1);slot.2=None;
-        Ok((slot.0.paths.clone(),slot.0.folder.clone(),slot.0.total,slot.1))
+
+    fn matches(&self, token: &str) -> bool {
+        self.revision.to_string() == token
     }
-    fn publish_view(&self,view:PathContext)->Result<PathContext,String>{
-        let mut slot=self.0.lock().map_err(|_|"Paths unavailable")?;
-        if slot.1.to_string()!=view.token{return Err("File selection changed; reload paths before acting".into());}
-        slot.2=Some(view.clone());Ok(view)
+}
+
+#[derive(Default)]
+pub struct SelectedPaths {
+    slot: Mutex<PathSlot>,
+    busy: crate::utility::Busy,
+}
+
+impl SelectedPaths {
+    pub fn clear(&self) {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).replace(ExplorerContext::default());
     }
-    fn view(&self,expected:&str)->Result<PathContext,String>{
-        let slot=self.0.lock().map_err(|_|"Paths unavailable")?;
-        if slot.1.to_string()!=expected{return Err("File selection changed; reload paths before acting".into());}
-        slot.2.clone().ok_or("File selection changed; reload paths before acting".into())
+
+    fn revision(&self) -> Result<u64, String> {
+        Ok(self.slot.lock().map_err(|_| "Paths unavailable")?.revision)
     }
-    fn check(&self,expected:&str)->Result<(),String>{
-        if self.revision()?.to_string()!=expected{return Err("File selection changed; reload paths before acting".into());}
+
+    fn replace_at(&self, value: ExplorerContext, expected: u64) -> Result<(), String> {
+        let mut slot = self.slot.lock().map_err(|_| "Paths unavailable")?;
+        if slot.revision != expected {
+            return Err("Paths window closed or selection changed; reopen and choose again".into());
+        }
+        slot.replace(value);
+        Ok(())
+    }
+
+    fn begin_view(&self) -> Result<(Vec<PathBuf>, Option<PathBuf>, usize, u64), String> {
+        let mut slot = self.slot.lock().map_err(|_| "Paths unavailable")?;
+        slot.invalidate_view();
+        Ok((slot.source.paths.clone(), slot.source.folder.clone(), slot.source.total, slot.revision))
+    }
+
+    fn publish_view(&self, view: PathContext) -> Result<PathContext, String> {
+        let mut slot = self.slot.lock().map_err(|_| "Paths unavailable")?;
+        if !slot.matches(&view.token) || slot.view.is_some() {
+            return Err("File selection changed; reload paths before acting".into());
+        }
+        slot.view = Some(view.clone());
+        Ok(view)
+    }
+
+    fn view(&self, expected: &str) -> Result<PathContext, String> {
+        let slot = self.slot.lock().map_err(|_| "Paths unavailable")?;
+        if !slot.matches(expected) {
+            return Err("File selection changed; reload paths before acting".into());
+        }
+        slot.view.clone().ok_or("File selection changed; reload paths before acting".into())
+    }
+
+    fn check(&self, expected: &str) -> Result<(), String> {
+        let slot = self.slot.lock().map_err(|_| "Paths unavailable")?;
+        if !slot.matches(expected) || slot.view.is_none() {
+            return Err("File selection changed; reload paths before acting".into());
+        }
         Ok(())
     }
 }
@@ -116,7 +161,7 @@ pub async fn selected_path_action(app:AppHandle,window:tauri::WebviewWindow,expe
     crate::require_utility(&app,&window,"utility-paths")?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let state=app.state::<SelectedPaths>();
-    let lease=state.1.acquire()?;
+    let lease=state.busy.acquire()?;
     let view=state.view(&expected_token)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
@@ -176,7 +221,7 @@ pub async fn selected_subset_action(app:AppHandle,window:tauri::WebviewWindow,ex
     crate::require_utility(&app,&window,"utility-paths")?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let state=app.state::<SelectedPaths>();
-    let lease=state.1.acquire()?;let view=state.view(&expected_token)?;
+    let lease=state.busy.acquire()?;let view=state.view(&expected_token)?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         let state=app.state::<SelectedPaths>();
@@ -203,7 +248,7 @@ fn show_paths(app:&AppHandle,monitor:Option<tauri::window::Monitor>)->Result<(),
     crate::utility::show(app,monitor,"utility-paths","paths.html","OpenSill — Selected files",640.,510.,true)
 }
 pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,target_token:String,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let lease=app.state::<SelectedPaths>().1.acquire()?;
+    let lease=app.state::<SelectedPaths>().busy.acquire()?;
     let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let (hwnd,pid)=crate::panel_context::checked_target(&app,&window,Some(&target_token))?;
@@ -222,7 +267,7 @@ pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,tar
     }).await.map_err(|e|e.to_string())?
 }
 pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<(),String>{
-    let lease=app.state::<SelectedPaths>().1.acquire()?;
+    let lease=app.state::<SelectedPaths>().busy.acquire()?;
     let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let clipboard=app.state::<crate::clipboard::ClipboardState>();
@@ -290,10 +335,16 @@ mod revision_tests {
         let state=SelectedPaths::default();let revision=state.revision().unwrap();
         state.replace_at(ExplorerContext{paths:vec!["one.txt".into()],total:1,..Default::default()},revision).unwrap();
         let token=state.revision().unwrap().to_string();
+        assert!(state.check(&token).is_err(), "unpublished view cannot authorize an action");
+        let (_, _, _, revision) = state.begin_view().unwrap();
+        let token = revision.to_string();
+        let view = PathContext { items: vec![], folder: None, omitted: 1, token: token.clone() };
+        state.publish_view(view.clone()).unwrap();
         assert!(state.check(&token).is_ok());
+        assert!(state.publish_view(view).is_err(), "one revision must not publish different rows");
         state.clear();
         assert!(state.check(&token).is_err());
         assert!(state.replace_at(ExplorerContext{paths:vec!["late.txt".into()],total:1,..Default::default()},revision).is_err());
-        assert!(state.0.lock().unwrap().0.paths.is_empty());
+        assert!(state.slot.lock().unwrap().source.paths.is_empty());
     }
 }
