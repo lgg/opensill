@@ -1,2 +1,3 @@
 Candidate: b419025ecb0fa1ca3d6e69a3f82d5ec340105ae0
 Purpose: maintainer-authorized consolidated Windows verification; no release.
+Attempt: corrected YAML scalar; prior workflow validation did not reach runner.
