@@ -107,13 +107,13 @@ struct PendingHistory{bundle:Bundle,history_generation:u64,capture_generation:u6
 struct CaptureSlot {
     snapshot: Snapshot,
     generation: u64,
-    owner: isize,
+    owner: CaptureOwner,
     policy: u64,
     reading_since: Option<std::time::Instant>,
 }
 
 impl CaptureSlot {
-    fn new(snapshot: Snapshot, generation: u64, owner: isize, policy: u64) -> Self {
+    fn new(snapshot: Snapshot, generation: u64, owner: CaptureOwner, policy: u64) -> Self {
         let reading_since = (snapshot.status == CaptureStatus::Reading)
             .then(std::time::Instant::now);
         Self { snapshot, generation, owner, policy, reading_since }
@@ -132,7 +132,7 @@ pub struct ClipboardState {
 impl Default for ClipboardState {
     fn default() -> Self {
         Self {
-            snapshot: Arc::new(Mutex::new(CaptureSlot::new(Snapshot::empty(CaptureStatus::Waiting), 0, 0, 0))),
+            snapshot: Arc::new(Mutex::new(CaptureSlot::new(Snapshot::empty(CaptureStatus::Waiting), 0, CaptureOwner::default(), 0))),
             counters:Arc::new(Counters::default()),
             refresh: Arc::new(AtomicBool::new(true)),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -160,7 +160,7 @@ impl ClipboardState {
         self.refresh.store(true, Ordering::Release);
         // Immediately release the old payload and its read deadline.
         let status = if enabled { CaptureStatus::Reading } else { CaptureStatus::Paused };
-        *slot = CaptureSlot::new(Snapshot::empty(status), epoch, 0, 0);
+        *slot = CaptureSlot::new(Snapshot::empty(status), epoch, CaptureOwner::default(), 0);
         slot.reading_since = None;
     }
 
@@ -187,7 +187,7 @@ impl ClipboardState {
             return Snapshot::empty(CaptureStatus::Delayed);
         }
         if !same_known_sequence(slot.snapshot.sequence, live_sequence)
-            || slot.owner != owner()
+            || slot.owner != CaptureOwner::current()
             || sequence() != live_sequence
             || slot.policy != policy
         {
@@ -221,10 +221,10 @@ impl ClipboardState {
     fn publish(&self, value: Snapshot) {
         let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         let value = if self.enabled() { value } else { Snapshot::empty(CaptureStatus::Paused) };
-        *slot = CaptureSlot::new(value, self.generation(), owner(), 0);
+        *slot = CaptureSlot::new(value, self.generation(), CaptureOwner::current(), 0);
     }
 
-    fn publish_status(&self, status: CaptureStatus, generation: u64, captured_owner: isize, policy: u64) -> bool {
+    fn publish_status(&self, status: CaptureStatus, generation: u64, captured_owner: CaptureOwner, policy: u64) -> bool {
         let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if !self.enabled() || self.generation() != generation || self.refresh.load(Ordering::Acquire) {
             return false;
@@ -233,13 +233,13 @@ impl ClipboardState {
         true
     }
 
-    fn publish_capture(&self, value: Snapshot, generation: u64, captured_owner: isize, policy: u64) -> bool {
+    fn publish_capture(&self, value: Snapshot, generation: u64, captured_owner: CaptureOwner, policy: u64) -> bool {
         let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if !self.enabled()
             || self.generation() != generation
             || self.refresh.load(Ordering::Acquire)
             || !same_known_sequence(value.sequence, sequence())
-            || owner() != captured_owner
+            || CaptureOwner::current() != captured_owner
         {
             return false;
         }
@@ -260,7 +260,7 @@ impl ClipboardState {
         let events=crate::clipboard_listener::start();
         std::thread::spawn(move || {
             let mut last = None;
-            let mut last_owner=0;
+            let mut last_owner = CaptureOwner::default();
             let mut previous_capture=None;
             let mut last_policy=None;
             let mut retry = 0;
@@ -276,7 +276,8 @@ impl ClipboardState {
                 if state.enabled() {
                     if !was_enabled { observed_once = false; record_change = false; previous_capture=None; }
                     was_enabled = true;
-                    let seq = sequence();let clipboard_owner=owner();
+                    let seq = sequence();
+                    let clipboard_owner = CaptureOwner::current();
                     // Zero means Windows could not establish the clipboard sequence.
                     // Do not display unversioned content or record the first copy
                     // observed after access recovers as a known new copy.
@@ -321,17 +322,13 @@ impl ClipboardState {
                     if state.is_reading() {
                         // Delayed rendering itself can increment the sequence. Do not
                         // terminate a healthy render merely because it materialized data.
-                        let initial_owner = owner();
                         // Bind the worker's initial clipboard lock to the
                         // observation that created this recording ticket.
                         let Some(baseline) = CaptureBaseline::observe(last, last_owner) else {
                             notified = true;
                             continue;
                         };
-                        if initial_owner != last_owner {
-                            notified = true;
-                            continue;
-                        }
+                        let initial_owner = baseline.owner;
                         let stale=||crate::ensure_running(&app).is_err()||!state.enabled()||!baseline.owner_current()||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
                         let retain_history = record_change && history.enabled() && history.generation() == generation;
                         // The worker checks privacy after materializing supported formats
@@ -430,14 +427,15 @@ pub(crate) fn sequence() -> Option<u32> {
 #[cfg(not(windows))]
 pub(crate) fn sequence() -> Option<u32> { None }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct CaptureOwner {
     hwnd: isize,
     pid: Option<u32>,
 }
 
 impl CaptureOwner {
-    fn observe(hwnd: isize) -> Self {
+    fn current() -> Self {
+        let hwnd = owner();
         Self { hwnd, pid: crate::foreground::window_pid(hwnd) }
     }
 }
@@ -466,14 +464,14 @@ impl CaptureBaseline {
         self.valid() && sequence == Some(self.sequence) && owner == self.owner
     }
 
-    fn observe(sequence: Option<u32>, hwnd: isize) -> Option<Self> {
-        let baseline = Self { sequence: sequence?, owner: CaptureOwner::observe(hwnd) };
-        baseline.matches_initial(crate::clipboard::sequence(), CaptureOwner::observe(owner()))
+    fn observe(expected_sequence: Option<u32>, expected_owner: CaptureOwner) -> Option<Self> {
+        let baseline = Self { sequence: expected_sequence?, owner: expected_owner };
+        baseline.matches_initial(sequence(), CaptureOwner::current())
             .then_some(baseline)
     }
 
     fn owner_current(self) -> bool {
-        CaptureOwner::observe(owner()) == self.owner
+        CaptureOwner::current() == self.owner
     }
 }
 
@@ -623,7 +621,7 @@ pub(crate) fn read_bundle(
         // The helper may have been queued or started after another copy.
         // Check before requesting any format, including privacy markers,
         // because the requests themselves can advance the sequence.
-        if !baseline.matches_initial(sequence(), CaptureOwner::observe(owner())) {
+        if !baseline.matches_initial(sequence(), CaptureOwner::current()) {
             return Err(NativeCaptureError::Busy);
         }
         if excluded_owner(baseline.owner.hwnd, &name, excluded) {
@@ -815,16 +813,16 @@ mod tests {
         let state = ClipboardState::default();
         state.refresh.store(false, Ordering::Release);
         let epoch = state.generation();
-        assert!(state.publish_status(CaptureStatus::Reading, epoch, 0, 0));
+        assert!(state.publish_status(CaptureStatus::Reading, epoch, CaptureOwner::default(), 0));
         assert!(state.snapshot.lock().unwrap().reading_since.is_some());
         state.refresh();
         assert!(state.snapshot.lock().unwrap().reading_since.is_none());
-        assert!(!state.publish_status(CaptureStatus::Reading, epoch, 0, 0));
+        assert!(!state.publish_status(CaptureStatus::Reading, epoch, CaptureOwner::default(), 0));
         state.set_enabled(false);
         assert!(state.snapshot.lock().unwrap().reading_since.is_none());
         assert_eq!(state.snapshot().status, CaptureStatus::Paused);
         state.set_enabled(true);
-        assert!(!state.publish_status(CaptureStatus::Busy, epoch, 0, 0));
+        assert!(!state.publish_status(CaptureStatus::Busy, epoch, CaptureOwner::default(), 0));
         assert_eq!(state.snapshot().status, CaptureStatus::Reading);
     }
 
@@ -832,7 +830,7 @@ mod tests {
         let state=ClipboardState::default();state.publish(Snapshot::text("previous private payload".into()));
         let epoch=state.generation();state.refresh();
         assert_ne!(state.generation(),epoch);assert!(state.snapshot().text.is_empty());assert!(state.is_reading());
-        assert!(!state.publish_capture(Snapshot::text("late".into()),epoch,owner(),0));
+        assert!(!state.publish_capture(Snapshot::text("late".into()),epoch,CaptureOwner::current(),0));
         state.set_enabled(false);state.refresh();
         assert!(!state.is_reading());assert_eq!(state.snapshot().status,CaptureStatus::Paused);
     }
@@ -853,7 +851,7 @@ mod tests {
         let s=ClipboardState::default();let old=s.generation.load(Ordering::Acquire);
         s.set_enabled(false);s.set_enabled(true);s.refresh.store(false,Ordering::Release);
         let mut value=Snapshot::text("old".into());value.sequence=sequence();
-        assert!(!s.publish_capture(value,old,owner(),0));assert!(s.snapshot().text.is_empty());
+        assert!(!s.publish_capture(value,old,CaptureOwner::current(),0));assert!(s.snapshot().text.is_empty());
     }
     #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty(CaptureStatus::Ready),Some(42)).sequence,Some(42));}
     #[test] fn distinguishes_clipboard_source() {
@@ -867,7 +865,7 @@ impl ClipboardState{
     if !self.enabled(){return Err("Clipboard capture is paused".into());}
     let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
     if seq.is_none(){return Err("Clipboard sequence unavailable; retry".into());}
-    let baseline = CaptureBaseline::observe(seq, owner()).ok_or("Clipboard changed; retry")?;
+    let baseline = CaptureBaseline::observe(seq, CaptureOwner::current()).ok_or("Clipboard changed; retry")?;
     let stale=||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||!baseline.owner_current()||policy_changed();
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
     let (snapshot,bundle)=reader.read(baseline,false,excluded,true,&stale).map_err(|e|e.status().to_owned())?;
