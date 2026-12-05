@@ -1,12 +1,12 @@
 //! Persistent native clipboard worker: terminate on delayed rendering rather than
 //! abandoning a thread that might hold the Windows clipboard lock.
-use crate::{clipboard::{Snapshot,CaptureStatus,NativeCaptureError,CaptureBaseline},clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
+use crate::{clipboard::{Snapshot,CaptureStatus,NativeCaptureError,CaptureBaseline,CaptureMode},clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
 use serde::{Serialize,Deserialize};
 use std::io;
 const MAX_REQUEST:usize=32*1024;
 const MAX_RESPONSE:usize=MAX_IMAGE_INPUT+1024*1024;
 #[derive(Serialize,Deserialize)]
-struct Request{baseline:CaptureBaseline,rich:bool,image_only:bool,excluded:Vec<String>}
+struct Request{baseline:CaptureBaseline,mode:CaptureMode,excluded:Vec<String>}
 type Response=Result<(Snapshot,Bundle),NativeCaptureError>;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum ReadError{Busy,Timeout,Unavailable,Cancelled}
@@ -30,12 +30,12 @@ impl ReadError{
     pub fn status(self) -> &'static str { self.capture_status().label() }
 }
 fn valid_request(r:&Request)->bool{
-    r.baseline.valid()&&!(r.rich&&r.image_only)&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.trim().is_empty()&&v.trim()==v.as_str()&&v.len()<=260&&!v.contains(['\\','/'])&&!v.chars().any(char::is_control))
+    r.baseline.valid()&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.trim().is_empty()&&v.trim()==v.as_str()&&v.len()<=260&&!v.contains(['\\','/'])&&!v.chars().any(char::is_control))
 }
 pub fn serve()->io::Result<()>{
     worker_ipc::serve(MAX_REQUEST,MAX_RESPONSE,|r:Request|{
         if !valid_request(&r){return Err(worker_ipc::invalid());}
-        Ok(crate::clipboard::read_bundle(r.baseline,r.rich,&r.excluded,r.image_only))
+        Ok(crate::clipboard::read_bundle(r.baseline,r.mode,&r.excluded))
     })
 }
 #[derive(Default)]
@@ -45,18 +45,18 @@ pub struct Reader{
 }
 impl Reader{
     pub(crate) fn reset(&mut self){#[cfg(windows)]self.client.reset();}
-    pub fn read(&mut self,baseline:CaptureBaseline,rich:bool,excluded:&[String],image_only:bool,cancel:impl Fn()->bool)->Result<(Snapshot,Bundle),ReadError>{
+    pub fn read(&mut self,baseline:CaptureBaseline,mode:CaptureMode,excluded:&[String],cancel:impl Fn()->bool)->Result<(Snapshot,Bundle),ReadError>{
         if cancel(){return Err(ReadError::Cancelled);}
         #[cfg(windows)]{
-            let request=Request{baseline,rich,image_only,excluded:excluded.to_vec()};
+            let request=Request{baseline,mode,excluded:excluded.to_vec()};
             if !valid_request(&request){return Err(ReadError::Unavailable);}
             self.client.request_cancellable("--opensill-clipboard-worker",request,MAX_REQUEST,MAX_RESPONSE,
-                std::time::Duration::from_millis(if image_only{5000}else{2000}),cancel)
+                mode.timeout(),cancel)
                 .map_err(|e|match e{worker_ipc::TransportError::Timeout=>ReadError::Timeout,worker_ipc::TransportError::Cancelled=>ReadError::Cancelled,_=>ReadError::Unavailable})?
                 .map_err(ReadError::from)
         }
         #[cfg(not(windows))]{
-            crate::clipboard::read_bundle(baseline,rich,excluded,image_only).map_err(ReadError::from)
+            crate::clipboard::read_bundle(baseline,mode,excluded).map_err(ReadError::from)
         }
     }
 }
@@ -74,11 +74,25 @@ mod tests{
             assert_eq!(ReadError::from(decoded), expected);
         }
     }
-    #[test]fn invalid_modes_and_exclusions(){
+    #[test]
+    fn typed_modes_roundtrip_and_validate_exclusions() {
         let baseline = CaptureBaseline::test_baseline(42);
-        assert!(!valid_request(&Request{baseline,rich:true,image_only:true,excluded:vec![]}));
-        assert!(!valid_request(&Request{baseline,rich:false,image_only:false,excluded:vec!["bad\0name".into()]}));
-        assert!(valid_request(&Request{baseline,rich:true,image_only:false,excluded:vec!["keepass.exe".into()]}));
-        assert!(!valid_request(&Request{baseline:CaptureBaseline::test_baseline(0),rich:false,image_only:false,excluded:vec![]}));
+        for mode in [CaptureMode::Preview, CaptureMode::History, CaptureMode::Image] {
+            let request = Request { baseline, mode, excluded: vec!["keepass.exe".into()] };
+            assert!(valid_request(&request));
+            let bytes = bincode::serialize(&request).unwrap();
+            let decoded: Request = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(decoded.mode, mode);
+            assert!(valid_request(&decoded));
+        }
+        assert!(!valid_request(&Request {
+            baseline, mode: CaptureMode::Preview, excluded: vec!["bad\0name".into()],
+        }));
+        assert!(!valid_request(&Request {
+            baseline: CaptureBaseline::test_baseline(0), mode: CaptureMode::Image, excluded: vec![],
+        }));
+        assert_eq!(CaptureMode::Preview.timeout(), std::time::Duration::from_secs(2));
+        assert_eq!(CaptureMode::History.timeout(), std::time::Duration::from_secs(2));
+        assert_eq!(CaptureMode::Image.timeout(), std::time::Duration::from_secs(5));
     }
 }

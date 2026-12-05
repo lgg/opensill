@@ -5,14 +5,42 @@ use crate::clipboard_formats::{Bundle, Format, Part, MAX_PAYLOAD};
 use opensill_core::{ContextKind, actions::InputSource};
 use serde::{Deserialize, Serialize};
 
-fn retain_format(format: &Format, rich: bool, image_only: bool, bundle: &Bundle) -> bool {
-    if image_only {
+/// Capture retention is independent of the privacy materialization pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum CaptureMode {
+    Preview,
+    History,
+    Image,
+}
+
+impl CaptureMode {
+    pub(crate) fn for_history(retain: bool) -> Self {
+        if retain { Self::History } else { Self::Preview }
+    }
+
+    fn budget(self) -> usize {
+        match self {
+            Self::Image => crate::clipboard_formats::MAX_IMAGE_INPUT,
+            Self::Preview | Self::History => MAX_PAYLOAD,
+        }
+    }
+
+    pub(crate) fn timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Image => 5,
+            Self::Preview | Self::History => 2,
+        })
+    }
+}
+
+fn retain_format(format: &Format, mode: CaptureMode, bundle: &Bundle) -> bool {
+    if mode == CaptureMode::Image {
         return matches!(format, Format::Png | Format::DibV5 | Format::Dib);
     }
     if matches!(format, Format::Text | Format::Files) {
         return true;
     }
-    if !rich {
+    if mode != CaptureMode::History {
         return false;
     }
     // Still materialize alternate image formats, but retain only the preferred
@@ -46,16 +74,15 @@ fn materialize_formats(
 // bundle when privacy checks fail, even if text has already been read.
 fn capture_parts(
     formats: impl IntoIterator<Item = (Format, u32)>,
-    rich: bool,
-    image_only: bool,
+    mode: CaptureMode,
     mut read: impl FnMut(u32, usize) -> Result<Option<Vec<u8>>, ()>,
     mut private: impl FnMut() -> Result<bool, ()>,
 ) -> Result<Option<Bundle>, ()> {
     let mut bundle = Bundle::default();
-    let mut remaining = if image_only { crate::clipboard_formats::MAX_IMAGE_INPUT } else { MAX_PAYLOAD };
+    let mut remaining = mode.budget();
     if private()? { return Ok(None); }
     for (format, id) in formats {
-        let retained = retain_format(&format, rich, image_only, &bundle);
+        let retained = retain_format(&format, mode, &bundle);
         let limit = if !retained { 0 } else if matches!(format, Format::Text | Format::Files) { remaining.min(256*1024) } else { remaining };
         let payload = read(id, limit)?;
         // Delayed rendering may introduce a privacy marker even when we
@@ -89,9 +116,8 @@ pub(crate) enum NativeCaptureError {
 #[cfg(windows)]
 pub(crate) fn read_bundle(
     baseline: CaptureBaseline,
-    rich: bool,
+    mode: CaptureMode,
     excluded: &[String],
-    image_only: bool,
 ) -> Result<(Snapshot, Bundle), NativeCaptureError> {
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
@@ -147,7 +173,7 @@ pub(crate) fn read_bundle(
             return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private), sequence()), Bundle::default()));
         }
         let materialized_sequence = sequence().ok_or(NativeCaptureError::Busy)?;
-        bundle = match capture_parts(formats, rich, image_only, read, private).map_err(|_| NativeCaptureError::Unavailable)? {
+        bundle = match capture_parts(formats, mode, read, private).map_err(|_| NativeCaptureError::Unavailable)? {
             Some(parts) => parts,
             None => return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),Bundle::default())),
         };
@@ -158,7 +184,7 @@ pub(crate) fn read_bundle(
         captured_sequence=sequence();
         if captured_sequence != Some(materialized_sequence) { return Err(NativeCaptureError::Busy); }
     } // no database, decoding or UI while holding clipboard
-    if image_only{let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
+    if mode == CaptureMode::Image {let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{CaptureStatus::Image}else{CaptureStatus::UnsupportedFormat});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     // A malformed text or file-drop format must not suppress other valid formats.
     bundle.parts.retain(|p|match p.format{
@@ -179,7 +205,7 @@ pub(crate) fn read_bundle(
     Ok((with_sequence(snapshot,captured_sequence),bundle))
 }
 #[cfg(not(windows))]
-pub(crate) fn read_bundle(_:CaptureBaseline,_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
+pub(crate) fn read_bundle(_:CaptureBaseline,_:CaptureMode,_:&[String])->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
 
 // If a non-null owner cannot be identified, do not bypass the configured
 // application exclusions. A null owner (e.g. closed source) has no identity
@@ -280,15 +306,15 @@ mod capture_tests {
     fn capture_retention_is_separate_from_format_materialization() {
         let empty = Bundle::default();
         for format in [Format::Html, Format::Rtf, Format::Png, Format::DibV5, Format::Dib] {
-            assert!(!retain_format(&format, false, false, &empty));
-            assert!(retain_format(&format, true, false, &empty));
+            assert!(!retain_format(&format, CaptureMode::Preview, &empty));
+            assert!(retain_format(&format, CaptureMode::History, &empty));
         }
-        assert!(retain_format(&Format::Text, false, false, &empty));
-        assert!(retain_format(&Format::Files, false, false, &empty));
+        assert!(retain_format(&Format::Text, CaptureMode::Preview, &empty));
+        assert!(retain_format(&Format::Files, CaptureMode::Preview, &empty));
         let png = Bundle { parts: vec![Part { format: Format::Png, bytes: vec![1] }] };
-        assert!(!retain_format(&Format::Dib, true, false, &png));
-        assert!(retain_format(&Format::Dib, false, true, &png));
-        assert!(!retain_format(&Format::Text, false, true, &png));
+        assert!(!retain_format(&Format::Dib, CaptureMode::History, &png));
+        assert!(retain_format(&Format::Dib, CaptureMode::Image, &png));
+        assert!(!retain_format(&Format::Text, CaptureMode::Image, &png));
     }
 
     #[test]
@@ -320,7 +346,7 @@ mod capture_tests {
         for rich in [false, true] {
             let private = Cell::new(false);
             let calls = Cell::new(0);
-            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], rich, false, |id, limit| {
+            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], CaptureMode::for_history(rich), |id, limit| {
                 calls.set(calls.get() + 1);
                 if id == 1 { return Ok(Some(vec![65, 0, 0, 0])); }
                 assert_eq!(limit > 0, rich);
@@ -335,12 +361,12 @@ mod capture_tests {
     #[test]
     fn unreadable_later_format_or_privacy_marker_never_returns_partial_data() {
         for rich in [false, true] {
-            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], rich, false, |id, _| {
+            let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], CaptureMode::for_history(rich), |id, _| {
                 if id == 1 { Ok(Some(vec![65, 0, 0, 0])) } else { Err(()) }
             }, || Ok(false));
             assert!(result.is_err());
             let checks = std::cell::Cell::new(0);
-            let result = capture_parts([(Format::Text, 1)], rich, false, |_, _| Ok(Some(vec![65, 0, 0, 0])), || {
+            let result = capture_parts([(Format::Text, 1)], CaptureMode::for_history(rich), |_, _| Ok(Some(vec![65, 0, 0, 0])), || {
                 checks.set(checks.get() + 1);
                 if checks.get() >= 2 { Err(()) } else { Ok(false) }
             });
@@ -351,7 +377,7 @@ mod capture_tests {
     #[test]
     fn clean_capture_materializes_unretained_formats_without_retaining_them() {
         let checks = std::cell::Cell::new(0);
-        let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], false, false, |id, limit| {
+        let result = capture_parts([(Format::Text, 1), (Format::Html, 2)], CaptureMode::Preview, |id, limit| {
             checks.set(checks.get() + 1);
             if id == 1 { Ok(Some(vec![65, 0, 0, 0])) }
             else { assert_eq!(limit, 0); Ok(None) }

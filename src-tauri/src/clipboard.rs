@@ -5,7 +5,7 @@ use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::Bundle;
 #[path = "clipboard_capture.rs"]
 mod native_capture;
-pub(crate) use native_capture::{NativeCaptureError, read_bundle};
+pub(crate) use native_capture::{CaptureMode, NativeCaptureError, read_bundle};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -337,7 +337,7 @@ impl ClipboardState {
                         // The worker checks privacy after materializing supported formats
                         // in one clipboard lock. No preliminary content is published.
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
-                            baseline, retain_history, &prefs.excluded_apps, false, &stale);
+                            baseline, CaptureMode::for_history(retain_history), &prefs.excluded_apps, &stale);
                         match result {
                             Ok((value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
@@ -643,7 +643,7 @@ impl ClipboardState {
             || !baseline.matches_initial(sequence(), CaptureOwner::current())
             || policy_changed();
         let mut reader = self.reader.try_lock().map_err(|_| "Clipboard reader busy; retry")?;
-        let (snapshot, bundle) = reader.read(baseline, false, excluded, true, &stale)
+        let (snapshot, bundle) = reader.read(baseline, CaptureMode::Image, excluded, &stale)
             .map_err(|e| e.status().to_owned())?;
         if stale() {
             return Err("Clipboard capture changed; retry".into());
