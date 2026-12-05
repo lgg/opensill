@@ -321,18 +321,23 @@ impl ClipboardState {
                     if state.is_reading() {
                         // Delayed rendering itself can increment the sequence. Do not
                         // terminate a healthy render merely because it materialized data.
-                        let initial_owner=owner();
-                        // Start the read against the observation that created its
-                        // recording ticket, not a different owner/copy.
-                        if initial_owner!=last_owner||sequence()!=last{
-                            notified=true;continue;
+                        let initial_owner = owner();
+                        // Bind the worker's initial clipboard lock to the
+                        // observation that created this recording ticket.
+                        let Some(baseline) = CaptureBaseline::observe(last, last_owner) else {
+                            notified = true;
+                            continue;
+                        };
+                        if initial_owner != last_owner {
+                            notified = true;
+                            continue;
                         }
-                        let stale=||crate::ensure_running(&app).is_err()||!state.enabled()||owner()!=initial_owner||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
+                        let stale=||crate::ensure_running(&app).is_err()||!state.enabled()||!baseline.owner_current()||state.refresh.load(Ordering::Acquire)||state.generation.load(Ordering::Acquire)!=capture_generation||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
                         let retain_history = record_change && history.enabled() && history.generation() == generation;
                         // The worker checks privacy after materializing supported formats
                         // in one clipboard lock. No preliminary content is published.
                         let result=state.reader.lock().unwrap_or_else(|e|e.into_inner()).read(
-                            retain_history,&prefs.excluded_apps,false,&stale);
+                            baseline, retain_history, &prefs.excluded_apps, false, &stale);
                         match result {
                             Ok((value,bundle)) => {
                                 state.counters.reads.fetch_add(1,Ordering::Relaxed);
@@ -424,6 +429,53 @@ pub(crate) fn sequence() -> Option<u32> {
 }
 #[cfg(not(windows))]
 pub(crate) fn sequence() -> Option<u32> { None }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct CaptureOwner {
+    hwnd: isize,
+    pid: Option<u32>,
+}
+
+impl CaptureOwner {
+    fn observe(hwnd: isize) -> Self {
+        Self { hwnd, pid: crate::foreground::window_pid(hwnd) }
+    }
+}
+
+/// Internal worker baseline. A new copy from the same owner must not be
+/// mistaken for a sequence increment caused by rendering the reviewed copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CaptureBaseline {
+    sequence: u32,
+    owner: CaptureOwner,
+}
+
+impl CaptureBaseline {
+    #[cfg(test)]
+    pub(crate) fn test_baseline(sequence: u32) -> Self {
+        Self { sequence, owner: CaptureOwner { hwnd: 0, pid: None } }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.sequence != 0
+            && self.owner.pid != Some(0)
+            && (self.owner.hwnd != 0 || self.owner.pid.is_none())
+    }
+
+    fn matches_initial(self, sequence: Option<u32>, owner: CaptureOwner) -> bool {
+        self.valid() && sequence == Some(self.sequence) && owner == self.owner
+    }
+
+    fn observe(sequence: Option<u32>, hwnd: isize) -> Option<Self> {
+        let baseline = Self { sequence: sequence?, owner: CaptureOwner::observe(hwnd) };
+        baseline.matches_initial(crate::clipboard::sequence(), CaptureOwner::observe(owner()))
+            .then_some(baseline)
+    }
+
+    fn owner_current(self) -> bool {
+        CaptureOwner::observe(owner()) == self.owner
+    }
+}
 
 /// A clipboard version includes its owner because delayed rendering can
 /// postpone sequence-number changes. Encode the HWND as hex to avoid loss
@@ -527,6 +579,7 @@ pub(crate) enum NativeCaptureError {
 
 #[cfg(windows)]
 pub(crate) fn read_bundle(
+    baseline: CaptureBaseline,
     rich: bool,
     excluded: &[String],
     image_only: bool,
@@ -558,8 +611,7 @@ pub(crate) fn read_bundle(
     let kinds=[Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib];
     let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
     let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
-    let owner=unsafe{GetClipboardOwner()};
-    let name=crate::foreground::window_executable(owner as isize);
+    let name = baseline.owner.pid.map(crate::foreground::process_executable).unwrap_or_default();
     let mut bundle=Bundle::default();
     let image_available;
     let captured_sequence;
@@ -568,14 +620,18 @@ pub(crate) fn read_bundle(
             return Err(NativeCaptureError::Busy);
         }
         let _lock=Lock;
+        // The helper may have been queued or started after another copy.
+        // Check before requesting any format, including privacy markers,
+        // because the requests themselves can advance the sequence.
+        if !baseline.matches_initial(sequence(), CaptureOwner::observe(owner())) {
+            return Err(NativeCaptureError::Busy);
+        }
+        if excluded_owner(baseline.owner.hwnd, &name, excluded) {
+            return Ok((with_sequence(Snapshot::empty(CaptureStatus::Excluded), sequence()), bundle));
+        }
         if private().map_err(|_| NativeCaptureError::Unavailable)? {
             return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private), sequence()), bundle));
         }
-        // Reject changes between the process lookup and opening the clipboard.
-        if unsafe { GetClipboardOwner() } != owner {
-            return Err(NativeCaptureError::Busy);
-        }
-        if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty(CaptureStatus::Excluded),sequence()),bundle));}
         if !materialize_formats(&formats,
             |id| unsafe { IsClipboardFormatAvailable(id) } != 0,
             |id| read(id, 0).map(|_| ()), &private).map_err(|_| NativeCaptureError::Unavailable)? {
@@ -586,7 +642,7 @@ pub(crate) fn read_bundle(
             Some(parts) => parts,
             None => return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),Bundle::default())),
         };
-        if unsafe { GetClipboardOwner() } != owner {
+        if !baseline.owner_current() {
             return Err(NativeCaptureError::Busy);
         }
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
@@ -615,7 +671,7 @@ pub(crate) fn read_bundle(
 }
 fn with_sequence(mut snapshot:Snapshot,sequence:Option<u32>)->Snapshot{snapshot.sequence=sequence;snapshot}
 #[cfg(not(windows))]
-pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
+pub(crate) fn read_bundle(_:CaptureBaseline,_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,10 +867,10 @@ impl ClipboardState{
     if !self.enabled(){return Err("Clipboard capture is paused".into());}
     let generation=self.generation.load(Ordering::Acquire);let seq=sequence();
     if seq.is_none(){return Err("Clipboard sequence unavailable; retry".into());}
-    let captured_owner=owner();
-    let stale=||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||owner()!=captured_owner||policy_changed();
+    let baseline = CaptureBaseline::observe(seq, owner()).ok_or("Clipboard changed; retry")?;
+    let stale=||!self.enabled()||self.generation.load(Ordering::Acquire)!=generation||sequence()!=seq||!baseline.owner_current()||policy_changed();
     let mut reader=self.reader.try_lock().map_err(|_|"Clipboard reader busy; retry")?;
-    let (snapshot,bundle)=reader.read(false,excluded,true,&stale).map_err(|e|e.status().to_owned())?;
+    let (snapshot,bundle)=reader.read(baseline,false,excluded,true,&stale).map_err(|e|e.status().to_owned())?;
     if stale(){return Err("Clipboard capture changed; retry".into());}
     if snapshot.sequence!=seq||!snapshot.image_available||bundle.parts.is_empty(){return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());}
     Ok(bundle)
@@ -914,6 +970,21 @@ mod privacy_tests{
 #[cfg(test)]
 mod output_version_tests{
     use super::*;
+    #[test]
+    fn native_capture_baseline_rejects_new_copy_and_reused_hwnd_before_rendering() {
+        let owner = CaptureOwner { hwnd: 123, pid: Some(42) };
+        let baseline = CaptureBaseline { sequence: 10, owner };
+        assert!(baseline.matches_initial(Some(10), owner));
+        assert!(!baseline.matches_initial(Some(11), owner));
+        assert!(!baseline.matches_initial(None, owner));
+        assert!(!baseline.matches_initial(Some(10), CaptureOwner { hwnd: 123, pid: Some(43) }));
+        assert!(!baseline.matches_initial(Some(10), CaptureOwner { hwnd: 124, pid: Some(42) }));
+        let zero = CaptureBaseline { sequence: 0, owner };
+        assert!(!zero.valid());
+        let bytes = bincode::serialize(&baseline).unwrap();
+        assert_eq!(bincode::deserialize::<CaptureBaseline>(&bytes).unwrap(), baseline);
+    }
+
     #[test]fn clipboard_output_baseline_requires_exact_owner_sequence_and_native_input(){
         let first=Version{sequence:42,owner:"ab".into()};let changed=Version{sequence:42,owner:"cd".into()};
         let mut snapshot=Snapshot::empty(CaptureStatus::Ready);snapshot.sequence=Some(42);

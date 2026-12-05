@@ -238,15 +238,15 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     if current_epochs!=epochs||app.state::<Preferences>().shared().1!=revision{profile.show_context=false;}
     let snapshot=if !profile.show_context{Snapshot::empty(crate::clipboard::CaptureStatus::Changed)}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable,window.label(),epochs);
-    let mut snapshot = Some(snapshot);
-    let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
-        let snapshot = snapshot.take().expect("context snapshot is present");
+    let (context, retained_snapshot) = if known_context.as_deref() == Some(context_stamp.as_str()) {
+        (None, Some(snapshot))
+    } else {
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
         let call_control=if still_usable&&profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
         let builtins=if profile.show_context{opensill_core::builtins::plan_with_shortener(opensill_core::builtins::Input{text:&snapshot.text,kind:snapshot.kind,files:&snapshot.files,image:snapshot.image_available,executable:&executable,languages:&languages,disabled:&prefs.disabled_builtin_groups},prefs.shortener)}else{Vec::new()};
         let view=SnapshotView::new(&snapshot,profile.show_context&&profile.show_preview);
-        Some(ContextData{snapshot,view,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable&&profile.show_quick_apps{crate::desktop::labels(&prefs)}else{Vec::new()}})
+        (Some(ContextData{snapshot,view,executable,target_token,actions,builtins,call_control,quick_apps:if still_usable&&profile.show_quick_apps{crate::desktop::labels(&prefs)}else{Vec::new()}}), None)
     };
     let metrics=(still_usable&&profile.show_metrics).then(||app.state::<crate::desktop::Desktop>().metrics()).flatten();
     let countdown=(still_usable&&profile.show_countdown).then(||app.state::<crate::timer::Countdown>().status());
@@ -268,7 +268,7 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     } else {
         // The snapshot is owned by either the returned context or the
         // unchanged-stamp branch, never copied just for the final check.
-        let reviewed = result.context.as_ref().map(|data| &data.snapshot).or(snapshot.as_ref());
+        let reviewed = result.context.as_ref().map(|data| &data.snapshot).or(retained_snapshot.as_ref());
         reviewed.is_some_and(|reviewed| snapshot_still_current(true, reviewed, || {
             if same {
                 read_selection().unwrap_or_else(|| clipboard.current(policy))
