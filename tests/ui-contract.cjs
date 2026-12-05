@@ -9,7 +9,7 @@ function assertionCounter(){
 function contract(main,pages,builtins){
  const match=main.match(/generate_handler!\[(.*?)\]/s);
  ensure(match,"Rust invoke handler missing");
- const handlers=new Set(match[1].split(",").map(x=>x.trim().split("::").pop()));
+ const handlers=new Set(match[1].split(",").map(x=>x.trim()).filter(Boolean).map(x=>x.split("::").pop()));
  let commands=0,ids=0;
  for(const [name,{js,html}] of Object.entries(pages)){
    new Function(js);
@@ -19,10 +19,14 @@ function contract(main,pages,builtins){
    for(const m of js.matchAll(/invoke\("([a-z_]+)"/g)){ensure(handlers.has(m[1]),name+": missing Rust command "+m[1]);commands++;}
  }
  if(builtins&&pages.app){
-   const enumBody=builtins.match(/pub enum Id\{([^}]+)\}/)[1];
-   const expected=enumBody.split(",").map(s=>s.trim());
+   const enumMatch=builtins.match(/pub\s+enum\s+Id\s*\{([^}]+)\}/);
+   ensure(enumMatch,"Rust built-in ID enum missing");
+   const expected=enumMatch[1].split(",").map(s=>s.trim()).filter(Boolean);
+   ensure(expected.length>0&&expected.every(id=>/^\w+$/.test(id)),"Unsupported built-in ID enum");
    ensure(pages.app.js.includes('invoke("run_builtin"'),"missing native built-in IPC");
-   const dispatch=main.slice(main.indexOf("async fn run_builtin("),main.indexOf("\nfn open_browser("));
+   const start=main.indexOf("async fn run_builtin("),end=main.indexOf("\nfn open_browser(",start);
+   ensure(start>=0&&end>start,"Rust built-in dispatch missing");
+   const dispatch=main.slice(start,end);
    for(const id of expected)ensure(new RegExp("\\bId::"+id+"\\b").test(dispatch),"missing native built-in dispatch: "+id);
    // The panel now requires an explicit nonempty acknowledgement. Catch
    // the former native utility-open branches returning an empty string.
@@ -130,7 +134,11 @@ function backendContractSelfTest(){
   let failed=false;try{backendContract(sources,page(js));}catch(_){failed=true;}ensure(failed,"invalid IPC accepted: "+js);
  }
  let failed=false;try{backendContract({main:"generate_handler![missing]"},{});}catch(_){failed=true;}ensure(failed,"missing annotated definition accepted");
- return 5;
+ const formatted={main:"#[tauri::command]\nasync fn run_builtin(\n    id: String,\n) {}\nfn open_browser() {}\ngenerate_handler![\n    run_builtin,\n]"};
+ ensure(backendContract(formatted,page('invoke("run_builtin",{id:"copy"})')).registered===1,"formatted handler rejected");
+ const main=formatted.main.replace(") {}",") { let _ = Id::Copy; }");
+ ensure(contract(main,{app:{js:'invoke("run_builtin",{id:"copy"})',html:""}},"pub enum Id {\n    Copy,\n}").handlers===1,"formatted built-in enum or handler rejected");
+ return 7;
 }
 // Preserve registration order for multiple listeners. The old mock silently
 // replaced the first listener when a second was registered on the same event.
