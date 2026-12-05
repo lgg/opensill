@@ -163,7 +163,7 @@ impl SelectionState{
                                     kind: opensill_core::classify(&text), text,
                                     status: crate::clipboard::CaptureStatus::Ready,
                                     source: opensill_core::actions::InputSource::Selection,
-                                    files: Vec::new(), image_available: false, sequence: None,
+                                    files: Vec::new(), image_available: false, sequence: None, capture_owner: None,
                                 };
                                 state.publish(id, epoch, policy, value);
                             } else {
@@ -224,9 +224,9 @@ mod tests{
     #[test]fn old_generation_cannot_publish_after_resume(){
         let s=SelectionState::default();let id=Target{hwnd:1,pid:2};let generation=s.generation();
         s.set_enabled(false);s.set_enabled(true);
-        s.publish(id,generation,0,Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None});
+        s.publish(id,generation,0,Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None,capture_owner:None});
         assert!(s.slot.lock().unwrap().value.is_none());
-        s.publish(id,s.generation(),0,Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None});
+        s.publish(id,s.generation(),0,Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None,capture_owner:None});
         assert!(s.slot.lock().unwrap().value.is_some());
         assert_eq!(s.status(), "ready");
         s.clear(generation, SelectionStatus::Timeout);

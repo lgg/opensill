@@ -266,13 +266,14 @@ pub(crate) async fn explorer_paths(app:AppHandle,window:tauri::WebviewWindow,tar
         Ok(())
     }).await.map_err(|e|e.to_string())?
 }
-pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<(),String>{
+pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<(),String>{
     let lease=app.state::<SelectedPaths>().busy.acquire()?;
     let revision=app.state::<SelectedPaths>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     let clipboard=app.state::<crate::clipboard::ClipboardState>();
     let policy=app.state::<crate::settings::Preferences>().shared().0.capture_policy();
-    let paths=clipboard.checked_current(expected_sequence,policy)?.files;
+    clipboard.checked_current(&expected,policy)?;
+    let paths=expected.files.clone();
     if paths.is_empty(){return Err("No current clipboard files".into());}
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
@@ -281,7 +282,7 @@ pub(crate) async fn clipboard_paths(app:AppHandle,window:tauri::WebviewWindow,ex
         let paths:Vec<_>=paths.into_iter().take(100).map(PathBuf::from).filter(|p|crate::local_path::canonical_local(p).is_ok_and(|actual| actual.is_file() || actual.is_dir())).collect();
         if paths.is_empty(){return Err("No existing local clipboard items".into());}
         review.check(&app,&window)?;
-        app.state::<crate::clipboard::ClipboardState>().checked_current(expected_sequence,policy)?;
+        app.state::<crate::clipboard::ClipboardState>().checked_current(&expected,policy)?;
         app.state::<SelectedPaths>().replace_at(ExplorerContext{folder:None,paths,total},revision)?;
         if let Err(e)=show_paths(&app,monitor){app.state::<SelectedPaths>().clear();return Err(e);}
         Ok(())

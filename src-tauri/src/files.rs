@@ -757,7 +757,7 @@ pub(crate) fn open_reviewed_images(
 fn is_image(p:&Path)->bool{
     local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
 }
-pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<bool,String>{
+pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<bool,String>{
     let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
@@ -769,31 +769,34 @@ pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,pat
         if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
         if !approve_image_replacement(&app,revision)?{return Ok(false);}
         review.check(&app,&window)?;
-        if expected_sequence.is_some()&&crate::clipboard::sequence()!=expected_sequence{return Err("Clipboard changed; select the images again".into());}
+        if expected.source == opensill_core::actions::InputSource::Clipboard {
+            let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
+            app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
+        }
         if paths.iter().any(|p|!is_image(p)){return Err("Image selection changed; choose again".into());}
         app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
         Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
-fn clipboard_png(app:&AppHandle,expected_sequence:Option<u32>)->Result<Vec<u8>,String>{
+fn clipboard_png(app:&AppHandle,expected:&crate::clipboard::Snapshot)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
     let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
     let changed=||app.state::<crate::settings::Preferences>().shared().0.capture_policy()!=policy;
-    if !state.enabled()||!state.checked_current(expected_sequence,policy)?.image_available{return Err("No allowed clipboard image detected".into());}
-    let sequence=expected_sequence;
-    if crate::clipboard::sequence()!=sequence{return Err("Clipboard changed; retry".into());}
-    let bundle=state.image_parts(expected_sequence, policy, &prefs.excluded_apps, &changed)?;
-    if crate::clipboard::sequence()!=sequence||!state.enabled()||changed(){return Err("Clipboard changed; retry".into());}
+    if !expected.image_available { return Err("No allowed clipboard image detected".into()); }
+    state.checked_current(expected, policy)?;
+    let bundle = state.image_parts(expected, policy, &prefs.excluded_apps, &changed)?;
+    state.checked_current(expected, policy)?;
+    if changed() { return Err("Clipboard changed; retry".into()); }
     let image=crate::clipboard_formats::decode_first_image(&bundle)?;
     images::encode(&image,"png",100)
 }
-pub(crate) async fn save_clipboard_image(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<Option<String>,String>{
+pub(crate) async fn save_clipboard_image(app:AppHandle,window:tauri::WebviewWindow,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<Option<String>,String>{
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         review.check(&app,&window)?;
-        let data=clipboard_png(&app,expected_sequence)?;
+        let data=clipboard_png(&app,&expected)?;
         review.check(&app,&window)?;
         let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
         let folder=folder.into_path().map_err(|e|e.to_string())?;
@@ -801,21 +804,22 @@ pub(crate) async fn save_clipboard_image(app:AppHandle,window:tauri::WebviewWind
         Ok(Some(write_new_checked(&folder,"Clipboard-opensill","png",&data,||review.check(&app,&window))?))
     }).await.map_err(|e|e.to_string())?
 }
-pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected_sequence:Option<u32>,review:crate::actions::ReviewGuard)->Result<bool,String>{
+pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<bool,String>{
     let lease=app.state::<Files>().1.acquire()?;
     let revision=app.state::<Files>().revision()?;
     let monitor=crate::utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         review.check(&app,&window)?;
-        let data=clipboard_png(&app,expected_sequence)?;
+        let data=clipboard_png(&app,&expected)?;
         let temp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
         // In-flight OCR/convert tasks retain an Arc to the temporary input.
         if !approve_image_replacement(&app,revision)?{return Ok(false);}
         review.check(&app,&window)?;
-        if crate::clipboard::sequence()!=expected_sequence{return Err("Clipboard changed; select the image again".into());}
+        let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
+        app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
         app.state::<Files>().replace_at(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()},Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
         Ok(true)

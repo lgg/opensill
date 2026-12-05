@@ -91,13 +91,15 @@ pub struct Snapshot {
     pub files: Vec<String>,
     pub image_available: bool,
     #[serde(default)] pub sequence:Option<u32>,
+    // Host-only identity; neither worker IPC nor the UI receives it.
+    #[serde(skip)] pub(crate) capture_owner: Option<CaptureOwner>,
 }
 impl Snapshot {
     pub(crate) fn empty(status: CaptureStatus) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None }
+        Self { text: String::new(), kind: ContextKind::Empty, status, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None,capture_owner:None }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: CaptureStatus::Ready, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None }
+        Self { kind: classify(&text), text, status: CaptureStatus::Ready, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None,capture_owner:None }
     }
 }
 #[derive(Default)]
@@ -116,7 +118,8 @@ struct CaptureSlot {
 }
 
 impl CaptureSlot {
-    fn new(snapshot: Snapshot, generation: u64, owner: CaptureOwner, policy: u64) -> Self {
+    fn new(mut snapshot: Snapshot, generation: u64, owner: CaptureOwner, policy: u64) -> Self {
+        snapshot.capture_owner = (snapshot.source == InputSource::Clipboard && snapshot.sequence.is_some()).then_some(owner);
         let reading_since = (snapshot.status == CaptureStatus::Reading)
             .then(std::time::Instant::now);
         Self { snapshot, generation, owner, policy, reading_since }
@@ -199,10 +202,14 @@ impl ClipboardState {
         // Clone only after all cheap freshness checks have succeeded.
         slot.snapshot.clone()
     }
-    pub(crate) fn checked_current(&self,expected:Option<u32>,policy:u64)->Result<Snapshot,String>{
-        let current=self.current(policy);
-        if expected.is_none()||current.sequence!=expected||sequence()!=expected{return Err("Clipboard changed. Refresh the panel and retry.".into());}
-        Ok(current)
+    pub(crate) fn checked_current(&self, expected: &Snapshot, policy: u64) -> Result<(), String> {
+        let current = self.current(policy);
+        if !matches_reviewed_capture(expected, &current)
+            || sequence() != expected.sequence
+            || expected.capture_owner != Some(CaptureOwner::current()) {
+            return Err("Clipboard changed. Refresh the panel and retry.".into());
+        }
+        Ok(())
     }
     pub fn enabled(&self) -> bool { self.enabled.load(Ordering::Acquire) }
     pub(crate) fn generation(&self)->u64{self.generation.load(Ordering::Acquire)}
@@ -421,6 +428,13 @@ fn should_observe(
     force || policy_changed || changed || recovery_due || (notified && failures == 0)
 }
 
+fn matches_reviewed_capture(expected: &Snapshot, current: &Snapshot) -> bool {
+    expected.source == InputSource::Clipboard
+        && expected.sequence.is_some()
+        && expected.capture_owner.is_some()
+        && expected == current
+}
+
 fn history_eligible(snapshot: &Snapshot) -> bool {
     snapshot.sequence.is_some()
         && snapshot.status.recordable()
@@ -444,8 +458,8 @@ pub(crate) fn sequence() -> Option<u32> {
 #[cfg(not(windows))]
 pub(crate) fn sequence() -> Option<u32> { None }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct CaptureOwner {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct CaptureOwner {
     hwnd: isize,
     pid: Option<u32>,
 }
@@ -492,9 +506,9 @@ impl CaptureBaseline {
     }
 }
 
-/// A clipboard version includes its owner because delayed rendering can
-/// postpone sequence-number changes. Encode the HWND as hex to avoid loss
-/// of pointer-sized values at the JavaScript IPC boundary.
+/// The opaque owner token includes HWND and PID because delayed rendering
+/// can postpone sequence increments and Windows can reuse window handles.
+/// Keep the token a string to preserve the JavaScript IPC contract.
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct Version{pub sequence:u32,pub owner:String}
 /// Never replace a newer clipboard item with an asynchronous action result.
@@ -502,13 +516,26 @@ pub struct Version{pub sequence:u32,pub owner:String}
 /// does not authorize input. A native clipboard snapshot must agree too.
 pub(crate) fn reviewed_output_version(snapshot:&Snapshot,expected:Option<Version>,before:Option<&Version>,after:Option<&Version>)->Option<Version>{
     expected.filter(|v|v.sequence!=0&&before==Some(v)&&after==Some(v)
-        &&(snapshot.source!=InputSource::Clipboard||snapshot.sequence==Some(v.sequence)))
+        && (snapshot.source != InputSource::Clipboard
+            || snapshot.capture_owner.and_then(|owner| version_for_owner(snapshot.sequence?, owner)).as_ref() == Some(v)))
 }
-pub(crate) fn version()->Option<Version>{
-    let seq=sequence()?;
-    let hwnd=owner();
-    if sequence()!=Some(seq)||owner()!=hwnd{return None;}
-    Some(Version{sequence:seq,owner:format!("{:x}",hwnd as usize)})
+fn version_for_owner(sequence: u32, owner: CaptureOwner) -> Option<Version> {
+    if sequence == 0 || (owner.hwnd != 0 && owner.pid.is_none()) {
+        return None;
+    }
+    Some(Version {
+        sequence,
+        owner: format!("{:x}:{:x}", owner.hwnd as usize, owner.pid.unwrap_or(0)),
+    })
+}
+
+pub(crate) fn version() -> Option<Version> {
+    let seq = sequence()?;
+    let owner = CaptureOwner::current();
+    if sequence() != Some(seq) || CaptureOwner::current() != owner {
+        return None;
+    }
+    version_for_owner(seq, owner)
 }
 
 fn with_sequence(mut snapshot: Snapshot, sequence: Option<u32>) -> Snapshot {
@@ -655,7 +682,7 @@ impl CaptureSlot {
 impl ClipboardState {
     pub(crate) fn image_parts(
         &self,
-        expected: Option<u32>,
+        expected: &Snapshot,
         policy: u64,
         excluded: &[String],
         policy_changed: impl Fn() -> bool,
@@ -668,7 +695,10 @@ impl ClipboardState {
             if !self.enabled() || self.refresh.load(Ordering::Acquire) {
                 return Err("Clipboard capture is paused or refreshing".into());
             }
-            slot.image_baseline(expected, generation, policy)
+            if !matches_reviewed_capture(expected, &slot.snapshot) {
+                return Err("Clipboard image changed; retry".into());
+            }
+            slot.image_baseline(expected.sequence, generation, policy)
                 .ok_or("No current allowed clipboard image; retry")?
         };
         let stale = || !self.enabled() || self.generation() != generation
@@ -681,7 +711,7 @@ impl ClipboardState {
         if stale() {
             return Err("Clipboard capture changed; retry".into());
         }
-        if snapshot.sequence != expected || !snapshot.status.recordable()
+        if snapshot.sequence != expected.sequence || !snapshot.status.recordable()
             || !snapshot.image_available || bundle.parts.is_empty() {
             return Err("Clipboard image unavailable, private, or exceeds 64 MB".into());
         }
@@ -729,9 +759,35 @@ mod output_version_tests{
         assert_eq!(bincode::deserialize::<CaptureBaseline>(&bytes).unwrap(), baseline);
     }
 
+    #[test]
+    fn host_snapshot_identity_rejects_recycled_owner_and_changed_payload() {
+        let owner = CaptureOwner { hwnd: 123, pid: Some(42) };
+        let mut snapshot = Snapshot::text("reviewed".into());
+        snapshot.sequence = Some(10);
+        let slot = CaptureSlot::new(snapshot, 2, owner, 5);
+        let reviewed = &slot.snapshot;
+        assert!(matches_reviewed_capture(reviewed, reviewed));
+        let mut changed = reviewed.clone();
+        changed.capture_owner = Some(CaptureOwner { hwnd: 123, pid: Some(43) });
+        assert!(!matches_reviewed_capture(reviewed, &changed));
+        changed.capture_owner = reviewed.capture_owner;
+        changed.text = "replacement".into();
+        assert!(!matches_reviewed_capture(reviewed, &changed));
+        let encoded = bincode::serialize(reviewed).unwrap();
+        let decoded: Snapshot = bincode::deserialize(&encoded).unwrap();
+        assert!(decoded.capture_owner.is_none());
+        assert!(!matches_reviewed_capture(reviewed, &decoded));
+    }
+
     #[test]fn clipboard_output_baseline_requires_exact_owner_sequence_and_native_input(){
-        let first=Version{sequence:42,owner:"ab".into()};let changed=Version{sequence:42,owner:"cd".into()};
-        let mut snapshot=Snapshot::empty(CaptureStatus::Ready);snapshot.sequence=Some(42);
+        let owner = CaptureOwner { hwnd: 123, pid: Some(42) };
+        let first = version_for_owner(42, owner).unwrap();
+        let changed = version_for_owner(42, CaptureOwner { hwnd: 123, pid: Some(43) }).unwrap();
+        let mut snapshot = Snapshot::empty(CaptureStatus::Ready);
+        snapshot.sequence = Some(42);
+        snapshot.capture_owner = Some(owner);
+        assert!(reviewed_output_version(&snapshot, Some(changed.clone()), Some(&changed), Some(&changed)).is_none());
+        assert!(version_for_owner(42, CaptureOwner { hwnd: 123, pid: None }).is_none());
         assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&changed)).is_none());
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&changed),Some(&changed)).is_none());

@@ -387,7 +387,7 @@ mod tests{
         assert!(take_builtin_context(revoked,stamp,Id::Shorten,"v.gd").is_err());
     }
     #[test]fn panel_serialization_never_contains_full_text_or_paths(){
-        let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec!["C:/private.txt".into()],image_available:false,sequence:None};
+        let snapshot=Snapshot{text:"private selection with full secret".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec!["C:/private.txt".into()],image_available:false,sequence:None,capture_owner:None};
         let view=SnapshotView::new(&snapshot,false);
         let mut data=ContextData{snapshot,view,executable:String::new(),target_token:None,actions:vec![],builtins:vec![],call_control:None,quick_apps:vec![]};
         let hidden=serde_json::to_value(&data).unwrap();
@@ -459,7 +459,7 @@ mod tests{
 mod frozen_privacy_tests{
     use super::*;
     #[test]fn discarding_frozen_selection_retains_target_identity_only(){
-        let snapshot=Snapshot{text:"private".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None};
+        let snapshot=Snapshot{text:"private".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None,capture_owner:None};
         let state=KeyboardContext(Mutex::new(Some(Frozen{panel:"panel-a".into(),target:1,pid:2,selection_epoch:3,policy:4,selection:Some(snapshot)})));
         state.discard_selection();state.discard_selection();
         let guard=state.0.lock().unwrap();let value=guard.as_ref().unwrap();

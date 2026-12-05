@@ -268,7 +268,8 @@ pub(crate) fn read_bundle(
             source: InputSource::Clipboard,
             files: Vec::new(),
             image_available: false,
-            sequence: None
+            sequence: None,
+            capture_owner: None
         }
     } else if let Some(text) = bundle.plain_text() {
         Snapshot::text(text)

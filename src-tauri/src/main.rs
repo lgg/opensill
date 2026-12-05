@@ -99,19 +99,19 @@ async fn run_builtin(app:tauri::AppHandle,window:tauri::WebviewWindow,id:opensil
             selected_paths::explorer_paths(app,window,target,review).await?;Ok("Explorer selection opened".into())
         }
         Id::ClipboardFiles=>{
-            selected_paths::clipboard_paths(app,window,snapshot.sequence,review).await?;Ok("Clipboard paths opened".into())
+            selected_paths::clipboard_paths(app,window,snapshot,review).await?;Ok("Clipboard paths opened".into())
         }
         Id::Images=>{
-            let paths=if value=="clipboard"{snapshot.files}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
-            let opened=files::context_images(app,window,paths,snapshot.sequence,review).await?;
+            let paths=if value=="clipboard"{snapshot.files.clone()}else{vec![opensill_core::unquote_path(&snapshot.text).to_owned()]};
+            let opened=files::context_images(app,window,paths,snapshot,review).await?;
             Ok(if opened{"Image tools opened"}else{"Cancelled"}.into())
         }
         Id::ClipboardImage=>{
-            let opened=files::clipboard_image_tools(app,window,snapshot.sequence,review).await?;
+            let opened=files::clipboard_image_tools(app,window,snapshot,review).await?;
             Ok(if opened{"Image tools opened"}else{"Cancelled"}.into())
         }
         Id::SaveImage=>{
-            let path=files::save_clipboard_image(app,window,snapshot.sequence,review).await?;
+            let path=files::save_clipboard_image(app,window,snapshot,review).await?;
             Ok(path.map(|p|format!("Saved: {p}")).unwrap_or_else(||"Cancelled".into()))
         }
         Id::Copy|Id::CopyPaths|Id::Translate|Id::OpenLink|Id::GitHub|Id::Qr|Id::OpenFolder|Id::Reveal|Id::TerminalHere|Id::OpenDocument|Id::Transform=>tauri::async_runtime::spawn_blocking(move||{
