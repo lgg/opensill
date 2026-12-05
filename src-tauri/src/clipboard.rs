@@ -607,10 +607,17 @@ mod tests {
     }
 }
 
+// InvalidFormat describes malformed retained text/files after the privacy
+// gate. An independently advertised image may still be read in image mode.
+fn image_capture_eligible(snapshot: &Snapshot) -> bool {
+    snapshot.image_available && (snapshot.status.recordable()
+        || snapshot.status == CaptureStatus::InvalidFormat)
+}
+
 impl CaptureSlot {
     fn image_baseline(&self, expected: Option<u32>, generation: u64, policy: u64) -> Option<CaptureBaseline> {
         if self.generation != generation || self.policy != policy
-            || !self.snapshot.status.recordable() || !self.snapshot.image_available
+            || !image_capture_eligible(&self.snapshot)
             || !same_known_sequence(self.snapshot.sequence, expected) {
             return None;
         }
@@ -673,8 +680,12 @@ mod output_version_tests{
         assert!(slot.image_baseline(Some(10), 3, 5).is_none());
         assert!(slot.image_baseline(Some(10), 2, 6).is_none());
         assert!(slot.image_baseline(None, 2, 5).is_none());
-        slot.snapshot.status = CaptureStatus::Private;
-        assert!(slot.image_baseline(Some(10), 2, 5).is_none());
+        slot.snapshot.status = CaptureStatus::InvalidFormat;
+        assert!(slot.image_baseline(Some(10), 2, 5).is_some());
+        for status in [CaptureStatus::Private, CaptureStatus::Excluded, CaptureStatus::Reading, CaptureStatus::Unavailable] {
+            slot.snapshot.status = status;
+            assert!(slot.image_baseline(Some(10), 2, 5).is_none());
+        }
     }
 
     #[test]
