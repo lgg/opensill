@@ -13,6 +13,7 @@ mod appbar;
 mod tray;
 mod selection;
 mod history;
+mod history_commands;
 mod audio;
 mod timer;
 mod settings;
@@ -327,97 +328,6 @@ fn require_recovery_panel(app:&tauri::AppHandle,window:&tauri::WebviewWindow)->R
     if !window.label().starts_with("panel-")||!window.is_visible().unwrap_or(false){return Err("Only a visible panel can use this control".into());}Ok(())
 }
 #[tauri::command]
-async fn show_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
-    panel_context::require_desktop_or_widget(&app,&window,|p|p.show_clipboard)?;
-    utility::show(&app,utility::anchor(&app,Some(&window)),"utility-history","history.html","OpenSill — Clipboard",470.,520.,false)
-}
-#[tauri::command]
-fn history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<bool,String> {require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.enabled())}
-#[tauri::command]
-fn history_available(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<bool,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.available())}
-#[tauri::command]
-async fn set_history_enabled(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, enabled: bool) -> Result<(),String> {
-    require_utility_label(window.label(),"utility-history")?;
-    let h = state.inner().clone();
-    // Opt-out must remain effective even if the user closes the window.
-    if enabled{require_utility(&app,&window,"utility-history")?;}
-    tauri::async_runtime::spawn_blocking(move || h.set_enabled_checked(enabled,||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<opensill_core::settings::HistoryPolicy,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.policy())}
-#[derive(Default)]
-struct HistoryPolicySave(utility::Busy);
-#[tauri::command]
-async fn save_history_policy(app:tauri::AppHandle,window:tauri::WebviewWindow,policy:opensill_core::settings::HistoryPolicy)->Result<(),String>{
-    require_utility(&app,&window,"utility-history")?;
-    policy.validate()?;
-    if !app.state::<history::History>().available(){return Err("History storage unavailable; repair settings/data directory and restart".into());}
-    let lease=app.state::<HistoryPolicySave>().0.acquire()?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=lease;
-        require_utility(&app,&window,"utility-history")?;
-        app.state::<settings::Preferences>().try_update_checked(|s|{s.history_policy=policy;Ok(())},||require_utility(&app,&window,"utility-history"))?;
-        app.state::<history::History>().apply_policy(policy).map_err(|e|format!("Retention settings saved, but cleanup failed: {e}. Retry to apply the limits."))
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn history_revision(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>)->Result<String,String>{require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;Ok(state.revision().to_string())}
-#[tauri::command]
-async fn history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<Vec<history::Entry>,String> {
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let entries=h.entries()?;require_utility(&app,&window,"utility-history")?;Ok(entries)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn history_search(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,query:String)->Result<Vec<history::Entry>,String>{
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let entries=h.search_checked(&query,||require_utility(&app,&window,"utility-history"))?;require_utility(&app,&window,"utility-history")?;Ok(entries)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn history_copy(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64,mode:Option<clipboard_formats::CopyMode>)->Result<(),String>{
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let bundle=h.get(id)?.copy_variant(mode.unwrap_or_default())?;
-        h.check_restore(id)?;
-        require_utility(&app,&window,"utility-history")?;
-        clipboard_write::bundle_checked(bundle,||require_utility(&app,&window,"utility-history").is_err()||h.check_restore(id).is_err())
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn history_detail(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,history::History>,id:i64)->Result<clipboard_formats::Detail,String>{
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let detail=h.get(id)?.detail();h.check_restore(id)?;
-        require_utility(&app,&window,"utility-history")?;Ok(detail)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn history_remove(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>, id:i64) -> Result<(),String> {
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.remove_checked(id,||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn history_clear(app:tauri::AppHandle,window:tauri::WebviewWindow,state: tauri::State<'_, history::History>) -> Result<(),String> {
-    require_utility(&app,&window,"utility-history")?;
-    let h=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || h.clear_checked(||require_utility(&app,&window,"utility-history"))).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn system_history(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{panel_context::require_widget(&app,&window,|p|p.show_windows_history)?;input::send_checked(&[0x5b,0x56],||panel_context::require_widget(&app,&window,|p|p.show_windows_history).is_ok())}
-
-#[tauri::command]
 async fn microphone(app:tauri::AppHandle,window:tauri::WebviewWindow,muted:Option<bool>,expected_device:Option<String>,state:tauri::State<'_,media_state::MediaState>)->Result<audio::Microphone,String>{
     panel_context::require_widget(&app,&window,|p|p.show_call)?;
     let Some(muted)=muted else{return state.get().microphone.ok_or("Microphone unavailable".into());};
@@ -679,35 +589,6 @@ mod result_slot_tests{
         assert!(slot.checked_text(&view.token).is_none());
     }
 }
-#[tauri::command]
-async fn native_history_entries(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<system_clipboard::PreviewView,String>{
-    require_utility(&app,&window,"utility-history")?;
-    let revision=app.state::<system_clipboard::PreviewState>().begin()?;
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let items=winrt_worker::Worker::default().history()?;
-        require_utility(&app,&window,"utility-history")?;
-        app.state::<system_clipboard::PreviewState>().publish(revision,items)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-fn native_history_hide(app:tauri::AppHandle,window:tauri::WebviewWindow,state:tauri::State<'_,system_clipboard::PreviewState>,token:String)->Result<bool,String>{
-    require_utility_label(window.label(),"utility-history")?;require_current_window(&app,&window)?;
-    Ok(state.revoke(&token))
-}
-#[tauri::command]
-async fn native_history_restore(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,token:String)->Result<(),String>{
-    require_utility(&app,&window,"utility-history")?;
-    tauri::async_runtime::spawn_blocking(move||{
-        require_utility(&app,&window,"utility-history")?;
-        let state=app.state::<system_clipboard::PreviewState>();
-        state.check(&token,&id)?;
-        require_utility(&app,&window,"utility-history")?;
-        let result=clipboard_write::native_history_checked(&id,||require_utility(&app,&window,"utility-history").is_err()||state.check(&token,&id).is_err());
-        if result.is_err(){state.revoke(&token);}
-        result
-    }).await.map_err(|e|e.to_string())?
-}
 /// Keep consent, the external request and result publication in one native review.
 async fn shorten_reviewed(app:tauri::AppHandle,window:tauri::WebviewWindow,monitor:Option<tauri::window::Monitor>,selected:opensill_core::shortener::Provider,input:String,expected_version:Option<clipboard::Version>,review:actions::ReviewGuard)->Result<String,String>{
     use opensill_core::shortener;
@@ -820,11 +701,11 @@ fn main() {
         .manage(media_state::MediaState::default())
         .manage(DialogBusy::default())
         .manage(SettingsSave::default())
-        .manage(HistoryPolicySave::default())
+        .manage(history_commands::HistoryPolicySave::default())
         .manage(Lifecycle::default())
         .manage(qr::QrPreview::default())
         .manage(ActionResult::default())
-        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, show_history, history_enabled, history_available, set_history_enabled, history_entries, history_revision, history_policy, save_history_policy, history_search, history_copy, history_detail, history_remove, history_clear, system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, selected_paths::selected_paths, selected_paths::selected_path_action, selected_paths::selected_subset_action, action_result, copy_action_result, native_history_entries, native_history_hide, native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
+        .invoke_handler(tauri::generate_handler![run_builtin, panel_context::panel_context, panel_context::validate_panel_context, refresh_context, clipboard_enabled, set_clipboard_enabled, set_selection_enabled, files::image_output_available, files::reveal_output, files::output_file_action, files::copy_output_paths, copy_text, qr::qr_data, qr::copy_qr, qr::save_qr, confirm_terminal, history_commands::show_history, history_commands::history_enabled, history_commands::history_available, history_commands::set_history_enabled, history_commands::history_entries, history_commands::history_revision, history_commands::history_policy, history_commands::save_history_policy, history_commands::history_search, history_commands::history_copy, history_commands::history_detail, history_commands::history_remove, history_commands::history_clear, history_commands::system_history, microphone, speaker_volume, timer_set, media_key, get_settings_editor, save_settings, settings::choose_setting_path, set_panel_source, display_info, show_settings, files::show_files, files::choose_images, files::append_images, files::image_files, files::edit_image_batch, files::preview_image_file, files::cancel_image_operation, files::image_operation_progress, files::process_images, ai::show_ai_settings, ai::ai_seed, ai::ai_store_key, ai::ai_delete_key, ai::ai_key_status, ai::ai_run, ai::ai_cancel, ai::ai_copy_result, ai::get_ai_config, ai::save_ai_config, actions::run_action, actions::import_manifest, actions::validate_rule, actions::preview_custom_rule, actions::choose_action_executable, actions::export_manifest, show_actions, get_extensions_editor, save_extensions, system_metrics, quick_launch, diagnostics::diagnostics, desktop::quick_apps, desktop::choose_quick_app, desktop::add_quick_app, desktop::edit_quick_app, desktop::remove_quick_app, desktop::move_quick_app, show_desktop, files::ocr_languages, files::recognize_images, files::copy_ocr_text, files::save_ocr_text, selected_paths::selected_paths, selected_paths::selected_path_action, selected_paths::selected_subset_action, action_result, copy_action_result, history_commands::native_history_entries, history_commands::native_history_hide, history_commands::native_history_restore, end_call, countdown_start, countdown_set_paused, countdown_stop, countdown_status, quit])
         .on_window_event(|window,event|{
             if window.label().starts_with("panel-")&&matches!(event,tauri::WindowEvent::Focused(false)){window.state::<panel_context::KeyboardContext>().clear(window.label());let _=window.set_focusable(false);}
             if matches!(event,tauri::WindowEvent::Destroyed){
