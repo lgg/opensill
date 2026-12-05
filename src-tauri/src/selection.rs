@@ -107,7 +107,7 @@ impl SelectionState{
                         failed=None;
                         if target(crate::foreground::target())==Some(id){
                             state.set_status(epoch,if text.is_some(){"ready"}else{"no readable selection"});
-                            let value=text.map(|text|Snapshot{kind:opensill_core::classify(&text),text,status:crate::clipboard::CaptureStatus::Ready,source:"selection".into(),files:Vec::new(),image_available:false,sequence:None});
+                            let value=text.map(|text|Snapshot{kind:opensill_core::classify(&text),text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:Vec::new(),image_available:false,sequence:None});
                             state.publish(id,epoch,policy,value);
                         }else{state.publish(id,epoch,policy,None);}
                     }
@@ -154,9 +154,9 @@ mod tests{
     #[test]fn old_generation_cannot_publish_after_resume(){
         let s=SelectionState::default();let id=Target{hwnd:1,pid:2};let generation=s.generation();
         s.set_enabled(false);s.set_enabled(true);
-        s.publish(id,generation,0,Some(Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:"selection".into(),files:vec![],image_available:false,sequence:None}));
+        s.publish(id,generation,0,Some(Snapshot{text:"old".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None}));
         assert!(s.value.lock().unwrap().is_none());
-        s.publish(id,s.generation(),0,Some(Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:"selection".into(),files:vec![],image_available:false,sequence:None}));
+        s.publish(id,s.generation(),0,Some(Snapshot{text:"new".into(),kind:opensill_core::ContextKind::Text,status:crate::clipboard::CaptureStatus::Ready,source:opensill_core::actions::InputSource::Selection,files:vec![],image_available:false,sequence:None}));
         assert!(s.value.lock().unwrap().is_some());s.invalidate();assert!(s.value.lock().unwrap().is_none());
     }
 }

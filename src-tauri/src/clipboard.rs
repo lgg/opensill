@@ -1,6 +1,6 @@
 //! Bounded native clipboard capture and opt-in history coordination.
 //! Explicit clipboard writes are handled by a separate worker.
-use opensill_core::{classify, ContextKind};
+use opensill_core::{classify, ContextKind, actions::InputSource};
 use serde::{Deserialize,Serialize};
 use crate::clipboard_formats::{Bundle,Part,Format,MAX_PAYLOAD};
 use std::{sync::{Arc, Mutex, atomic::{AtomicBool,AtomicU64, Ordering}}, time::Duration};
@@ -84,17 +84,17 @@ pub struct Snapshot {
     pub text: String,
     pub kind: ContextKind,
     pub status: CaptureStatus,
-    pub source: String,
+    pub source: InputSource,
     pub files: Vec<String>,
     pub image_available: bool,
     #[serde(default)] pub sequence:Option<u32>,
 }
 impl Snapshot {
     pub(crate) fn empty(status: CaptureStatus) -> Self {
-        Self { text: String::new(), kind: ContextKind::Empty, status, source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
+        Self { text: String::new(), kind: ContextKind::Empty, status, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None }
     }
     fn text(text: String) -> Self {
-        Self { kind: classify(&text), text, status: CaptureStatus::Ready, source: "clipboard".into(), files:Vec::new(),image_available:false,sequence:None }
+        Self { kind: classify(&text), text, status: CaptureStatus::Ready, source: InputSource::Clipboard, files:Vec::new(),image_available:false,sequence:None }
     }
 }
 #[derive(Default)]
@@ -368,7 +368,7 @@ pub struct Version{pub sequence:u32,pub owner:String}
 /// does not authorize input. A native clipboard snapshot must agree too.
 pub(crate) fn reviewed_output_version(snapshot:&Snapshot,expected:Option<Version>,before:Option<&Version>,after:Option<&Version>)->Option<Version>{
     expected.filter(|v|v.sequence!=0&&before==Some(v)&&after==Some(v)
-        &&(snapshot.source!="clipboard"||snapshot.sequence==Some(v.sequence)))
+        &&(snapshot.source!=InputSource::Clipboard||snapshot.sequence==Some(v.sequence)))
 }
 pub(crate) fn version()->Option<Version>{
     let seq=sequence()?;
@@ -540,7 +540,7 @@ pub(crate) fn read_bundle(
     }
     let files=bundle.files();
     let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:CaptureStatus::Files,source:"clipboard".into(),files:Vec::new(),image_available:false,sequence:None}}
+        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:CaptureStatus::Files,source:InputSource::Clipboard,files:Vec::new(),image_available:false,sequence:None}}
         else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
         else{Snapshot::empty(CaptureStatus::Rich)};
     snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
@@ -561,6 +561,21 @@ mod tests {
             let decoded: Snapshot = bincode::deserialize(&bytes).unwrap();
             assert_eq!(decoded.status, status);
         }
+    }
+
+    #[test]
+    fn typed_capture_source_preserves_json_labels_and_worker_frames() {
+        for (source, label) in [(InputSource::Clipboard, "clipboard"), (InputSource::Selection, "selection")] {
+            let mut snapshot = Snapshot::empty(CaptureStatus::Ready);
+            snapshot.source = source;
+            assert_eq!(serde_json::to_value(&snapshot).unwrap()["source"], label);
+            let bytes = bincode::serialize(&snapshot).unwrap();
+            let decoded: Snapshot = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(decoded.source, source);
+        }
+        let mut json = serde_json::to_value(Snapshot::empty(CaptureStatus::Ready)).unwrap();
+        json["source"] = serde_json::Value::String("unknown".into());
+        assert!(serde_json::from_value::<Snapshot>(json).is_err());
     }
 
     #[test]
@@ -702,7 +717,7 @@ mod tests {
     #[test]fn capture_keeps_native_sequence(){assert_eq!(with_sequence(Snapshot::empty(CaptureStatus::Ready),Some(42)).sequence,Some(42));}
     #[test] fn distinguishes_clipboard_source() {
         assert_eq!(Snapshot::text("https://example.org".into()).kind, ContextKind::Url);
-        assert_eq!(Snapshot::text("text".into()).source, "clipboard");
+        assert_eq!(Snapshot::text("text".into()).source, InputSource::Clipboard);
     }
 }
 
@@ -822,7 +837,7 @@ mod output_version_tests{
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&changed),Some(&changed)).is_none());
         assert!(reviewed_output_version(&snapshot,Some(first.clone()),None,Some(&first)).is_none());
         snapshot.sequence=Some(41);assert!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)).is_none());
-        snapshot.source="selection".into();snapshot.sequence=None;
+        snapshot.source=InputSource::Selection;snapshot.sequence=None;
         assert_eq!(reviewed_output_version(&snapshot,Some(first.clone()),Some(&first),Some(&first)),Some(first.clone()));
         let zero=Version{sequence:0,owner:"ab".into()};assert!(reviewed_output_version(&snapshot,Some(zero.clone()),Some(&zero),Some(&zero)).is_none());
         assert!(reviewed_output_version(&snapshot,None,Some(&first),Some(&first)).is_none());

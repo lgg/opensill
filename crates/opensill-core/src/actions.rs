@@ -11,7 +11,7 @@ pub use transport::{http_url, http_destination, reviewed_http, render_url, rende
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(tag="type",rename_all="snake_case")]
 pub enum Trigger{Always,Kind{kind:ContextKind},TextRegex{pattern:String},Application{executable:String},FileExtension{extension:String},HasPaths,HasImage,Source{source:InputSource}}
-#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq)]
+#[derive(Debug,Clone,Copy,Serialize,Deserialize,PartialEq,Eq,Hash)]
 #[serde(rename_all="snake_case")]
 pub enum InputSource{Selection,Clipboard}
 /// Context capabilities, not extra authority or a new data transport.

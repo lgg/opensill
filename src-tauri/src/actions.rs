@@ -51,12 +51,10 @@ struct Catalog{
     matches:std::collections::VecDeque<([u8;32],Vec<Available>)>,
 }
 fn input_facts(snapshot:&crate::clipboard::Snapshot)->actions::InputFacts{
-    let source=match snapshot.source.as_str(){
-        "selection"=>Some(actions::InputSource::Selection),
-        "clipboard"=>Some(actions::InputSource::Clipboard),
-        _=>None,
-    };
-    actions::InputFacts{source,image:snapshot.image_available}
+    actions::InputFacts {
+        source: Some(snapshot.source),
+        image: snapshot.image_available,
+    }
 }
 fn context_key(text:&str,files:&[String],executable:&str,facts:actions::InputFacts)->[u8;32]{
     use sha2::{Sha256,Digest};
