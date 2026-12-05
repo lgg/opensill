@@ -169,7 +169,7 @@ mod native {
             }
         }
 
-        pub fn finish_descendants(&mut self) { self.job.take(); }
+        pub fn finish_descendants(&mut self) { drop(self.job.take()); }
 
         pub fn stop(&mut self) {
             if let Some(job) = self.job.take() {

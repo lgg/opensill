@@ -86,14 +86,19 @@ mod native{
         }
         pub fn reset(&mut self){self.session.take();}
     }
-    struct Session<Req,Res>{child:Child,tx:mpsc::SyncSender<Task<Req,Res>>,}
+    struct Session<Req, Res> {
+        tx: mpsc::SyncSender<Task<Req, Res>>,
+        // The child's RAII guard terminates its job and closes its handles.
+        // Drop the sender first so an idle IPC thread can also exit.
+        _child: Child,
+    }
     impl<Req,Res> Session<Req,Res>
     where Req:Serialize+Send+'static,Res:DeserializeOwned+Send+'static{
         fn new(exe:&std::path::Path,args:&[&str],request_limit:usize,response_limit:usize)->Result<Self,String>{
             let mut child = Child::spawn(exe, args, None, || Ok(()))?;
             let(mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
                 (Some(i),Some(o))=>(i,o),
-                _=>{child.stop();return Err("Worker pipe unavailable".into());}
+                _ => return Err("Worker pipe unavailable".into()),
             };
             let(tx,rx)=mpsc::sync_channel::<Task<Req,Res>>(1);
             let started=std::thread::Builder::new().name("native-worker-ipc".into()).spawn(move||{
@@ -104,8 +109,8 @@ mod native{
                     if failed{break;}
                 }
             });
-            if let Err(e)=started{child.stop();return Err(e.to_string());}
-            Ok(Self{child,tx})
+            started.map_err(|e| e.to_string())?;
+            Ok(Self { tx, _child: child })
         }
         fn request(&mut self,request:Req,timeout:Duration,preflight:impl Fn()->bool,cancel:impl Fn()->bool)->Result<Res,TransportError>{
             let start=std::time::Instant::now();
@@ -124,9 +129,6 @@ mod native{
                 }
             }
         }
-    }
-    impl<Req,Res> Drop for Session<Req,Res>{
-        fn drop(&mut self){self.child.stop();}
     }
     #[cfg(test)]
     mod process_tests{

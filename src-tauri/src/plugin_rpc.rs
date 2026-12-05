@@ -11,38 +11,36 @@ pub fn execute_checked(executable:&str,reviewed:&crate::local_path::ExecutableAp
     let payload=rpc::request(method,text,app,files)?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let mut child = crate::plugin_job::Child::spawn_checked(path, &args, Some(&reviewed.identity.directory), || reviewed.check(path), &current)?;
-    if let Err(e)=current(){child.stop();return Err(e);}
+    current()?;
     let (mut input,mut output)=match(child.stdin.take(),child.stdout.take()){
-        (Some(input),Some(output))=>(input,output),_=>{child.stop();return Err("Plugin pipes unavailable".into());}
+        (Some(input),Some(output))=>(input,output),_=>{return Err("Plugin pipes unavailable".into());}
     };
     // No deadlock if the plugin writes output before reading stdin.
     let writer=match std::thread::Builder::new().name("plugin-input".into()).spawn(move||{input.write_all(&payload)?;input.write_all(b"\n")}){
-        Ok(thread)=>thread,Err(e)=>{child.stop();return Err(e.to_string());}
+        Ok(thread)=>thread,Err(e) => return Err(e.to_string()),
     };
     let reader=match std::thread::Builder::new().name("plugin-output".into()).spawn(move||read_output(&mut output)){
-        Ok(thread)=>thread,Err(e)=>{child.stop();return Err(e.to_string());}
+        Ok(thread)=>thread,Err(e)=>{return Err(e.to_string());}
     };
     let mut reader=Some(reader);
     let mut writer=Some(writer);
     let mut completed_output=None;
     let start=Instant::now();
     let status=loop{
-        if let Err(e)=current(){child.stop();return Err(e);}
-        if start.elapsed()>=Duration::from_secs(10){child.stop();return Err("Plugin timed out".into());}
+        current()?;
+        if start.elapsed()>=Duration::from_secs(10){return Err("Plugin timed out".into());}
         if writer.as_ref().is_some_and(|thread|thread.is_finished()){
-            if let Err(e)=finish_input(writer.take().unwrap()){
-                child.stop();return Err(e);
-            }
+            finish_input(writer.take().unwrap())?;
         }
         // An oversized or broken output pipe is terminal even if the plugin
         // keeps running. Do not retain the child until the full timeout.
         if reader.as_ref().is_some_and(|thread|thread.is_finished()){
             match finish_output(reader.take().unwrap()){
                 Ok(bytes)=>completed_output=Some(bytes),
-                Err(e)=>{child.stop();return Err(e);}
+                Err(e) => return Err(e),
             }
         }
-        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e)=>{child.stop();return Err(e.to_string());}}
+        match child.try_wait(){Ok(Some(s))=>break s,Ok(None)=>{},Err(e) => return Err(e.to_string()),}
         std::thread::sleep(Duration::from_millis(25));
     };
     // Close the job after the root process exits, terminating descendants holding pipes.
