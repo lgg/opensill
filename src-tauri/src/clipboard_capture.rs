@@ -83,7 +83,13 @@ fn capture_parts(
     if private()? { return Ok(None); }
     for (format, id) in formats {
         let retained = retain_format(&format, mode, &bundle);
-        let limit = if !retained { 0 } else if matches!(format, Format::Text | Format::Files) { remaining.min(256*1024) } else { remaining };
+        let limit = if !retained {
+            0
+        } else if matches!(format, Format::Text | Format::Files) {
+            remaining.min(256 * 1024)
+        } else {
+            remaining
+        };
         let payload = read(id, limit)?;
         // Delayed rendering may introduce a privacy marker even when we
         // discard the format's bytes. Recheck before retaining anything.
@@ -120,20 +126,55 @@ pub(crate) fn read_bundle(
     excluded: &[String],
 ) -> Result<(Snapshot, Bundle), NativeCaptureError> {
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
-    struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
-    struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
-    fn read(id:u32,limit:usize)->Result<Option<Vec<u8>>,()>{
-        if id==0{return Err(());}
-        if unsafe{IsClipboardFormatAvailable(id)}==0{return Ok(None);}
+    struct Lock;
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard(); }
+        }
+    }
+
+    struct Global(HGLOBAL);
+    impl Drop for Global {
+        fn drop(&mut self) {
+            unsafe { GlobalUnlock(self.0); }
+        }
+    }
+
+    fn read(id: u32, limit: usize) -> Result<Option<Vec<u8>>, ()> {
+        if id == 0 {
+            return Err(());
+        }
+        if unsafe { IsClipboardFormatAvailable(id) } == 0 {
+            return Ok(None);
+        }
         // Request even unretained supported formats: delayed rendering can
         // change the privacy markers. A zero budget avoids copying their bytes.
-        let h=unsafe{GetClipboardData(id)};if h.is_null(){return Err(());}
-        if limit==0{return Ok(None);}
-        let n=unsafe{GlobalSize(h)};if n==0||n>limit{return Ok(None);}
-        let p=unsafe{GlobalLock(h)};if p.is_null(){return Err(());}
-        let _g=Global(h);Ok(Some(unsafe{std::slice::from_raw_parts(p.cast::<u8>(),n)}.to_vec()))
+        let h = unsafe { GetClipboardData(id) };
+        if h.is_null() {
+            return Err(());
+        }
+        if limit == 0 {
+            return Ok(None);
+        }
+        let n = unsafe { GlobalSize(h) };
+        if n == 0 || n > limit {
+            return Ok(None);
+        }
+        let p = unsafe { GlobalLock(h) };
+        if p.is_null() {
+            return Err(());
+        }
+        let _g = Global(h);
+        Ok(Some(unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n) }.to_vec()))
     }
-    let ids=["ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"].map(|s|{let w:Vec<_>=s.encode_utf16().chain(Some(0)).collect();unsafe{RegisterClipboardFormatW(w.as_ptr())}});
+    let ids = [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard"
+    ].map(|s| {
+        let w: Vec<_> = s.encode_utf16().chain(Some(0)).collect();
+        unsafe { RegisterClipboardFormatW(w.as_ptr()) }
+    });
     // A delayed renderer can materialize additional native formats. Check
     // privacy indicators both before and after the content reads.
     let private = || {
@@ -143,9 +184,16 @@ pub(crate) fn read_bundle(
             |id| read(id, 64),
         )
     };
-    let kinds=[Format::Text,Format::Files,Format::Html,Format::Rtf,Format::Png,Format::DibV5,Format::Dib];
-    let formats:Vec<_>=kinds.into_iter().map(|f|{let id=crate::clipboard_formats::format_id(&f);(f,id)}).collect();
-    let image_ids=[Format::Dib,Format::DibV5,Format::Png].map(|f|crate::clipboard_formats::format_id(&f));
+    let kinds = [
+        Format::Text, Format::Files, Format::Html, Format::Rtf,
+        Format::Png, Format::DibV5, Format::Dib
+    ];
+    let formats: Vec<_> = kinds.into_iter().map(|f| {
+        let id = crate::clipboard_formats::format_id(&f);
+        (f, id)
+    }).collect();
+    let image_ids = [Format::Dib, Format::DibV5, Format::Png]
+        .map(|f| crate::clipboard_formats::format_id(&f));
     let name = baseline.owner.pid.map(crate::foreground::process_executable).unwrap_or_default();
     let mut bundle=Bundle::default();
     let image_available;
@@ -184,28 +232,61 @@ pub(crate) fn read_bundle(
         captured_sequence=sequence();
         if captured_sequence != Some(materialized_sequence) { return Err(NativeCaptureError::Busy); }
     } // no database, decoding or UI while holding clipboard
-    if mode == CaptureMode::Image {let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
-    if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{CaptureStatus::Image}else{CaptureStatus::UnsupportedFormat});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
-    // A malformed text or file-drop format must not suppress other valid formats.
-    bundle.parts.retain(|p|match p.format{
-        Format::Files=>!crate::clipboard_formats::parse_drop(&p.bytes).is_empty(),
-        Format::Text=>crate::clipboard_formats::valid_text(&p.bytes),
-        _=>true,
-    });
-    if bundle.parts.is_empty()||bundle.validate().is_err(){
-        let mut s=Snapshot::empty(CaptureStatus::InvalidFormat);s.image_available=image_available;
-        return Ok((with_sequence(s,captured_sequence),Bundle::default()));
+    if mode == CaptureMode::Image {
+        let mut s = Snapshot::empty(CaptureStatus::Image);
+        s.image_available = image_available;
+        return Ok((with_sequence(s, captured_sequence), bundle));
     }
-    let files=bundle.files();
-    let mut snapshot=if files.len()==1{Snapshot::text(files[0].to_string_lossy().into())}
-        else if !files.is_empty(){Snapshot{kind:ContextKind::Empty,text:String::new(),status:CaptureStatus::Files,source:InputSource::Clipboard,files:Vec::new(),image_available:false,sequence:None}}
-        else if let Some(text)=bundle.plain_text(){Snapshot::text(text)}
-        else{Snapshot::empty(CaptureStatus::Rich)};
-    snapshot.files=files.iter().map(|p|p.to_string_lossy().into_owned()).collect();snapshot.image_available=image_available;
-    Ok((with_sequence(snapshot,captured_sequence),bundle))
+    if bundle.parts.is_empty() {
+        let mut s = Snapshot::empty(if image_available {
+            CaptureStatus::Image
+        } else {
+            CaptureStatus::UnsupportedFormat
+        });
+        s.image_available = image_available;
+        return Ok((with_sequence(s, captured_sequence), bundle));
+    }
+    // A malformed text or file-drop format must not suppress other valid formats.
+    bundle.parts.retain(|p| match p.format {
+        Format::Files => !crate::clipboard_formats::parse_drop(&p.bytes).is_empty(),
+        Format::Text => crate::clipboard_formats::valid_text(&p.bytes),
+        _ => true,
+    });
+    if bundle.parts.is_empty() || bundle.validate().is_err() {
+        let mut s = Snapshot::empty(CaptureStatus::InvalidFormat);
+        s.image_available = image_available;
+        return Ok((with_sequence(s, captured_sequence), Bundle::default()));
+    }
+    let files = bundle.files();
+    let mut snapshot = if files.len() == 1 {
+        Snapshot::text(files[0].to_string_lossy().into())
+    } else if !files.is_empty() {
+        Snapshot {
+            kind: ContextKind::Empty,
+            text: String::new(),
+            status: CaptureStatus::Files,
+            source: InputSource::Clipboard,
+            files: Vec::new(),
+            image_available: false,
+            sequence: None
+        }
+    } else if let Some(text) = bundle.plain_text() {
+        Snapshot::text(text)
+    } else {
+        Snapshot::empty(CaptureStatus::Rich)
+    };
+    snapshot.files = files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    snapshot.image_available = image_available;
+    Ok((with_sequence(snapshot, captured_sequence), bundle))
 }
 #[cfg(not(windows))]
-pub(crate) fn read_bundle(_:CaptureBaseline,_:CaptureMode,_:&[String])->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
+pub(crate) fn read_bundle(
+    _: CaptureBaseline,
+    _: CaptureMode,
+    _: &[String]
+) -> Result<(Snapshot, Bundle), NativeCaptureError> {
+    Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform), Bundle::default()))
+}
 
 // If a non-null owner cannot be identified, do not bypass the configured
 // application exclusions. A null owner (e.g. closed source) has no identity
