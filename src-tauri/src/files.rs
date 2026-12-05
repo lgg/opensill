@@ -764,17 +764,28 @@ pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,pat
     if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        review.check(&app,&window)?;
-        let paths:Vec<PathBuf>=paths.into_iter().map(PathBuf::from).collect();
-        if paths.iter().any(|p|!is_image(p)){return Err("Only existing local images are supported".into());}
-        if !approve_image_replacement(&app,revision)?{return Ok(false);}
-        review.check(&app,&window)?;
-        if expected.source == opensill_core::actions::InputSource::Clipboard {
-            let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
-            app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
+        let current = || {
+            review.check(&app, &window)?;
+            if expected.source == opensill_core::actions::InputSource::Clipboard {
+                let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
+                app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
+            }
+            Ok::<(), String>(())
+        };
+        current()?;
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        if paths.iter().any(|p| !is_image(p)) {
+            return Err("Only existing local images are supported".into());
         }
-        if paths.iter().any(|p|!is_image(p)){return Err("Image selection changed; choose again".into());}
-        app.state::<Files>().replace_at(FileBatch::local(paths),Some(revision))?;
+        current()?;
+        if !approve_image_replacement(&app, revision)? {
+            return Ok(false);
+        }
+        if paths.iter().any(|p| !is_image(p)) {
+            return Err("Image selection changed; choose again".into());
+        }
+        current()?;
+        app.state::<Files>().replace_at(FileBatch::local(paths), Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
         Ok(true)
     }).await.map_err(|e|e.to_string())?

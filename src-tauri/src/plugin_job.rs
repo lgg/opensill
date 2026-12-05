@@ -116,6 +116,10 @@ mod native {
             // Verify potentially expensive executable approval before marking
             // the standard handles inheritable. Keep that interval short.
             verify_executable()?;
+            // Check authorization before enabling inheritance, so callbacks
+            // cannot extend the interval during which child handles inherit.
+            // The final check still occurs while the child is suspended.
+            current()?;
             for handle in handles {
                 inheritable(handle)?;
             }
@@ -134,7 +138,6 @@ mod native {
             startup.StartupInfo.hStdError = handles[2];
             startup.lpAttributeList = attributes.list();
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-            current()?;
             let ok = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 1,
                 CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, null(),
                 directory.as_ref().map_or(null(), |value| value.as_ptr()), &startup.StartupInfo, &mut info) };
