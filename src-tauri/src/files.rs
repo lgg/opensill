@@ -725,6 +725,50 @@ mod ocr_tests{
     }
 }
 
+// Check the source before filesystem probes, before requesting replacement
+// consent and after the final probes. Do not authorize a newly stale review.
+fn review_image_import(
+    paths: &[PathBuf],
+    current: impl Fn() -> Result<(), String>,
+    validate: impl Fn(&Path) -> bool,
+    approve: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    current()?;
+    if paths.is_empty() || paths.len() > 20 || paths.iter().any(|p| !validate(p)) {
+        return Err("Only existing local images are supported".into());
+    }
+    current()?;
+    if !approve()? {
+        return Ok(false);
+    }
+    current()?;
+    if paths.iter().any(|p| !validate(p)) {
+        return Err("Image selection changed; choose again".into());
+    }
+    current()?;
+    Ok(true)
+}
+
+// Both panel imports and selected-path imports use the same consent and
+// validation sequence. The caller owns the image lease and captured revision.
+fn import_reviewed_images_at(
+    app: &AppHandle,
+    monitor: Option<tauri::window::Monitor>,
+    paths: Vec<PathBuf>,
+    revision: u64,
+    current: impl Fn() -> Result<(), String>,
+) -> Result<bool, String> {
+    if !review_image_import(&paths, current, is_image, || approve_image_replacement(app, revision))? {
+        return Ok(false);
+    }
+    app.state::<Files>().replace_at(FileBatch::local(paths), Some(revision))?;
+    if let Err(error) = show_files_at(app, monitor, true) {
+        app.state::<Files>().clear();
+        return Err(error);
+    }
+    Ok(true)
+}
+
 /// Import reviewed paths into the image utility without exposing its internal
 /// lease, batch revision or storage types to other native modules.
 pub(crate) fn open_reviewed_images(
@@ -735,61 +779,53 @@ pub(crate) fn open_reviewed_images(
 ) -> Result<bool, String> {
     let _image_lease = app.state::<Files>().1.acquire()?;
     let revision = app.state::<Files>().revision()?;
-    if paths.is_empty() || paths.len() > 20 || paths.iter().any(|p| !is_image(p)) {
-        return Err("Only existing local images are supported".into());
-    }
-    current()?;
-    if !approve_image_replacement(app, revision)? {
-        return Ok(false);
-    }
-    current()?;
-    if paths.iter().any(|p| !is_image(p)) {
-        return Err("Image selection changed; choose again".into());
-    }
-    app.state::<Files>().replace_at(FileBatch::local(paths), Some(revision))?;
-    if let Err(error) = show_files_at(app, monitor, true) {
-        app.state::<Files>().clear();
-        return Err(error);
-    }
-    Ok(true)
+    import_reviewed_images_at(app, monitor, paths, revision, current)
 }
 
-fn is_image(p:&Path)->bool{
-    local(p)&&p.is_file()&&p.extension().is_some_and(|e|opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|x|e.eq_ignore_ascii_case(x)))
+fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|ext|
+        opensill_core::builtins::IMAGE_EXTENSIONS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+        && crate::local_path::canonical_local(path).is_ok_and(|actual| actual.is_file())
 }
-pub(crate) async fn context_images(app:AppHandle,window:tauri::WebviewWindow,paths:Vec<String>,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<bool,String>{
-    let lease=app.state::<Files>().1.acquire()?;
-    let revision=app.state::<Files>().revision()?;
-    let monitor=crate::utility::anchor(&app,Some(&window));
-    if paths.is_empty()||paths.len()>20{return Err("Choose 1–20 images".into());}
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=lease;
+
+fn check_clipboard_review(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    expected: &crate::clipboard::Snapshot,
+    review: &crate::actions::ReviewGuard,
+) -> Result<(), String> {
+    review.check(app, window)?;
+    let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
+    app.state::<crate::clipboard::ClipboardState>().checked_current(expected, policy)
+}
+
+pub(crate) async fn context_images(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    paths: Vec<String>,
+    expected: crate::clipboard::Snapshot,
+    review: crate::actions::ReviewGuard,
+) -> Result<bool, String> {
+    let lease = app.state::<Files>().1.acquire()?;
+    let revision = app.state::<Files>().revision()?;
+    let monitor = crate::utility::anchor(&app, Some(&window));
+    if paths.is_empty() || paths.len() > 20 {
+        return Err("Choose 1–20 images".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let current = || {
-            review.check(&app, &window)?;
             if expected.source == opensill_core::actions::InputSource::Clipboard {
-                let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
-                app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
+                check_clipboard_review(&app, &window, &expected, &review)
+            } else {
+                review.check(&app, &window)
             }
-            Ok::<(), String>(())
         };
-        current()?;
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        if paths.iter().any(|p| !is_image(p)) {
-            return Err("Only existing local images are supported".into());
-        }
-        current()?;
-        if !approve_image_replacement(&app, revision)? {
-            return Ok(false);
-        }
-        if paths.iter().any(|p| !is_image(p)) {
-            return Err("Image selection changed; choose again".into());
-        }
-        current()?;
-        app.state::<Files>().replace_at(FileBatch::local(paths), Some(revision))?;
-        if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
-        Ok(true)
-    }).await.map_err(|e|e.to_string())?
+        let paths = paths.into_iter().map(PathBuf::from).collect();
+        import_reviewed_images_at(&app, monitor, paths, revision, current)
+    }).await.map_err(|e| e.to_string())?
 }
+
 fn clipboard_png(app:&AppHandle,expected:&crate::clipboard::Snapshot)->Result<Vec<u8>,String>{
     let state=app.state::<crate::clipboard::ClipboardState>();
     let prefs=app.state::<crate::settings::Preferences>().shared().0;let policy=prefs.capture_policy();
@@ -806,13 +842,16 @@ pub(crate) async fn save_clipboard_image(app:AppHandle,window:tauri::WebviewWind
     let lease=app.state::<Files>().1.acquire()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        review.check(&app,&window)?;
-        let data=clipboard_png(&app,&expected)?;
-        review.check(&app,&window)?;
-        let Some(folder)=app.dialog().file().blocking_pick_folder()else{return Ok(None);};
-        let folder=folder.into_path().map_err(|e|e.to_string())?;
-        if !local(&folder)||!folder.is_dir(){return Err("Choose a local output directory".into());}
-        Ok(Some(write_new_checked(&folder,"Clipboard-opensill","png",&data,||review.check(&app,&window))?))
+        let current = || check_clipboard_review(&app, &window, &expected, &review);
+        current()?;
+        let data = clipboard_png(&app, &expected)?;
+        current()?;
+        let Some(folder) = app.dialog().file().blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let folder = folder.into_path().map_err(|e| e.to_string())?;
+        current()?;
+        Ok(Some(write_new_checked(&folder, "Clipboard-opensill", "png", &data, current)?))
     }).await.map_err(|e|e.to_string())?
 }
 pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWindow,expected:crate::clipboard::Snapshot,review:crate::actions::ReviewGuard)->Result<bool,String>{
@@ -821,16 +860,17 @@ pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWin
     let monitor=crate::utility::anchor(&app,Some(&window));
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
-        review.check(&app,&window)?;
+        let current = || check_clipboard_review(&app, &window, &expected, &review);
+        current()?;
         let data=clipboard_png(&app,&expected)?;
+        current()?;
         let temp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
         let path=temp.path().join("Clipboard.png");
         std::fs::write(&path,data).map_err(|e|e.to_string())?;
         // In-flight OCR/convert tasks retain an Arc to the temporary input.
+        current()?;
         if !approve_image_replacement(&app,revision)?{return Ok(false);}
-        review.check(&app,&window)?;
-        let policy = app.state::<crate::settings::Preferences>().shared().0.capture_policy();
-        app.state::<crate::clipboard::ClipboardState>().checked_current(&expected, policy)?;
+        current()?;
         app.state::<Files>().replace_at(FileBatch{paths:vec![path],_temp:Some(temp),..Default::default()},Some(revision))?;
         if let Err(e)=show_files_at(&app,monitor,true){app.state::<Files>().clear();return Err(e);}
         Ok(true)
@@ -840,6 +880,45 @@ pub(crate) async fn clipboard_image_tools(app:AppHandle,window:tauri::WebviewWin
 #[cfg(test)]
 mod revision_tests{
     use super::*;
+
+    #[test]
+    fn reviewed_image_import_revokes_source_before_consent_and_after_final_probe() {
+        use std::cell::Cell;
+        let paths = vec![PathBuf::from("reviewed.png")];
+        for revoke_on_probe in [1, 2] {
+            let valid = Cell::new(true);
+            let probes = Cell::new(0);
+            let approvals = Cell::new(0);
+            let result = review_image_import(
+                &paths,
+                || if valid.get() { Ok(()) } else { Err("source changed".into()) },
+                |_| {
+                    probes.set(probes.get() + 1);
+                    if probes.get() == revoke_on_probe {
+                        valid.set(false);
+                    }
+                    true
+                },
+                || { approvals.set(approvals.get() + 1); Ok(true) },
+            );
+            assert_eq!(result, Err("source changed".into()));
+            assert_eq!(approvals.get(), revoke_on_probe - 1);
+        }
+    }
+
+    #[test]
+    fn reviewed_image_import_cancel_does_not_repeat_probes() {
+        use std::cell::Cell;
+        let paths = vec![PathBuf::from("reviewed.png")];
+        let probes = Cell::new(0);
+        let result = review_image_import(&paths, || Ok(()), |_| {
+            probes.set(probes.get() + 1);
+            true
+        }, || Ok(false));
+        assert_eq!(result, Ok(false));
+        assert_eq!(probes.get(), 1);
+    }
+
     #[test]fn append_keeps_order_temporary_input_and_invalidates_old_results(){
         let state=Files::default();let dir=Arc::new(tempfile::tempdir().unwrap());
         let first=dir.path().join("clipboard.png");let other=PathBuf::from("other.png");
