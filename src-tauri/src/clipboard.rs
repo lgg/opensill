@@ -296,7 +296,7 @@ impl ClipboardState {
                     let force = state.refresh.swap(false, Ordering::AcqRel);
                     let recovery=retry_at.is_some_and(|at|std::time::Instant::now()>=at);
                     let changed=seq!=last||clipboard_owner!=last_owner;
-                    let observe=force||policy_changed||changed||recovery||notified;
+                    let observe = should_observe(force, policy_changed, changed, recovery, notified, retry);
                     // A queued notification or delayed-render notification
                     // is a refresh hint, not proof of a new user copy.
                     let decision=if observe{recording_decision(force||policy_changed,changed,observed_once,seq,history.enabled())}else{None};
@@ -405,6 +405,20 @@ impl ClipboardState {
             state.refresh();
         });
     }
+}
+
+// Same-version notifications may be caused by delayed rendering itself.
+// They must not restart the fast retry counter or bypass exhausted backoff.
+// A genuine new version, policy change or explicit refresh starts a new cycle.
+fn should_observe(
+    force: bool,
+    policy_changed: bool,
+    changed: bool,
+    recovery_due: bool,
+    notified: bool,
+    failures: u32,
+) -> bool {
+    force || policy_changed || changed || recovery_due || (notified && failures == 0)
 }
 
 fn history_eligible(snapshot: &Snapshot) -> bool {
@@ -547,6 +561,18 @@ mod tests {
         assert!(!same_known_sequence(Some(1),Some(2)));
         assert!(same_known_sequence(Some(1),Some(1)));
     }
+    #[test]
+    fn same_version_notifications_cannot_reset_failed_capture_backoff() {
+        assert!(should_observe(false, false, false, false, true, 0));
+        for failures in 1..=4 {
+            assert!(!should_observe(false, false, false, false, true, failures));
+            assert!(should_observe(false, false, false, true, true, failures));
+            assert!(should_observe(true, false, false, false, true, failures));
+            assert!(should_observe(false, true, false, false, true, failures));
+            assert!(should_observe(false, false, true, false, true, failures));
+        }
+    }
+
     #[test]fn notification_only_does_not_create_new_history_eligibility(){
         assert_eq!(recording_decision(false,false,true,Some(12),true),None);
         assert_eq!(recording_decision(false,true,false,Some(12),true),Some(false));
