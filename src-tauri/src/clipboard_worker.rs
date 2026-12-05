@@ -30,7 +30,7 @@ impl ReadError{
     pub fn status(self) -> &'static str { self.capture_status().label() }
 }
 fn valid_request(r:&Request)->bool{
-    r.baseline.valid()&&r.excluded.len()<=100&&r.excluded.iter().all(|v|!v.trim().is_empty()&&v.trim()==v.as_str()&&v.len()<=260&&!v.contains(['\\','/'])&&!v.chars().any(char::is_control))
+    r.baseline.valid() && opensill_core::settings::valid_capture_exclusions(&r.excluded)
 }
 pub fn serve()->io::Result<()>{
     worker_ipc::serve(MAX_REQUEST,MAX_RESPONSE,|r:Request|{

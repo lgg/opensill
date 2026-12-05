@@ -211,7 +211,7 @@ pub(crate) fn read_bundle(_:CaptureBaseline,_:CaptureMode,_:&[String])->Result<(
 // application exclusions. A null owner (e.g. closed source) has no identity
 // to check; native privacy markers are still applied above.
 fn excluded_owner(owner:isize,name:&str,excluded:&[String])->bool{
-    !excluded.is_empty()&&((owner!=0&&name.is_empty())||excluded.iter().any(|v|v.eq_ignore_ascii_case(name)))
+    !excluded.is_empty() && ((owner != 0 && name.is_empty()) || opensill_core::settings::capture_excludes(excluded, name))
 }
 // A delayed privacy marker can itself advertise another marker. Check the
 // exclusion flag on every iteration and inspect newly advertised flags

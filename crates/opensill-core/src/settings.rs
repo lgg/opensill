@@ -2,6 +2,23 @@ use crate::Rect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Keep authoring and native worker request validation identical.
+pub fn valid_capture_exclusions(excluded: &[String]) -> bool {
+    excluded.len() <= 100 && excluded.iter().all(|name| {
+        !name.trim().is_empty()
+            && name.trim() == name.as_str()
+            && name.len() <= 260
+            && !name.contains(['\\', '/'])
+            && !name.chars().any(char::is_control)
+    })
+}
+
+/// Match only a known executable basename, without case sensitivity.
+/// Each capture adapter decides how to handle an unavailable owner identity.
+pub fn capture_excludes(excluded: &[String], name: &str) -> bool {
+    !name.is_empty() && excluded.iter().any(|entry| entry.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all="snake_case")]
 pub enum Edge { Top, #[default] Bottom, Left, Right }
@@ -95,10 +112,14 @@ impl Settings {
         let mut h=std::collections::hash_map::DefaultHasher::new();
         self.excluded_apps.hash(&mut h);h.finish()
     }
-    pub fn excludes(&self,name:&str)->bool{!name.is_empty()&&self.excluded_apps.iter().any(|s|s.eq_ignore_ascii_case(name))}
+    pub fn excludes(&self, name: &str) -> bool {
+        capture_excludes(&self.excluded_apps, name)
+    }
     pub fn validate(&self)->Result<(),String> {
         self.history_policy.validate()?;
-        if self.excluded_apps.len()>100||self.excluded_apps.iter().any(|s|s.trim().is_empty()||s.trim()!=s.as_str()||s.len()>260||s.contains(['\\','/'])||s.chars().any(char::is_control)){return Err("Use executable basenames for capture exclusions".into());}
+        if !valid_capture_exclusions(&self.excluded_apps) {
+            return Err("Use executable basenames for capture exclusions".into());
+        }
         if self.shortcut.trim().is_empty()||self.shortcut.len()>80||self.shortcut.chars().any(char::is_control){return Err("Invalid shortcut".into());}
         if !self.ai.endpoint.is_empty(){crate::ai::endpoint(&self.ai)?;}
         crate::ai::validate_model_name(&self.ai.model)?;
@@ -346,5 +367,32 @@ mod startup_privacy_tests{
             let decoded:Settings=serde_json::from_str(&json).unwrap();
             assert_eq!(decoded,value);assert!(decoded.validate().is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_exclusion_tests {
+    use super::*;
+    #[test]
+    fn native_and_settings_validation_share_limits() {
+        let mut settings = Settings::default();
+        for names in [
+            vec![],
+            vec!["x.exe".into(); 100],
+            vec!["x.exe".into(); 101],
+            vec!["x".repeat(260)],
+            vec!["x".repeat(261)],
+            vec!["bad\\name.exe".into()],
+            vec!["bad/name.exe".into()],
+            vec![" bad.exe".into()],
+            vec!["bad\0name".into()],
+        ] {
+            settings.excluded_apps = names;
+            assert_eq!(settings.validate().is_ok(), valid_capture_exclusions(&settings.excluded_apps));
+        }
+        let excluded = vec!["KeePass.exe".into()];
+        assert!(capture_excludes(&excluded, "keepass.EXE"));
+        assert!(!capture_excludes(&excluded, ""));
+        assert!(!capture_excludes(&excluded, "notepad.exe"));
     }
 }

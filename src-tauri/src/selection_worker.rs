@@ -15,7 +15,11 @@ fn same_selection(before:&str,after:&str)->bool{
 #[derive(Serialize,Deserialize)]
 pub struct Request{pub target:isize,pub pid:u32,pub parent_pid:u32,pub excluded:Vec<String>}
 impl Request{
-    fn valid(&self)->bool{self.target!=0&&self.pid!=0&&self.parent_pid!=0&&self.pid!=self.parent_pid&&self.excluded.len()<=100&&self.excluded.iter().all(|x|!x.trim().is_empty()&&x.trim()==x.as_str()&&x.len()<=260&&!x.contains(['\\','/'])&&!x.chars().any(char::is_control))}
+    fn valid(&self) -> bool {
+        self.target != 0 && self.pid != 0 && self.parent_pid != 0
+            && self.pid != self.parent_pid
+            && opensill_core::settings::valid_capture_exclusions(&self.excluded)
+    }
 }
 #[cfg(windows)]
 pub fn serve()->io::Result<()>{
@@ -26,7 +30,7 @@ pub fn serve()->io::Result<()>{
         let current=||crate::foreground::target()==Some(r.target)&&crate::foreground::window_pid(r.target)==Some(r.pid);
         if !current(){return Ok(None);}
         let name=crate::foreground::window_executable(r.target);
-        if name.is_empty()||r.excluded.iter().any(|e|e.eq_ignore_ascii_case(&name)){return Ok(None);}
+        if name.is_empty()||opensill_core::settings::capture_excludes(&r.excluded, &name){return Ok(None);}
         if automation.is_none(){automation=UIAutomation::new().ok();}
         let text=automation.as_ref().and_then(|a|{
             let root=a.get_raw_view_walker().ok()?;
@@ -38,7 +42,7 @@ pub fn serve()->io::Result<()>{
                     let pid=node.get_process_id().ok()? as u32;
                     if pid==r.parent_pid||pid==std::process::id()||node.is_password().ok()?{return Some(false);}
                     let executable=crate::foreground::process_executable(pid);
-                    if executable.is_empty()||r.excluded.iter().any(|e|e.eq_ignore_ascii_case(&executable)){return Some(false);}
+                    if executable.is_empty()||opensill_core::settings::capture_excludes(&r.excluded, &executable){return Some(false);}
                     let handle=node.get_native_window_handle().ok()?;
                     let hwnd:isize=handle.into();
                     if hwnd==r.target{return Some(pid==r.pid);}
