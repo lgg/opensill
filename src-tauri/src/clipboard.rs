@@ -452,8 +452,18 @@ fn capture_parts(
     Ok(Some(bundle))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum NativeCaptureError {
+    Busy,
+    Unavailable,
+}
+
 #[cfg(windows)]
-pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<(Snapshot,Bundle),()>{
+pub(crate) fn read_bundle(
+    rich: bool,
+    excluded: &[String],
+    image_only: bool,
+) -> Result<(Snapshot, Bundle), NativeCaptureError> {
     use windows_sys::Win32::{System::{DataExchange::*,Memory::*},Foundation::HGLOBAL};
     struct Lock;impl Drop for Lock{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Global(HGLOBAL);impl Drop for Global{fn drop(&mut self){unsafe{GlobalUnlock(self.0);}}}
@@ -487,26 +497,34 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
     let image_available;
     let captured_sequence;
     {
-        if unsafe{OpenClipboard(std::ptr::null_mut())}==0{return Err(());}
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+            return Err(NativeCaptureError::Busy);
+        }
         let _lock=Lock;
-        if private()?{return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),bundle));}
+        if private().map_err(|_| NativeCaptureError::Unavailable)? {
+            return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private), sequence()), bundle));
+        }
         // Reject changes between the process lookup and opening the clipboard.
-        if unsafe{GetClipboardOwner()}!=owner{return Err(());}
+        if unsafe { GetClipboardOwner() } != owner {
+            return Err(NativeCaptureError::Busy);
+        }
         if excluded_owner(owner as isize,&name,excluded){return Ok((with_sequence(Snapshot::empty(CaptureStatus::Excluded),sequence()),bundle));}
         if !materialize_formats(&formats,
             |id| unsafe { IsClipboardFormatAvailable(id) } != 0,
-            |id| read(id, 0).map(|_| ()), &private)? {
+            |id| read(id, 0).map(|_| ()), &private).map_err(|_| NativeCaptureError::Unavailable)? {
             return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private), sequence()), Bundle::default()));
         }
-        let materialized_sequence = sequence().ok_or(())?;
-        bundle = match capture_parts(formats, rich, image_only, read, private)? {
+        let materialized_sequence = sequence().ok_or(NativeCaptureError::Busy)?;
+        bundle = match capture_parts(formats, rich, image_only, read, private).map_err(|_| NativeCaptureError::Unavailable)? {
             Some(parts) => parts,
             None => return Ok((with_sequence(Snapshot::empty(CaptureStatus::Private),sequence()),Bundle::default())),
         };
-        if unsafe{GetClipboardOwner()}!=owner{return Err(());}
+        if unsafe { GetClipboardOwner() } != owner {
+            return Err(NativeCaptureError::Busy);
+        }
         image_available=image_ids.iter().any(|&id|id!=0&&unsafe{IsClipboardFormatAvailable(id)}!=0);
         captured_sequence=sequence();
-        if captured_sequence != Some(materialized_sequence) { return Err(()); }
+        if captured_sequence != Some(materialized_sequence) { return Err(NativeCaptureError::Busy); }
     } // no database, decoding or UI while holding clipboard
     if image_only{let mut s=Snapshot::empty(CaptureStatus::Image);s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
     if bundle.parts.is_empty(){let mut s=Snapshot::empty(if image_available{CaptureStatus::Image}else{CaptureStatus::UnsupportedFormat});s.image_available=image_available;return Ok((with_sequence(s,captured_sequence),bundle));}
@@ -530,7 +548,7 @@ pub(crate) fn read_bundle(rich:bool,excluded:&[String],image_only:bool)->Result<
 }
 fn with_sequence(mut snapshot:Snapshot,sequence:Option<u32>)->Snapshot{snapshot.sequence=sequence;snapshot}
 #[cfg(not(windows))]
-pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),()>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
+pub(crate) fn read_bundle(_:bool,_:&[String],_:bool)->Result<(Snapshot,Bundle),NativeCaptureError>{Ok((Snapshot::empty(CaptureStatus::UnsupportedPlatform),Bundle::default()))}
 #[cfg(test)]
 mod tests {
     use super::*;

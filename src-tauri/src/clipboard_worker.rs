@@ -1,15 +1,23 @@
 //! Persistent native clipboard worker: terminate on delayed rendering rather than
 //! abandoning a thread that might hold the Windows clipboard lock.
-use crate::{clipboard::{Snapshot,CaptureStatus},clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
+use crate::{clipboard::{Snapshot,CaptureStatus,NativeCaptureError},clipboard_formats::{Bundle,MAX_IMAGE_INPUT},worker_ipc};
 use serde::{Serialize,Deserialize};
 use std::io;
 const MAX_REQUEST:usize=32*1024;
 const MAX_RESPONSE:usize=MAX_IMAGE_INPUT+1024*1024;
 #[derive(Serialize,Deserialize)]
 struct Request{rich:bool,image_only:bool,excluded:Vec<String>}
-type Response=Result<(Snapshot,Bundle),()>;
+type Response=Result<(Snapshot,Bundle),NativeCaptureError>;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum ReadError{Busy,Timeout,Unavailable,Cancelled}
+impl From<NativeCaptureError> for ReadError {
+    fn from(error: NativeCaptureError) -> Self {
+        match error {
+            NativeCaptureError::Busy => Self::Busy,
+            NativeCaptureError::Unavailable => Self::Unavailable,
+        }
+    }
+}
 impl ReadError{
     pub fn capture_status(self) -> CaptureStatus {
         match self {
@@ -45,16 +53,27 @@ impl Reader{
             self.client.request_cancellable("--opensill-clipboard-worker",request,MAX_REQUEST,MAX_RESPONSE,
                 std::time::Duration::from_millis(if image_only{5000}else{2000}),cancel)
                 .map_err(|e|match e{worker_ipc::TransportError::Timeout=>ReadError::Timeout,worker_ipc::TransportError::Cancelled=>ReadError::Cancelled,_=>ReadError::Unavailable})?
-                .map_err(|_|ReadError::Busy)
+                .map_err(ReadError::from)
         }
         #[cfg(not(windows))]{
-            crate::clipboard::read_bundle(rich,excluded,image_only).map_err(|_|ReadError::Busy)
+            crate::clipboard::read_bundle(rich,excluded,image_only).map_err(ReadError::from)
         }
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn native_read_failures_are_distinct_from_clipboard_contention() {
+        for (error, expected) in [
+            (NativeCaptureError::Busy, ReadError::Busy),
+            (NativeCaptureError::Unavailable, ReadError::Unavailable),
+        ] {
+            let frame = bincode::serialize(&error).unwrap();
+            let decoded: NativeCaptureError = bincode::deserialize(&frame).unwrap();
+            assert_eq!(ReadError::from(decoded), expected);
+        }
+    }
     #[test]fn invalid_modes_and_exclusions(){
         assert!(!valid_request(&Request{rich:true,image_only:true,excluded:vec![]}));
         assert!(!valid_request(&Request{rich:false,image_only:false,excluded:vec!["bad\0name".into()]}));
