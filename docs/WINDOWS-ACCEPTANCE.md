@@ -80,7 +80,7 @@ Record each case as PASS / FAIL / BLOCKED / NOT RUN, with build SHA, Windows ver
 
 ### Repeated Windows checks
 
-The owner-authorized master workflow now retains a dedicated local checkout and Cargo target between runs on the same runner account. A one-time migration can reuse the previous known checkout. A new runner/cache may still require a cold compilation. No cache or raw logs are uploaded. The log reports only allowlisted Rust codes and verified repository-relative source locations, plus failed test names. No automatic retry loops; master changes to source, tests, manifests and verification scripts trigger one verification. The local Cargo.lock is retained until it can be reviewed and committed.
+The owner-authorized master workflow now retains a dedicated local checkout and Cargo target between runs on the same runner account. A one-time migration can reuse the previous known checkout. A new runner/cache may still require a cold compilation. No cache or raw logs are uploaded. The log reports only allowlisted Rust codes and verified repository-relative source locations, plus failed test names. The original master workflow triggered verification on source changes. The post-MVP hardening candidate replaces that trigger with explicit dispatch only; neither branch pushes nor PR edits start a verification. No automatic retry loops. The local Cargo.lock is retained until it can be reviewed and committed.
 
 ### Native test build storage
 
@@ -95,4 +95,18 @@ To locate the built executable on the same runner account, use the local checkou
 
 ### Verified executable and exact dependency resolution
 
-The evidence-only run [47125555216](https://github.com/lgg/opensill/actions/runs/47125555216) verified that the local Windows executable exists with an MZ header, 37,224,448 bytes, SHA-256 `b51a7b5eda3e4233d037fed3785e2f0a18c869df49a5bb88e58dfd66654c3f95`. It exported only the validated public Cargo.lock content. Git blob SHA `18658419d6d9e52966435ad9c95122477a154994` matches the runner's exact lockfile bytes. The lockfile is now tracked; future Windows verification uses `--locked`. The one-time evidence workflow is removed. No executable or private log was uploaded. The locked confirmation run and interactive acceptance remain pending.
+The evidence-only run [47125555216](https://github.com/lgg/opensill/actions/runs/47125555216) verified that the local Windows executable exists with an MZ header, 37,224,448 bytes, SHA-256 `b51a7b5eda3e4233d037fed3785e2f0a18c869df49a5bb88e58dfd66654c3f95`. It exported only the validated public Cargo.lock content. Git blob SHA `18658419d6d9e52966435ad9c95122477a154994` matches the runner's exact lockfile bytes. The lockfile is now tracked; future Windows verification uses `--locked`. The one-time evidence workflow is removed. No executable or private log was uploaded. The locked confirmation result must be established from its actual run; this historical checkpoint is not evidence for the post-MVP candidate.
+
+## Post-MVP hardening acceptance additions (issue #3)
+
+The shared workflow entry point `windows-mvp.yml` takes an explicit dispatch on the quality branch or master; it runs the shared locked Windows build in verification mode only. Release publication is separate and requires an explicit confirmation on master. Do not start a build for each source commit, rerun unrelated old runs, publish a release or install system tools. Execute one consolidated verification only after the remaining source review/formatting gate; require actual results before merge.
+
+Keep these interactive cases in issue #1, and record NOT RUN until reproduced on Windows:
+
+- Display identity: reorder identical display names; disconnect/reconnect a dock, use negative coordinates and mixed DPI, and change the layout with an ambiguous hardware ID. Confirm unique hardware profiles persist, ambiguous profiles are not silently migrated, and a known duplicate is not promoted during the running session. Check restart behavior separately; insufficient IDs cannot prove physical identity.
+- Clipboard privacy: delay a supported format and a privacy marker; test markers advertised by another delayed marker, unreadable markers, owner/sequence changes, and recovery after a timed-out renderer. With history both off and on, private content must never appear in preview/actions/history. Repeat alongside PasteBar and Flow Launcher; confirm no capture-only writes and no permanent lock after worker termination.
+- Native Explorer: single/multiple selection and empty folder, non-filesystem items, Unicode and long paths, close/switch windows during query, unsupported/network contexts, and a busy provider. Validate actual local-path filtering, bounded failure, no clipboard mutation, and correct recovery.
+- Native process lifetime: run the existing descendant/revocation fixtures and check timeout/cancellation/worker reuse under the target runner's nested job environment. Containment is lifetime management, not a sandbox.
+- Selection: toggle pause/resume during a provider read and change the foreground target or application exclusions; verify that late data/status never revives old context. Verify the familiar UI status labels.
+
+The candidate's new Rust regressions require compilation and execution on a Rust-capable Windows environment. A passing mock UI run or a source inspection alone cannot establish these native behaviors.
