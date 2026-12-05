@@ -178,6 +178,17 @@ fn context_on_display(mode:opensill_core::settings::Mode,focused:bool,frozen:boo
 fn publication_current(expected:(u64,u64,u64,u64),actual:(u64,u64,u64,u64),usable:bool,target_current:bool)->bool{
     usable&&target_current&&expected==actual
 }
+
+// Epochs invalidate policy changes, not ordinary copies or a changed
+// selection within the same window. Compare the effective snapshot again
+// after building the action catalog, including the unchanged-stamp path.
+fn snapshot_still_current(
+    show_context: bool,
+    expected: &Snapshot,
+    read_current: impl FnOnce() -> Snapshot,
+) -> bool {
+    !show_context || expected == &read_current()
+}
 #[tauri::command]
 pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<String>)->PanelContext{
     let clipboard=app.state::<ClipboardState>();
@@ -197,10 +208,20 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     if !profile.enabled||!usable{profile.show_context=false;}
     if !context_on_display(prefs.mode,displays.focused(window.label()),frozen.is_some()){profile.show_context=false;}
     let prefer_selection=profile.prefer_selection;
-    let selection=if profile.show_context&&prefer_selection&&selected.enabled()&&identity.is_some()&&!executable.is_empty()&&!prefs.excludes(&executable){
-        match &frozen{Some(s)if s.selection_epoch==selected.generation()&&s.policy==policy=>s.selection.clone(),Some(_)=>None,None=>selected.for_target(target,policy)}
-    }else{None};
-    let selection=selection.filter(|_|selected.enabled()&&selected.generation()==selection_epoch);
+    let selection_eligible = profile.show_context && prefer_selection
+        && identity.is_some() && !executable.is_empty() && !prefs.excludes(&executable);
+    let read_selection = || {
+        if !selection_eligible || !selected.enabled() || selected.generation() != selection_epoch {
+            return None;
+        }
+        let value = match &frozen {
+            Some(s) if s.selection_epoch == selection_epoch && s.policy == policy => s.selection.clone(),
+            Some(_) => None,
+            None => selected.for_target(target, policy),
+        };
+        value.filter(|_| selected.enabled() && selected.generation() == selection_epoch)
+    };
+    let selection = read_selection();
     // Focus can move to another OpenSill utility while the external HWND
     // remains alive and foreground::target() still returns None.
     let still_usable=usable&&profile.enabled&&usable_panel(&app,&window);
@@ -217,7 +238,9 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     if current_epochs!=epochs||app.state::<Preferences>().shared().1!=revision{profile.show_context=false;}
     let snapshot=if !profile.show_context{Snapshot::empty(crate::clipboard::CaptureStatus::Changed)}else{snapshot};
     let context_stamp=stamp(&snapshot,&executable,target_token.as_deref(),revision,profile.show_context,still_usable,window.label(),epochs);
+    let mut snapshot = Some(snapshot);
     let context=if known_context.as_deref()==Some(context_stamp.as_str()){None}else{
+        let snapshot = snapshot.take().expect("context snapshot is present");
         let actions=if profile.show_context{actions::matching_snapshot(&app,&prefs,revision,&snapshot,&executable)}else{Vec::new()};
         let call_control=if still_usable&&profile.enabled&&profile.show_call&&target_token.is_some(){opensill_core::calls::end_control(&executable).map(|c|c.name.to_owned())}else{None};
         let mut languages=vec![prefs.translation_language.clone()];languages.extend(prefs.extra_translation_languages.iter().cloned());
@@ -240,7 +263,26 @@ pub fn panel_context(app:AppHandle,window:WebviewWindow,known_context:Option<Str
     let current=(clipboard.generation(),selected.generation(),displays.topology_generation(),app.state::<Preferences>().shared().1);
     let expected=(clipboard_epoch,selection_epoch,display_epoch,revision);
     let context_still_visible=!result.profile.show_context||context_on_display(prefs.mode,displays.focused(window.label()),frozen.as_ref().is_some_and(|s|app.state::<KeyboardContext>().still_current(&window,s)));
-    if !publication_current(expected,current,usable_now,target_current)||!context_still_visible{result.revoke();}
+    let snapshot_current = if !result.profile.show_context {
+        true
+    } else {
+        // The snapshot is owned by either the returned context or the
+        // unchanged-stamp branch, never copied just for the final check.
+        let reviewed = result.context.as_ref().map(|data| &data.snapshot).or(snapshot.as_ref());
+        reviewed.is_some_and(|reviewed| snapshot_still_current(true, reviewed, || {
+            if same {
+                read_selection().unwrap_or_else(|| clipboard.current(policy))
+            } else {
+                clipboard.current(policy)
+            }
+        }))
+    };
+    // Read epochs again after the second native snapshot lookup.
+    let final_epochs = (clipboard.generation(), selected.generation(), displays.topology_generation(), app.state::<Preferences>().shared().1);
+    if !publication_current(expected,current,usable_now,target_current)
+        || final_epochs != expected || !context_still_visible || !snapshot_current {
+        result.revoke();
+    }
     result
 }
 // Custom action inputs are obtained from the native snapshot, never from
@@ -285,6 +327,24 @@ pub fn validate_panel_context(app:AppHandle,window:WebviewWindow,expected:String
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn publication_rejects_changed_copy_or_selection_without_epoch_change() {
+        let mut reviewed = Snapshot::empty(crate::clipboard::CaptureStatus::Ready);
+        reviewed.text = "reviewed".into();
+        reviewed.sequence = Some(42);
+        assert!(snapshot_still_current(true, &reviewed, || reviewed.clone()));
+        let mut changed = reviewed.clone();
+        changed.sequence = Some(43);
+        assert!(!snapshot_still_current(true, &reviewed, || changed));
+        let mut selection = reviewed.clone();
+        selection.source = opensill_core::actions::InputSource::Selection;
+        selection.sequence = None;
+        let mut changed = selection.clone();
+        changed.text = "new selection".into();
+        assert!(!snapshot_still_current(true, &selection, || changed));
+        assert!(snapshot_still_current(false, &reviewed, || panic!("hidden context must not read capture")));
+    }
+
     #[test]fn custom_action_requires_current_visible_context_and_matching_key(){
         fn context(show:bool)->PanelContext{
             PanelContext{context_stamp:"1234567890abcdef".into(),interactive:true,context:Some(ContextData{
