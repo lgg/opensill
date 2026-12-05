@@ -5,27 +5,51 @@ pub struct Item{pub id:String,pub preview:String}
 #[derive(Default)]
 pub struct PreviewState(std::sync::Mutex<Preview>);
 #[derive(Default)]
-struct Preview{revision:u64,ids:std::collections::HashSet<String>}
+enum PreviewPhase {
+    #[default]
+    Idle,
+    Loading,
+    Published(std::collections::HashSet<String>),
+}
+#[derive(Default)]
+struct Preview {
+    revision: u64,
+    phase: PreviewPhase,
+}
 #[derive(Serialize)]
 pub struct PreviewView{pub token:String,pub items:Vec<Item>}
 impl Preview{
     fn token(&self)->String{self.revision.to_string()}
-    fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.ids.clear();}
-    fn publish(&mut self,revision:u64,items:Vec<Item>)->Result<PreviewView,String>{
-        if self.revision!=revision{return Err("Windows history preview closed or changed".into());}
+    fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.phase = PreviewPhase::Idle;
+    }
+
+    fn begin(&mut self) -> u64 {
+        self.clear();
+        self.phase = PreviewPhase::Loading;
+        self.revision
+    }
+
+    fn publish(&mut self, revision: u64, items: Vec<Item>) -> Result<PreviewView, String> {
+        if self.revision != revision || !matches!(self.phase, PreviewPhase::Loading) {
+            return Err("Windows history preview closed or changed".into());
+        }
         let mut ids=std::collections::HashSet::new();
         let items:Vec<_>=items.into_iter().filter(|item|valid_id(&item.id)&&ids.insert(item.id.clone())).take(100).map(|mut item|{item.preview=preview_text(&item.preview);item}).collect();
         // Keep only identifiers for the actual displayed rows, not their content.
-        self.ids=items.iter().map(|item|item.id.clone()).collect();
+        self.phase = PreviewPhase::Published(items.iter().map(|item| item.id.clone()).collect());
         Ok(PreviewView{token:self.token(),items})
     }
-    fn permits(&self,token:&str,id:&str)->bool{token==self.token()&&self.ids.contains(id)}
+    fn permits(&self, token: &str, id: &str) -> bool {
+        token == self.token() && matches!(&self.phase, PreviewPhase::Published(ids) if ids.contains(id))
+    }
 }
 impl PreviewState{
     pub fn clear(&self){self.0.lock().unwrap_or_else(|e|e.into_inner()).clear();}
     pub fn begin(&self)->Result<u64,String>{
         let mut p=self.0.lock().map_err(|_|"Windows history preview unavailable")?;
-        p.clear();Ok(p.revision)
+        Ok(p.begin())
     }
     pub fn publish(&self,revision:u64,items:Vec<Item>)->Result<PreviewView,String>{
         self.0.lock().map_err(|_|"Windows history preview unavailable")?.publish(revision,items)
@@ -106,6 +130,23 @@ mod preview_tests{
         assert!(state.revoke(&view.token));assert!(state.check(&view.token,"a").is_err());
         assert!(state.publish(revision,vec![item("a")]).is_err());
     }
+    #[test]
+    fn history_revision_can_publish_only_once_even_when_empty() {
+        let state = PreviewState::default();
+        assert!(state.publish(0, vec![item("unreviewed")]).is_err());
+        let revision = state.begin().unwrap();
+        assert!(state.check(&revision.to_string(), "unreviewed").is_err());
+        let empty = state.publish(revision, vec![]).unwrap();
+        assert!(empty.items.is_empty());
+        assert!(state.publish(revision, vec![item("unreviewed")]).is_err());
+        assert!(state.check(&empty.token, "unreviewed").is_err());
+        let next = state.begin().unwrap();
+        let view = state.publish(next, vec![item("approved")]).unwrap();
+        assert!(state.publish(next, vec![item("replacement")]).is_err());
+        assert!(state.check(&view.token, "approved").is_ok());
+        assert!(state.check(&view.token, "replacement").is_err());
+    }
+
     #[test]fn old_revoke_cannot_invalidate_new_preview_and_close_invalidates_pending_load(){
         let state=PreviewState::default();
         let first=state.publish(state.begin().unwrap(),vec![item("a")]).unwrap();
