@@ -9,7 +9,7 @@ function assertionCounter(){
 function contract(main,pages,builtins){
  const match=main.match(/generate_handler!\[(.*?)\]/s);
  ensure(match,"Rust invoke handler missing");
- const handlers=new Set(match[1].split(",").map(x=>x.trim().split("::").pop()));
+ const handlers=new Set(match[1].split(",").map(x=>x.trim()).filter(Boolean).map(x=>x.split("::").pop()));
  let commands=0,ids=0;
  for(const [name,{js,html}] of Object.entries(pages)){
    new Function(js);
@@ -19,10 +19,14 @@ function contract(main,pages,builtins){
    for(const m of js.matchAll(/invoke\("([a-z_]+)"/g)){ensure(handlers.has(m[1]),name+": missing Rust command "+m[1]);commands++;}
  }
  if(builtins&&pages.app){
-   const enumBody=builtins.match(/pub enum Id\{([^}]+)\}/)[1];
-   const expected=enumBody.split(",").map(s=>s.trim());
+   const enumMatch=builtins.match(/pub\s+enum\s+Id\s*\{([^}]+)\}/);
+   ensure(enumMatch,"Rust built-in ID enum missing");
+   const expected=enumMatch[1].split(",").map(s=>s.trim()).filter(Boolean);
+   ensure(expected.length>0&&expected.every(id=>/^\w+$/.test(id)),"Unsupported built-in ID enum");
    ensure(pages.app.js.includes('invoke("run_builtin"'),"missing native built-in IPC");
-   const dispatch=main.slice(main.indexOf("async fn run_builtin("),main.indexOf("\nfn open_browser("));
+   const start=main.indexOf("async fn run_builtin("),end=main.indexOf("\nfn open_browser(",start);
+   ensure(start>=0&&end>start,"Rust built-in dispatch missing");
+   const dispatch=main.slice(start,end);
    for(const id of expected)ensure(new RegExp("\\bId::"+id+"\\b").test(dispatch),"missing native built-in dispatch: "+id);
    // The panel now requires an explicit nonempty acknowledgement. Catch
    // the former native utility-open branches returning an empty string.
@@ -130,7 +134,11 @@ function backendContractSelfTest(){
   let failed=false;try{backendContract(sources,page(js));}catch(_){failed=true;}ensure(failed,"invalid IPC accepted: "+js);
  }
  let failed=false;try{backendContract({main:"generate_handler![missing]"},{});}catch(_){failed=true;}ensure(failed,"missing annotated definition accepted");
- return 5;
+ const formatted={main:"#[tauri::command]\nasync fn run_builtin(\n    id: String,\n) {}\nfn open_browser() {}\ngenerate_handler![\n    run_builtin,\n]"};
+ ensure(backendContract(formatted,page('invoke("run_builtin",{id:"copy"})')).registered===1,"formatted handler rejected");
+ const main=formatted.main.replace(") {}",") { let _ = Id::Copy; }");
+ ensure(contract(main,{app:{js:'invoke("run_builtin",{id:"copy"})',html:""}},"pub enum Id {\n    Copy,\n}").handlers===1,"formatted built-in enum or handler rejected");
+ return 7;
 }
 // Preserve registration order for multiple listeners. The old mock silently
 // replaced the first listener when a second was registered on the same event.
@@ -153,7 +161,13 @@ async function mockDomSelfTest(){
  document.addEventListener("visibilitychange",()=>seen.push("hide1"));
  document.addEventListener("visibilitychange",()=>seen.push("hide2"));
  document.events.visibilitychange();ensure(seen.slice(-2).join(",")==="hide1,hide2","mock replaced document listener");
- return 3;
+ const fixture=mockDom('<form id="form"><input id="field" value="default"><textarea id="notes">original</textarea><select id="choice"><option value="a">A</option><option value="b" selected>B</option></select><input id="flag" type="checkbox" checked></form><input id="outside" value="outside">').nodes;
+ fixture.get("field").value="changed";fixture.get("notes").value="changed";fixture.get("choice").value="a";fixture.get("flag").checked=false;fixture.get("outside").value="untouched";
+ fixture.get("form").reset();
+ ensure(fixture.get("field").value==="default"&&fixture.get("notes").value==="original","mock reset lost form text defaults");
+ ensure(fixture.get("choice").value==="b"&&fixture.get("flag").checked,"mock reset lost selection or checkbox default");
+ ensure(fixture.get("outside").value==="untouched","mock reset changed a control outside the form");
+ return 6;
 }
 function mockDom(html){
  const nodes=new Map();
@@ -166,11 +180,31 @@ function mockDom(html){
    addEventListener(name,fn){registerListener(this,name,fn);}
    setAttribute(){}
    removeAttribute(name){delete this[name];}
-   reset(){}
+   reset(){ensure(this.tagName==="form","reset called on non-form element");for(const control of this.controls){control.value=control.defaultValue;control.checked=control.defaultChecked;}}
    focus(){document.activeElement=this;}
    async click(){if(!this.disabled&&this.events.click)await this.events.click();}
  }
- for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],new Element("id"));
+ const attr=(source,name)=>source.match(new RegExp("(?:^|\\s)"+name+'="([^"]*)"'))?.[1];
+ for(const match of html.matchAll(/<([a-z][\w-]*)\b([^>]*\bid="[^"]+"[^>]*)>/gi))nodes.set(attr(match[2],"id"),new Element(match[1].toLowerCase()));
+ // Model static form defaults from the fixture, not from the application under test.
+ for(const match of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)){
+  const form=nodes.get(attr(match[1],"id"));if(!form)continue;
+  form.controls=[];
+  for(const field of match[2].matchAll(/<input\b([^>]*)>|<(textarea|select)\b([^>]*)>([\s\S]*?)<\/\2>/gi)){
+   const tag=field[2]||"input",attrs=field[1]??field[3],control=nodes.get(attr(attrs,"id"));
+   if(!control)continue;
+   let value=attr(attrs,"value")??"";
+   if(tag==="textarea")value=field[4];
+   if(tag==="select"){
+    const options=[...field[4].matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)];
+    const selected=options.find(option=>/(?:^|\s)selected(?:\s|=|$)/.test(option[1]))??options[0];
+    value=selected?(attr(selected[1],"value")??selected[2]):"";
+   }
+   control.defaultValue=control.value=value;
+   control.defaultChecked=control.checked=/(?:^|\s)checked(?:\s|=|$)/.test(attrs);
+   form.controls.push(control);
+  }
+ }
  const strip=new Element("div");
  document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){registerListener(this,name,fn);},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
  return {document,nodes};
@@ -323,8 +357,7 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("action draft"),"saving silently ignored an unapplied rule edit");
  await nodes.get("cancel-edit").click();
- // The mock form reset does not clear individual fields; simulate the browser reset.
- nodes.get("name").value="";nodes.get("template").value="";
+ ensure(nodes.get("name").value===""&&nodes.get("template").value===""&&nodes.get("trigger").value==="always"&&nodes.get("action").value==="url","cancel edit did not restore form defaults");
  await nodes.get("import").click();await settle();await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("pending manifest"),"saving silently ignored pending manifest");
  await nodes.get("cancel-import").click();await nodes.get("save").click();await settle();
@@ -333,7 +366,8 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===3&&nodes.get("status").textContent.includes("action draft"),"new draft silently ignored");
  ensure(nodes.get("cancel-edit").textContent==="Clear draft","new draft has no clear button");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";
+ await nodes.get("cancel-edit").click();
+ ensure(nodes.get("name").value==="","clear draft did not reset the name");
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"new draft could not be cleared");
  failReload=true;await nodes.get("reload-extensions").click();await settle();
@@ -392,13 +426,13 @@ async function actionSmoke(page){
  ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","late import restored stale review after visibility change");
  await nodes.get("import").click();await settle();ensure(!nodes.get("accept-import").hidden,"import did not recover after visibility change");
  document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","hidden editor retained pending manifest approval");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ await nodes.get("cancel-edit").click();ensure(nodes.get("name").value===""&&nodes.get("template").value==="","cancel did not clear action draft");
  const originalCount=nodes.get("rules").children.length,firstRow=nodes.get("rules").children[0],firstLabel=firstRow.children[0].textContent;
  await firstRow.children.find(b=>b.textContent==="Duplicate").click();await settle();
  ensure(nodes.get("rules").children.length===originalCount+1&&nodes.get("rules").children[1].children[0].textContent===firstLabel+" (disabled)","duplicated rule was not inserted disabled");
  holdPreview=false;const duplicate=nodes.get("rules").children[1];await duplicate.children.find(b=>b.textContent==="Edit").click();await nodes.get("test-rule").click();await settle();
  ensure(calls.filter(c=>c.cmd==="preview_custom_rule").at(-1).args.rule.enabled===true&&nodes.get("sample-result").textContent.includes("Testing disabled draft"),"disabled duplicate could not be tested safely");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ await nodes.get("cancel-edit").click();ensure(nodes.get("name").value===""&&nodes.get("template").value==="","cancel did not clear action draft");
  ensure(nodes.get("rules").children[1].children[0].textContent.endsWith("(disabled)"),"preview activated disabled rule");
  await nodes.get("rules").children[1].children.find(b=>b.textContent==="Up").click();await settle();
  ensure(nodes.get("rules").children[0].children[0].textContent.endsWith("(disabled)"),"rule reorder did not change panel order");
@@ -1061,7 +1095,7 @@ async function pathsSmoke(page){
 async function filesSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],intervals=[];
- let holdProgress=false,resolveProgress,progressReply=null;
+ let holdProgress=false,resolveProgress,progressReply=null,failProgress=false;
  let cancelFolder=false,holdProcess=false,resolveProcess,holdOcr=false,resolveOcr,holdImagePreview=false,resolveImagePreview;
  let failProcess=false,previousAvailable=true;
  let failReload=false,failChoose=false,copyAccepted=true,ocrNumber=0,chosen=false,edited=false,failLanguages=false,unknownCancel=false,unknownOutput=false,appendReply={status:"cancelled"},rejectChoose=false,languages=[{tag:"ru-RU",name:"Русский"},{tag:"en-US",name:"English"}];
@@ -1070,7 +1104,7 @@ async function filesSmoke(page){
  if(cmd==="ocr_languages"){if(failLanguages)throw Error("Unavailable");return languages;}
  if(cmd==="edit_image_batch"){edited=true;return {files:[{path:"b.png"},{path:"a.png"}],token:"3"};}
  if(cmd==="recognize_images"){if(holdOcr)return new Promise(r=>resolveOcr=r);return {text:"recognized\r\ntext",token:"ocr-"+(++ocrNumber),recognized:1,empty:0,failed:chosen?[]:[{file:"b.png",error:"decode failed"}],cancelled:false,operation_id:args.operationId};}
- if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);return progressReply;}
+ if(cmd==="image_operation_progress"){if(holdProgress)return new Promise(r=>resolveProgress=r);if(failProgress)throw Error("Private progress details");return progressReply;}
  if(cmd==="cancel_image_operation")return unknownCancel?null:true;
  if(cmd==="copy_ocr_text")return copyAccepted;
  if(cmd==="save_ocr_text")return "C:/OpenSill-OCR.txt";
@@ -1191,19 +1225,40 @@ async function filesSmoke(page){
  progressReply={phase:"convert",completed:1,total:2,cancelled:false};await intervals[0]();await settle();
  ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress").value===1&&nodes.get("job-progress").max===2&&nodes.get("job-progress-label").textContent.includes("1/2"),"native progress not displayed");
  ensure(calls.some(c=>c.cmd==="image_operation_progress"&&c.args.operationId===active.operationId),"progress queried wrong operation");
+ failProgress=true;
+ await intervals[0]();
+ ensure(!nodes.get("job-progress").hidden,"transient progress failure immediately removed last known progress");
+ await intervals[0]();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("Progress unavailable"),"repeated progress errors were hidden");
+ ensure(!nodes.get("job-progress-label").textContent.includes("Private progress")&&!nodes.get("cancel-operation").disabled,"progress error leaked details or blocked cancellation");
+ failProgress=false;await intervals[0]();
+ ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("1/2"),"valid progress did not recover");
+ const savedProgress=progressReply;progressReply={phase:"unknown",total:2,completed:0,cancelled:false};
+ await intervals[0]();await intervals[0]();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("Progress unavailable"),"malformed progress was silently ignored");
+ progressReply=savedProgress;await intervals[0]();
  unknownCancel=true;await nodes.get("cancel-operation").click();await settle();ensure(!nodes.get("cancel-operation").disabled&&nodes.get("status").textContent.includes("outcome unavailable"),"unknown cancellation falsely acknowledged");unknownCancel=false;
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.some(c=>c.cmd==="cancel_image_operation"&&c.args.operationId===active.operationId),"cancel not bound to active operation");
  holdProgress=true;const lateProgress=intervals[0]();await settle();
+ const resolveLateProgress=resolveProgress;
  resolveProcess({saved:["partial.png"],sizes:[{input_bytes:1024,output_bytes:2048,width:null,height:null}],failed:[],cancelled:true,token:null,preserved:false,operation_id:active.operationId});await processing;await settle();holdProcess=false;
- resolveProgress({phase:"convert",completed:2,total:2,cancelled:true});await lateProgress;holdProgress=false;await settle();
- ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent==="","late progress replaced completed operation state");
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent==="","completed operation retained progress");
  ensure(nodes.get("cancel-operation").disabled&&nodes.get("status").textContent==="Cancelled · 1 files saved · 0 failed","partial cancellation result lost");
  ensure(nodes.get("output").children[0].children.slice(1).every(b=>b.disabled),"unbound output still offered actions");
  ensure(nodes.get("output").children[0].children[0].textContent.includes("100.0% larger")&&!nodes.get("output").children[0].children[0].textContent.includes("×"),"larger PDF output mislabeled as compression or image dimensions");
  holdOcr=true;const ocrPending=nodes.get("ocr").click();await settle();
  const currentOcr=calls.filter(c=>c.cmd==="recognize_images").at(-1).args;
  ensure(currentOcr.operationId!==active.operationId&&!nodes.get("cancel-operation").disabled,"OCR reused earlier operation identity");
+ const nextProgress=intervals[0]();await settle();
+ ensure(calls.filter(c=>c.cmd==="image_operation_progress").at(-1).args.operationId===currentOcr.operationId,"obsolete pending progress blocked the next operation");
+ const progressCalls=calls.filter(c=>c.cmd==="image_operation_progress").length;
+ resolveLateProgress({phase:"convert",completed:2,total:2,cancelled:true});await lateProgress;await settle();
+ ensure(nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent==="","late progress replaced the next operation's state");
+ await intervals[0]();await settle();
+ ensure(calls.filter(c=>c.cmd==="image_operation_progress").length===progressCalls,"obsolete progress released a newer request's lease");
+ resolveProgress({phase:"ocr",completed:0,total:1,cancelled:false});await nextProgress;holdProgress=false;await settle();
+ ensure(!nodes.get("job-progress").hidden&&nodes.get("job-progress-label").textContent.includes("Recognizing images"),"current progress did not recover after obsolete request");
  await nodes.get("cancel-operation").click();await settle();
  ensure(calls.filter(c=>c.cmd==="cancel_image_operation").at(-1).args.operationId===currentOcr.operationId,"OCR cancel targeted old job");
  resolveOcr({text:"partial recognition",token:"partial",recognized:1,empty:0,failed:[],cancelled:true,operation_id:currentOcr.operationId});await ocrPending;await settle();

@@ -1,0 +1,2 @@
+Candidate: e2d8b162f0b0b744a842d9e6f1d43d6f667ad2a6
+Purpose: installed rustfmt only; no build, tests, release or persistent checkout modification.

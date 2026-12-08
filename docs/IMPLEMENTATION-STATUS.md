@@ -2,6 +2,12 @@
 
 This document records source implementation and validation separately. The requirements remain in [MVP.md](MVP.md) and [issue #1](https://github.com/lgg/opensill/issues/1). Do not close acceptance items on source inspection alone.
 
+## Current verified candidate — 2026-12-08
+
+Final locked Windows verification [47525644973](https://github.com/lgg/opensill/actions/runs/47525644973) completed successfully on 2026-12-05 at exact source [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). The actual job log confirms pinned checkout, tracked Cargo.lock, installed-tool preflight and PASS for all six stages: UI contract, Core tests, Desktop check, Desktop test check, Desktop tests and Desktop build. The prior-run test count printed by the workflow is not a count for this run. Formatting evidence is [47525024169](https://github.com/lgg/opensill/actions/runs/47525024169), with all 58 tracked Rust file blobs verified after formatting. No further build is needed for evidence-only documentation edits. This is automated verification of the quality candidate, not interactive acceptance or a new release.
+
+The code-quality checklist in [#3](https://github.com/lgg/opensill/issues/3) is implemented and the native automated gate passed. Clipboard publication now requires the bounded privacy gate before preview/action/history publication; the older capture descriptions below are historical. [PR #4](https://github.com/lgg/opensill/pull/4) is the quality candidate, not yet merged or released. Actual startup, hardware, provider and interoperability acceptance remain in [#1](https://github.com/lgg/opensill/issues/1) and the [Windows runbook](WINDOWS-ACCEPTANCE.md). Earlier dated checkpoints below describe their own historical source and verification state.
+
 ## Current implementation
 
 | Area | Source paths / behavior | Remaining acceptance |
@@ -17,7 +23,7 @@ This document records source implementation and validation separately. The requi
 | AI | ai, preferences, keyring integration, per-provider configuration, loopback HTTP tests | Provider compatibility/authentication, credential storage, timeout/cancel and disclosure UX |
 | Settings and UI | persisted profiles, appearance, widget order, source preferences, tray, local UI | Persistence, hotkeys, multiple panels and focus/accessibility on actual WebView2 |
 
-## Current hardening checkpoint
+## Historical MVP hardening checkpoint
 
 - Clipboard capture, explicit writes and selection UIA use separate bounded native subprocess protocols; no clipboard writes on capture. History writes are separate and invalidated by capture/history generation changes.
 - Display reconciliation isolates creation failures per monitor; autohide activates from the edge strip. Interactive duplicate launches are redirected to settings, without blocking native helper startup.
@@ -25,7 +31,7 @@ This document records source implementation and validation separately. The requi
 - Explorer folder detection feeds the confirmed terminal working directory; JSON validation does not copy over clipboard contents. Pinned applications are saved locally and can be placed directly on selected panel profiles.
 - Settings includes a copyable local diagnostic report with monitor dimensions, status, memory/CPU and capture counters; no clipboard text, filenames, credentials or monitor identifiers are included.
 
-## Follow-up source audit
+## Historical follow-up source audit
 
 - Clipboard: lightweight context published before rich history capture; bounded retries for unchanged sequences; stale sequence rejection for file/image actions; alternate image encodings for explicit image processing; revision-driven history updates.
 - Mixed DPI: common utility placement across all invoking monitors, including smaller displays and disconnected monitor fallback. Concurrent AI and file operations are guarded against reloading their input. Mouse wheel scrolls horizontal tool strips; short context previews are opt-in per profile.

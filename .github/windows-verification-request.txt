@@ -1,0 +1,2 @@
+Candidate: f386db7fea69c7b949a95ca154107ddef6ee0412
+Purpose: maintainer-authorized final locked verification after complete rustfmt and source review; no release.
