@@ -28,7 +28,7 @@ function editorControls(){
  $("open-ai-settings").disabled=$("open-actions-settings").disabled=locked||aiOpening;
 }
 function statusFor(epoch,message){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=message;}
-function invalidateEditor(){settings=null;token="";current="";monitorIds=[];monitorInventory=[];$("profile-state").textContent="";orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
+function invalidateEditor(){settings=null;token="";current="";monitorIds=[];monitorInventory=[];$("profile-state").textContent="";$("display-details").textContent="";$("pin-count").textContent="";orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
 const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown","show_context_info","show_brand"];
 function profile(){return current?(settings.profiles[current]||settings.default_profile):settings.default_profile;}
 function ensureProfileSlot(id){if(id&&!Object.hasOwn(settings.profiles,id)&&Object.keys(settings.profiles).length>=64)throw Error("Display profile limit reached; reset an unused profile first");}
@@ -42,10 +42,13 @@ function validGlobalDraft(s){
  if(!s.shortcut.trim()||s.shortcut.length>80||/[\u0000-\u001f\u007f-\u009f]/.test(s.shortcut))throw Error("Enter a valid global shortcut");
  if([s.browser,s.terminal_directory].some(x=>x.length>1024||/[\u0000-\u001f\u007f-\u009f]/.test(x)))throw Error("Invalid browser or terminal path");
 }
-function updatePinCount(){const count=pins.filter(key=>$("pin-"+key).checked).length;$("pin-count").textContent=count?count+" pinned":"None pinned";}
-for(const key of pins)$("pin-"+key).addEventListener("change",updatePinCount);
+const pinFeatures={microphone:["show_call"],call_timer:["show_call"],playback:["show_media"],volume:["show_media","show_call"],countdown:["show_countdown"],metrics:["show_metrics"],desktop:["show_desktop"],clipboard:["show_clipboard","show_windows_history"],quick_apps:["show_quick_apps"]};
+function updatePinCount(){const selected=pins.filter(key=>$("pin-"+key).checked),inactive=selected.filter(key=>!pinFeatures[key].some(id=>$(id).checked)).length;$("pin-count").textContent=selected.length?selected.length+" pinned"+(inactive?" · "+inactive+" disabled":""):"None pinned";}
+for(const key of pins)$("pin-"+key).addEventListener("change",()=>{if($("pin-"+key).checked&&!pinFeatures[key].some(id=>$(id).checked))$(pinFeatures[key][0]).checked=true;updatePinCount();});
+for(const id of new Set(Object.values(pinFeatures).flat()))$(id).addEventListener("change",updatePinCount);
 function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of pins)$("pin-"+key).checked=p.pinned_widgets.includes(key);updatePinCount();for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showProfileState();showModeHelp();renderOrder();renderCopyTargets();}
 function showProfileState(){
+ const d=monitorInventory.find(item=>item.id===current);$("display-details").textContent=d?displayDetails(d):"";
  $("profile-state").textContent=!current?"Default profile":(Object.hasOwn(settings.profiles,current)?"Independent override":"Inherits defaults until edited")+(monitorIds.includes(current)?"":" · Disconnected monitor");
 }
 const modeHelp={
@@ -67,13 +70,15 @@ function renderDisplays(ids){
  monitorIds=ids.map(d=>d.id);monitorInventory=ids;
  renderProfileOptions();
 }
+function displayDetails(d){return d.name+" · "+d.width+"×"+d.height+" @ ("+d.x+", "+d.y+") · "+(Number.isFinite(d.scale)&&d.scale>0?Math.round(d.scale*100)+"%":"DPI unavailable")+" · "+(d.work_width===0?"work area unavailable":"work "+d.work_width+"×"+d.work_height)+(d.focused?" · focused":"")+" · "+(d.panel_status||"unknown");}
 function renderProfileOptions(){
  const ids=monitorInventory;
  const options=[],defaultOption=document.createElement("option");defaultOption.value="";defaultOption.textContent="Default";options.push(defaultOption);
  const known=new Set([...ids.map(d=>d.id),...Object.keys(settings.profiles),...(current?[current]:[])]);
  for(const id of known){
   const option=document.createElement("option");option.value=id;const d=ids.find(x=>x.id===id);
-  option.textContent=d?d.name+" · "+d.width+"×"+d.height+" @ ("+d.x+", "+d.y+") · "+(Number.isFinite(d.scale)&&d.scale>0?Math.round(d.scale*100)+"%":"DPI unavailable")+" · "+(d.work_width===0?"work area unavailable":"work "+d.work_width+"×"+d.work_height)+(d.focused?" · focused":"")+" · "+(d.panel_status||"unknown"):id.slice(0,24)+" (disconnected)";
+  option.textContent=d?d.name+" · "+d.width+" × "+d.height+" · "+(Number.isFinite(d.scale)&&d.scale>0?Math.round(d.scale*100)+"%":"DPI unavailable")+(d.focused?" · focused":""):id.slice(0,24)+" (disconnected)";
+  option.title=d?displayDetails(d):option.textContent;
   options.push(option);
  }
  $("profile").replaceChildren(...options);$("profile").value=current;showProfileState();renderCopyTargets();

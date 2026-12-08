@@ -787,10 +787,10 @@ async function settingsSmoke(page){
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
  ensure(nodes.get("pin-count").textContent==="None pinned","initial pin count was wrong");
- nodes.get("pin-microphone").checked=true;nodes.get("pin-microphone").events.change();ensure(nodes.get("pin-count").textContent==="1 pinned","pin count did not update");nodes.get("pin-microphone").checked=false;nodes.get("pin-microphone").events.change();
+ nodes.get("show_call").checked=false;nodes.get("pin-microphone").checked=true;nodes.get("pin-microphone").events.change();ensure(nodes.get("pin-count").textContent==="1 pinned"&&nodes.get("show_call").checked,"pinning did not enable the widget");nodes.get("show_call").checked=false;nodes.get("show_call").events.change();ensure(nodes.get("pin-count").textContent==="1 pinned · 1 disabled"&&nodes.get("pin-microphone").checked,"disabled widget lost its saved pin");nodes.get("show_call").checked=true;nodes.get("show_call").events.change();nodes.get("pin-microphone").checked=false;nodes.get("pin-microphone").events.change();
  await nodes.get("nav-widgets").click();ensure(!nodes.get("page-widgets").hidden&&nodes.get("page-layout").hidden,"settings navigation did not switch pages");
  await nodes.get("nav-layout").click();ensure(!nodes.get("page-layout").hidden&&nodes.get("page-widgets").hidden,"settings navigation did not restore layout");
- ensure(nodes.get("profile").children[1].textContent.includes("@ (-1920, -100)")&&nodes.get("profile").children[1].textContent.includes("150%")&&nodes.get("profile").children[1].textContent.includes("work 1920×1040")&&nodes.get("profile").children[1].textContent.includes("focused"),"physical monitor topology missing from profile selector");
+ ensure(nodes.get("profile").children[1].title.includes("@ (-1920, -100)")&&nodes.get("profile").children[1].textContent.includes("150%")&&nodes.get("profile").children[1].title.includes("work 1920×1040")&&nodes.get("profile").children[1].textContent.includes("focused"),"physical monitor topology missing from profile details");
  ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
  ensure(!nodes.get("clipboard_on_startup").checked&&nodes.get("selection_on_startup").checked,"startup capture settings not loaded independently");
  nodes.get("selection_on_startup").checked=false;
@@ -806,7 +806,7 @@ async function settingsSmoke(page){
  pickerFailure=true;await nodes.get("choose-terminal-directory").click();ensure(nodes.get("status").textContent.includes("Path picker unavailable")&&nodes.get("terminal_directory").value==="C:/Projects","picker failure damaged draft");pickerFailure=false;
  pickerResult="pending";const stalePicker=nodes.get("choose-terminal-directory").click();await settle();document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();pickerResolve("C:/obsolete");await stalePicker;await settle();ensure(nodes.get("terminal_directory").value==="C:/Projects"&&!nodes.get("editor-fields").disabled,"obsolete settings picker replaced current draft");pickerResult=null;
  const staleOrder=nodes.get("widget-order").children[0].children.find(b=>b.textContent==="Move down");
- nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();await staleOrder.click();
+ nodes.get("profile").value="panel-test";await nodes.get("profile").events.change();ensure(nodes.get("display-details").textContent.includes("work 1920×1040"),"selected display geometry not shown in details");await staleOrder.click();
  ensure(nodes.get("widget-order").children[0].children[0].textContent==="desktop","detached widget row modified another monitor profile");
  nodes.get("profile").value="";await nodes.get("profile").events.change();
  await nodes.get("form").events.submit({preventDefault(){}});await settle();
@@ -876,13 +876,13 @@ async function settingsSmoke(page){
  const savedMonitor=monitorInventory[0];
  failLoad=false;monitorInventory=[{...savedMonitor,work_width:0,work_height:0,panel_status:"invalid work area"}];
  await nodes.get("refresh-displays").click();await settle();
- ensure(nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.textContent.includes("work area unavailable")),"invalid work area hid the known monitor profile");
+ ensure(nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.title.includes("work area unavailable")),"invalid work area hid the known monitor profile");
  monitorInventory=[{...savedMonitor,scale:0,panel_status:"invalid work area"}];await nodes.get("refresh-displays").click();await settle();
  ensure(nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.textContent.includes("DPI unavailable")),"invalid DPI prevented profile recovery");
  monitorInventory=[{...savedMonitor,work_x:-1}];await nodes.get("refresh-displays").click();await settle();
  ensure(nodes.get("status").textContent.includes("Invalid monitor inventory")&&nodes.get("profile").children.some(o=>o.value==="panel-new"),"out-of-monitor geometry replaced known inventory");
  monitorInventory=[savedMonitor];await nodes.get("refresh-displays").click();await settle();
- ensure(!nodes.get("editor-fields").disabled&&!nodes.get("save-settings").disabled&&nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.textContent.includes("work 1200×1880")),"settings inventory did not recover");
+ ensure(!nodes.get("editor-fields").disabled&&!nodes.get("save-settings").disabled&&nodes.get("profile").children.some(o=>o.value==="panel-new"&&o.title.includes("work 1200×1880")),"settings inventory did not recover");
  malformed=true;await nodes.get("reload-settings").click();await settle();ensure(nodes.get("editor-fields").disabled&&nodes.get("widget-order").children.length===0,"malformed settings snapshot left actionable profile");malformed=false;
  value.profiles=Object.fromEntries(Array.from({length:64},(_,i)=>["panel-old"+i,clone(profile)]));await nodes.get("reload-settings").click();await settle();
  nodes.get("profile").value="panel-new";await nodes.get("profile").events.change();

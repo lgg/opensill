@@ -846,7 +846,12 @@ mod tests {
         );
         assert!(hidden.pointer("/snapshot/text").is_none());
         assert!(hidden.pointer("/snapshot/files").is_none());
-        assert_eq!(hidden.pointer("/snapshot/has_files").and_then(serde_json::Value::as_bool), Some(true));
+        assert_eq!(
+            hidden
+                .pointer("/snapshot/has_files")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
         assert!(!hidden.to_string().contains("private"));
         data.view = SnapshotView::new(&data.snapshot, true);
         let files = serde_json::to_value(&data).unwrap();
