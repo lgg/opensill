@@ -46,7 +46,8 @@ Designed for multi-monitor desktops, OpenSill combines contextual actions with e
 ### Make it yours
 
 - **Multi-monitor support** — mirrored, independent, follow-focus and hybrid panel modes, with per-display profiles.
-- **Customizable toolbar** — themes, placement, autohide, widget order and keyboard shortcuts.
+- **Customizable toolbar** — themes, placement, reserved desktop space or auto-hide, widget order and keyboard shortcuts.
+- **Persistent widgets** — pin microphone, call timer, media, volume, countdown, metrics, desktop, clipboard or quick apps to individual display profiles; keep the contextual action rail focused.
 - **Clipboard history** — optional local history for text, images, files and rich text, with retention settings and privacy exclusions.
 - **Custom actions and plugins** — configurable rules, URL and command actions, HTTP integrations and external JSON-RPC plugins.
 - **Optional AI** — connect your own local or remote model endpoint for text and code assistance.
@@ -57,7 +58,16 @@ No account, subscription or bundled AI model is required. Clipboard history is o
 
 ## Getting started
 
-> **Preview:** Windows x64 builds and automated tests pass. Interactive testing on Windows 10 22H2 is still in progress. No installer is provided. Portable preview builds, when published, are available on [GitHub Releases](https://github.com/lgg/opensill/releases).
+> **Preview:** Windows x64 portable builds and automated tests pass. Interactive acceptance on Windows 10 22H2 remains pending. No installer is provided.
+
+### Run the portable preview
+
+1. Download the Windows x64 portable `.exe` from [GitHub Releases](https://github.com/lgg/opensill/releases).
+2. Make sure Microsoft Edge WebView2 Runtime is installed.
+3. Run the executable; no installation or account is required. The preview is unsigned. Verify its SHA-256 against the release notes before running it.
+4. Open **Settings → Panel & displays** to select a display mode and profile. Use **Widgets & pins** to choose persistent controls, **Actions** to select context-action families, and **Appearance** to opt into the compact context indicator. Save to apply changes.
+
+To update, quit the previous instance and download the newer portable executable. No automatic update or installer is provided.
 
 ### Build from source
 

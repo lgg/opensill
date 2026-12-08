@@ -46,4 +46,4 @@ Manual hardware acceptance is separate from automated verification; never mark i
 
 ## Current quality gate
 
-[Issue #3 — post-MVP code quality hardening](https://github.com/lgg/opensill/issues/3) contains the audit findings, ordered remediation checklist and completion criteria. It is the next code-quality phase before feature expansion. The existing MVP acceptance remains tracked in [#1](https://github.com/lgg/opensill/issues/1).
+[Issue #3 — post-MVP code quality hardening](https://github.com/lgg/opensill/issues/3) contains the audit findings, ordered remediation checklist and completion criteria. That gate is closed; subsequent confirmed defects and quality improvements are tracked in their own issues or pull requests. The existing MVP acceptance remains tracked in [#1](https://github.com/lgg/opensill/issues/1).
