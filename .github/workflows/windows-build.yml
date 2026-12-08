@@ -19,7 +19,7 @@ jobs:
         (github.ref == 'refs/heads/master' ||
           (inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality'))) ||
       (github.event_name == 'push' && inputs.mode == 'verify' &&
-        github.ref == 'refs/heads/refactor/post-mvp-quality' &&
+        (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/refactor/post-mvp-quality') &&
         startsWith(github.event.head_commit.message, 'ci: request Windows verification')) ||
       (github.event_name == 'push' && inputs.mode == 'publish' &&
         github.ref == 'refs/heads/master' && inputs.release_confirmed &&
@@ -35,7 +35,7 @@ jobs:
           OPEN_SILL_BUILD_MODE: ${{ inputs.mode }}
           OPEN_SILL_RELEASE_CONFIRMED: ${{ inputs.release_confirmed }}
           OPEN_SILL_REQUESTED_VERIFY: >-
-            ${{ github.event_name == 'push' && inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality' && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
+            ${{ github.event_name == 'push' && inputs.mode == 'verify' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/refactor/post-mvp-quality') && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
           OPEN_SILL_REQUESTED_RELEASE: >-
             ${{ github.event_name == 'push' && inputs.mode == 'publish' && github.ref == 'refs/heads/master' && inputs.release_confirmed && startsWith(github.event.head_commit.message, 'release: publish portable v') }}
           GH_TOKEN: ${{ inputs.mode == 'publish' && secrets.GITHUB_TOKEN || '' }}
@@ -51,7 +51,7 @@ jobs:
             Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
             $dispatch = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
             $requestedVerification = $env:GITHUB_EVENT_NAME -eq 'push' -and
-              $mode -eq 'verify' -and $env:GITHUB_REF -eq 'refs/heads/refactor/post-mvp-quality' -and
+              $mode -eq 'verify' -and $env:GITHUB_REF -in @('refs/heads/master','refs/heads/refactor/post-mvp-quality') -and
               $env:OPEN_SILL_REQUESTED_VERIFY -eq 'true'
             $requestedRelease = $env:GITHUB_EVENT_NAME -eq 'push' -and
               $mode -eq 'publish' -and $env:GITHUB_REF -eq 'refs/heads/master' -and

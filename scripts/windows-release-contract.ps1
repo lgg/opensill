@@ -6,7 +6,7 @@ function Get-OpenSillReleaseTag([string]$Version, [bool]$BundleActive, [string]$
     $tag = 'v' + $Version
     if ($Request.Trim() -cne $tag) { throw 'Release request does not match the application version.' }
     if ($Event -ceq 'push') {
-        if ($Message.TrimEnd([char]13,[char]10) -cne ('release: publish portable ' + $tag)) { throw 'Unexpected release commit message.' }
+        if ($Message.TrimEnd([char[]]@([char]13,[char]10)) -cne ('release: publish portable ' + $tag)) { throw 'Unexpected release commit message.' }
     } elseif ($Event -cne 'workflow_dispatch') { throw 'Unsupported release event.' }
     return $tag
 }

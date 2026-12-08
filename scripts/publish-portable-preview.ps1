@@ -53,7 +53,6 @@ try {
         return $release
     }
     $null = Get-UnpublishedRelease
-    Write-Host 'PASS release request and version preflight.'
     $env:RUSTUP_AUTO_INSTALL = '0'
     $env:CARGO_TERM_COLOR = 'never'
     $rustup = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -79,6 +78,7 @@ try {
         $packages = @($metadata.packages | Where-Object { $_.name -ceq $name })
         if ($packages.Count -ne 1 -or $packages[0].version -cne $config.version) { throw 'Cargo and application versions differ.' }
     }
+    Write-Host 'PASS release request and version preflight.'
     $env:CARGO_TARGET_DIR = Join-Path $Source 'target'
     $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Source))).AvailableFreeSpace / 1GB)
     if ($free -lt 10) { Write-Host 'BLOCKED: at least 10 GiB free build space required.'; exit 2 }

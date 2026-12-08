@@ -84,14 +84,16 @@ function Invoke-OpenSillMonitoredProcess {
         $completed = $true
         return $process.ExitCode
     } finally {
-        if ($started -and -not $completed -and -not $process.HasExited) {
-            # Fail closed on a monitoring failure rather than leave a publishing
-            # process running after the caller has reported failure.
-            $process.Kill()
-            if (-not $process.WaitForExit(5000)) { throw 'Child did not stop after monitoring failure.' }
+        try {
+            if ($started -and -not $completed -and -not $process.HasExited) {
+                # Stop the publishing child on a monitoring failure.
+                $process.Kill()
+                if (-not $process.WaitForExit(5000)) { throw 'Child did not stop after monitoring failure.' }
+            }
+        } finally {
+            if ($stdout) { $stdout.Dispose() }
+            if ($stderr) { $stderr.Dispose() }
+            $process.Dispose()
         }
-        if ($stdout) { $stdout.Dispose() }
-        if ($stderr) { $stderr.Dispose() }
-        $process.Dispose()
     }
 }
