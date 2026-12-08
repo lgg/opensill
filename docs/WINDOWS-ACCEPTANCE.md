@@ -1,6 +1,6 @@
 # Windows 10 MVP — build and acceptance gate
 
-**Candidate:** source commit [`c1efa8f`](https://github.com/lgg/opensill/commit/c1efa8f9319ed34e4da2dac650ad20ccfffe20b5). **Status:** first Windows automated build and tests passed at `5ba8ebb` on 2026-12-03; interactive acceptance pending. The original [issue #1](https://github.com/lgg/opensill/issues/1) remains authoritative and open. No remote execution or workflow without explicit owner approval.
+**Candidate:** [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). **Status:** final post-MVP locked Windows automated gate passed on 2026-12-05; interactive acceptance remains pending in [issue #1](https://github.com/lgg/opensill/issues/1). See final evidence below. Older dated records are historical. No remote execution or workflow without explicit owner approval.
 
 ## 1. Source requirement traceability
 
@@ -74,7 +74,7 @@ Record each case as PASS / FAIL / BLOCKED / NOT RUN, with build SHA, Windows ver
 - Owner can obtain and launch the verified first build; any unsupported optional capabilities and unresolved noncritical issues are explicitly documented.
 - Close issue #1 only when its acceptance checklist is supported by evidence. Defer additional feature work to issue #2.
 
-## Current evidence
+## Historical source-only evidence — 2026-12-02
 
 699/699 UI mock assertions, 16 checker self-checks and 8/8 Python protocol test methods passed; all ten UI pages and 96 native handler definitions/registrations checked. No Windows execution, native Rust test results, dependency resolution, lockfile or executable available from the source-review environment. No CI run authorized or started.
 
@@ -131,3 +131,9 @@ The formatting-only [run 47525024169](https://github.com/lgg/opensill/actions/ru
 The UI source-contract checker now accepts standard Rust whitespace and trailing commas, counts actual handler names, and explicitly checks the built-in dispatch range. Added two formatting-related self-tests. Post-format local checks: 708 mock UI assertions, 18 checker self-tests, 96 native handler definitions/registrations, 112 literal IPC invocations, 638 DOM references, 20 asset references across ten pages. No new Rust behavior changes were made after the successful native run 47519477728.
 
 Final source-review pass revisited affected comments and source boundaries for clipboard privacy/publication, panel snapshot authorization, native selection/Explorer validation, process containment/worker transport, path and image reviews, history retention and state, core action policy and media/progress handling. No new confirmed in-scope defect identified in this pass; prior platform limitations and interactive cases remain in #1. This is a bounded source review, not exhaustive security certification. The final consolidated native verification is requested for the formatted candidate. Do not mark the final gate passed before the actual run finishes. No release authorization.
+
+## Final locked Windows verification — confirmed 2026-12-08
+
+Final locked Windows verification [47525644973](https://github.com/lgg/opensill/actions/runs/47525644973) completed successfully on 2026-12-05 at exact source [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). The actual job log confirms pinned checkout, tracked Cargo.lock, installed-tool preflight and PASS for all six stages: UI contract, Core tests, Desktop check, Desktop test check, Desktop tests and Desktop build. The prior-run test count printed by the workflow is not a count for this run. Formatting evidence is [47525024169](https://github.com/lgg/opensill/actions/runs/47525024169), with all 58 tracked Rust file blobs verified after formatting. No further build is needed for evidence-only documentation edits. This is automated verification of the quality candidate, not interactive acceptance or a new release.
+
+The source-hardening and automated evidence for issue #3 are complete as recorded in PR #4. The interactive checklist and post-MVP acceptance additions above remain NOT RUN until reproduced on the actual target. Do not mark those boxes passed, and do not publish a release or merge without the applicable maintainer authorization.
