@@ -21,7 +21,7 @@ function actionStatus(text){
  document.body.dataset.notice=String(Boolean(text));
 }
 function labelControl(node,label,icon){node.textContent=label;node.title=label;node.setAttribute("aria-label",label);if(icon)node.dataset.icon=icon;}
-function captureLabel(id,enabled){const node=$(id);labelControl(node,(enabled?"Pause ":"Resume ")+(id==="capture"?"clipboard":"selection"));node.dataset.paused=String(!enabled);node.setAttribute("aria-pressed",String(!enabled));}
+function captureLabel(id,enabled){const node=$(id),icon=id==="capture"?"clipboard":"selection";labelControl(node,(enabled?"Pause ":"Resume ")+icon,icon+(enabled?"":"-off"));node.setAttribute("aria-pressed",String(!enabled));}
 function sourceLabel(){labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");$("source").setAttribute("aria-pressed",String(preferSelection));}
 const widgetIcons={"Desktop":"desktop","Custom actions":"custom","Images / PDF":"images","Clipboard history":"history","Windows history (Win+V)":"clipboard","Previous":"previous","Play":"play","Pause":"pause","Play / pause":"play-pause","Next":"next","Volume −":"volume-down","System volume −":"volume-down","Volume +":"volume-up","System volume +":"volume-up","Speaker mute":"speaker","Unmute speaker":"speaker-off","Toggle system mute":"speaker"};
 const iconOnlyWidgets=new Set(["Previous","Play","Pause","Play / pause","Next","Volume −","Volume +","System volume −","System volume +","Speaker mute","Unmute speaker","Toggle system mute"]);
@@ -51,7 +51,8 @@ function unavailable(collapsed=false){
  ready=false;for(const id of stateControls)$(id).disabled=true;
  labelControl($("capture"),"Clipboard unavailable");labelControl($("selection"),"Selection unavailable");
  labelControl($("source"),"Source unavailable");labelControl($("microphone"),"Mic unavailable","mic");labelControl($("timer"),"Timer unavailable","timer");
- for(const id of ["capture","selection","source","microphone","timer"]){$(id).setAttribute("aria-pressed","false");$(id).dataset.paused="false";}
+ for(const id of ["capture","selection","source","microphone","timer"])$(id).setAttribute("aria-pressed","false");
+ $("capture").dataset.icon="clipboard";$("selection").dataset.icon="selection";
  callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;mediaUnknown=false;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
@@ -98,7 +99,6 @@ function rankedActions(items,context){
 }
 function disclose(){
  const actions=[...$("actions").children],count=actions.length;
- for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=PRIMARY_LIMIT;actions[i].dataset.primary=String(i===0);}
  $("actions").hidden=toolsOpen;
  const widgets=[...$("widgets").children];
  const live=widgets.filter(node=>{
@@ -107,6 +107,8 @@ function disclose(){
  });
  const idle=count===0?widgets.filter(node=>["widgets:Desktop","widgets:Clipboard history"].includes(node.dataset.actionKey)||node.dataset.actionKey?.startsWith("widgets:pin:")||node.dataset.role==="countdown"):[];
  const suggestions=ready&&!suspended?(live.length?live:idle).slice(0,2):[];
+ const limit=PRIMARY_LIMIT-suggestions.length;
+ for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=limit;actions[i].dataset.primary=String(i===0);}
  for(const node of widgets)node.hidden=toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node);
  $("widgets").hidden=toolsOpen?!widgets.some(n=>!n.hidden):suggestions.length===0;
  $("controls").hidden=!toolsOpen||toolGroup!=="system";
@@ -115,8 +117,8 @@ function disclose(){
  const blank=toolsOpen?toolGroup!=="system"&&$("widgets").hidden:count===0&&suggestions.length===0;
  $("empty").textContent=toolsOpen?"No enabled tools in this group":"Ready for your next action";
  $("empty").hidden=!blank||suspended;
- $("more").hidden=toolsOpen||count<=PRIMARY_LIMIT||suspended;
- labelControl($("more"),expandedActions?"Less":"More"+(count>PRIMARY_LIMIT?" · "+(count-PRIMARY_LIMIT):""),"more");
+ $("more").hidden=toolsOpen||count<=limit||suspended;
+ labelControl($("more"),expandedActions?"Less":"More"+(count>limit?" · "+(count-limit):""),"more");
  $("more").setAttribute("aria-expanded",String(expandedActions));
  labelControl($("tools"),toolsOpen?"Actions":"Tools",toolsOpen?"source":"grid");
  $("tools").setAttribute("aria-expanded",String(toolsOpen));

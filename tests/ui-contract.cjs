@@ -317,6 +317,9 @@ async function panelSmoke(page){
  await api.poll();ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Pause"),"unsupported explicit pause shown");
  const mediaCalls=calls.filter(c=>c.cmd==="media_key").length;
  await next.click();await settle();ensure(calls.filter(c=>c.cmd==="media_key").length===mediaCalls,"obsolete detached media button dispatched action");
+ responses.panel_context={...responses.panel_context,context_stamp:"music-with-context",context:{...context.context,builtins,actions:[],quick_apps:[]},media:{...responses.panel_context.media,media:{...responses.panel_context.media.media,can_pause:true}}};
+ await api.poll();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===3&&nodes.get("widgets").children.filter(b=>!b.hidden).length===2,"combined recommendation rail exceeded five visible items");
+ ensure(nodes.get("more").textContent==="More · 3","overflow count did not reflect live suggestions");
  responses.panel_context={...context,context_stamp:"writing",context:{...context.context,snapshot:{...snapshot,text:" test ",kind:"text"},builtins:[{id:"ai",label:"Rewrite",value:"Rewrite clearly and concisely."},{id:"transform",label:"Trim whitespace",value:"trim"}],actions:[],quick_apps:[]}};
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="ai"&&c.args.value==="Rewrite clearly and concisely."&&!("text" in c.args)),"AI preset not forwarded");
@@ -1376,7 +1379,7 @@ async function panelRaceSmoke(page){
   ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled,"global pointer cancellation dispatched stale volume");
   slider.events.keydown({key:"ArrowRight"});slider.value="41";await slider.events.change();await settle();
   ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled+1,"keyboard volume did not recover after global cancellation");
- await nodes.get("capture").click();await nodes.get("capture").click();
+ await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard-off","paused clipboard did not change glyph");await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard","resumed clipboard did not restore glyph");
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
  await nodes.get("selection").click();await nodes.get("selection").click();
  const selections=calls.filter(c=>c.cmd==="set_selection_enabled");ensure(selections.length===2&&!selections[0].args.enabled&&selections[1].args.enabled,"consecutive selection toggles used stale state");
