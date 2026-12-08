@@ -10,8 +10,8 @@ try {
     if (-not $releaseToken) { throw 'Release authorization unavailable.' }
     $Source = [IO.Path]::GetFullPath($Source)
     $config = Get-Content -LiteralPath (Join-Path $Source 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
-    if ($config.version -ne '0.1.1' -or $config.bundle.active -ne $false) { throw 'Unexpected portable release configuration.' }
-    if ($env:GITHUB_EVENT_NAME -eq 'push' -and [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-release-request.txt')).Trim() -ne 'v0.1.1') { throw 'Unexpected release request.' }
+    if ($config.version -ne '0.2.0' -or $config.bundle.active -ne $false) { throw 'Unexpected portable release configuration.' }
+    if ($env:GITHUB_EVENT_NAME -eq 'push' -and [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-release-request.txt')).Trim() -ne 'v0.2.0') { throw 'Unexpected release request.' }
     $null = New-Item -ItemType Directory -Path $LogDirectory -Force
     function Invoke-Private([string]$Exe,[string[]]$Arguments,[string]$Name) {
         $out = Join-Path $LogDirectory ($Name + '.out')
@@ -64,6 +64,21 @@ try {
     }
     # Encoded flags preserve spaces in local paths. Never print these flags.
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    $phase = 'verification'
+    $powershell = Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $verifyOut = Join-Path $LogDirectory 'release-verification.out'
+    try {
+        $null = Invoke-Private $powershell.Source @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile','-Locked') 'release-verification'
+    } finally {
+        if (Test-Path -LiteralPath $verifyOut -PathType Leaf) {
+            foreach ($line in [IO.File]::ReadLines($verifyOut)) {
+                if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
+                    $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
+                    $line -eq 'PASS automated Windows checks. Interactive acceptance remains separate.') { Write-Host $line }
+            }
+        }
+    }
+    Write-Host 'PASS release verification'
     $phase = 'build'
     Write-Host 'START portable build (locked dependencies; embedded UI)'
     try {
@@ -131,7 +146,7 @@ try {
     }
     if ($existing -and -not $existing.draft) { throw 'Release already published; refusing overwrite.' }
     if (-not $existing) {
-        $payload = @{ tag_name=$tag; target_commitish=$env:GITHUB_SHA; name='OpenSill v0.1.1 — Windows portable preview'; draft=$true; prerelease=$true; body="Windows x64 portable preview. Includes the merged post-MVP quality fixes: display identity and multi-monitor handling, clipboard privacy and capture, native Explorer selection, worker lifetime, typed states, and regression tests. Download the portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing. Settings are stored in the user's application data directory. Final licensing terms are pending.`n`nSource: $($env:GITHUB_SHA)`n`nSHA-256: $digest" }
+        $payload = @{ tag_name=$tag; target_commitish=$env:GITHUB_SHA; name='OpenSill v0.2.0 — Windows portable preview'; draft=$true; prerelease=$true; body="Windows x64 portable preview. Redesigned glass-inspired adaptive panel: five ranked contextual actions, More and Tools disclosure, live media and call suggestions, local icons, slim overflow scrollbars and reserved desktop space by default for new profiles. Existing saved overlay/auto-hide choices are preserved; enable Reserve desktop space in Settings to switch an existing profile. Download the portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing. Settings are stored in the user's application data directory. Final licensing terms are pending.`n`nSource: $($env:GITHUB_SHA)`n`nSHA-256: $digest" }
         $existing = Invoke-RestMethod -Uri "$api/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress) -UseBasicParsing
     }
     if (-not $existing.draft -or $existing.tag_name -ne $tag -or $existing.target_commitish -ne $env:GITHUB_SHA) { throw 'Unexpected release state.' }
