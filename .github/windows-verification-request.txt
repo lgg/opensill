@@ -1,2 +1,2 @@
-Candidate: f386db7fea69c7b949a95ca154107ddef6ee0412
-Purpose: maintainer-authorized final locked verification after complete rustfmt and source review; no release.
+Candidate: fd611f9e0aef297871d90394e987b17d40bb4ae8
+Purpose: maintainer-authorized final Windows verification after consolidated CI and reusable release contract hardening; no release.
