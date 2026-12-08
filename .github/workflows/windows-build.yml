@@ -160,23 +160,6 @@ jobs:
             . (Join-Path $source 'scripts/windows-ci-monitor.ps1')
             & (Join-Path $source 'scripts/test-windows-ci-monitor.ps1') -LogDirectory $root
             if ($mode -eq 'verify') {
-              # Inspect the latest completed/failed native test logs without rerunning the linker.
-              $phase = 'prior-diagnostics'
-              $oldLogs = Join-Path $env:LOCALAPPDATA 'OpenSillBuildLogs'
-              if (Test-Path -LiteralPath $oldLogs -PathType Container) {
-                $previous = Get-ChildItem -LiteralPath $oldLogs -Directory | Where-Object {
-                  $_.Name -match '^[0-9a-f]{32}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-                    (Test-Path -LiteralPath (Join-Path $_.FullName 'desktop-tests.stderr.log') -PathType Leaf)
-                } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($previous) {
-                  Write-Host 'PASS previous desktop test logs located.'
-                  foreach ($name in @('desktop-tests.stderr.log','desktop-tests.stdout.log')) {
-                    & (Join-Path $source 'scripts/safe-rust-diagnostics.ps1') -Log (Join-Path $previous.FullName $name) | ForEach-Object {
-                      if ($_ -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$') { Write-Host ('Previous ' + $_) }
-                    }
-                  }
-                } else { Write-Host 'Previous desktop test logs unavailable on this runner.' }
-              }
               $phase = 'build-storage'
               $ready = & (Join-Path $source 'scripts/prepare-windows-ci-storage.ps1') -Source $source
               if ($ready -ne $true) { exit 2 }
