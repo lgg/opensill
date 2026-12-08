@@ -65,20 +65,11 @@ try {
     # Encoded flags preserve spaces in local paths. Never print these flags.
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     $phase = 'verification'
+    . (Join-Path $PSScriptRoot 'windows-ci-monitor.ps1')
     $powershell = Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    $verifyOut = Join-Path $LogDirectory 'release-verification.out'
-    try {
-        $null = Invoke-Private $powershell.Source @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile','-Locked') 'release-verification'
-    } finally {
-        if (Test-Path -LiteralPath $verifyOut -PathType Leaf) {
-            foreach ($line in [IO.File]::ReadLines($verifyOut)) {
-                if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
-                    $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
-                    $line -eq 'PASS automated Windows checks. Interactive acceptance remains separate.') { Write-Host $line }
-            }
-        }
-    }
-    Write-Host 'PASS release verification'
+    $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-PortableProfile','-Locked')
+    $verifyCode = Invoke-OpenSillMonitoredProcess -Exe $powershell.Source -Arguments $verifyArgs -WorkingDirectory $Source -OutLog (Join-Path $LogDirectory 'release-verification.out') -ErrLog (Join-Path $LogDirectory 'release-verification.err') -Label verification
+    if ($verifyCode -ne 0) { throw 'Release verification failed.' }
     $phase = 'build'
     Write-Host 'START portable build (locked dependencies; embedded UI)'
     try {

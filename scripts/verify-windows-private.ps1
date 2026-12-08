@@ -1,6 +1,7 @@
 # Local-only Windows verification; does not mask GitHub's own job setup.
 [CmdletBinding()]
-param([switch]$PreflightOnly, [switch]$Locked, [switch]$CiProfile)
+param([switch]$PreflightOnly, [switch]$Locked, [switch]$CiProfile, [switch]$PortableProfile)
+if ($CiProfile -and $PortableProfile) { throw 'Select one build profile.' }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $VerbosePreference = 'SilentlyContinue'
@@ -131,13 +132,17 @@ try {
     $flags = @()
     if ($Locked) { $flags += '--locked' }
     if ($CiProfile) { $flags += @('--profile','ci') }
+    if ($PortableProfile) { $flags += @('--profile','portable','--features','opensill-desktop/custom-protocol') }
     Invoke-Stage 'ui-contract' $node @('tests/ui-contract.cjs')
-    Invoke-Stage 'core-tests' $cargo (@('test','-p','opensill-core') + $flags)
-    Invoke-Stage 'desktop-check' $cargo (@('check','-p','opensill-desktop') + $flags)
-    Invoke-Stage 'desktop-test-check' $cargo (@('check','-p','opensill-desktop','--tests') + $flags)
-    Invoke-Stage 'desktop-tests' $cargo (@('test','-p','opensill-desktop') + $flags)
-    Invoke-Stage 'desktop-build' $cargo (@('build','-p','opensill-desktop') + $flags)
-    Write-Host 'PASS automated Windows checks. Interactive acceptance remains separate.'
+    # Cargo test compiles both packages and their test targets.
+    Invoke-Stage 'workspace-tests' $cargo (@('test','--workspace') + $flags)
+    if (-not $PortableProfile) {
+        Invoke-Stage 'desktop-build' $cargo (@('build','-p','opensill-desktop') + $flags)
+        Write-Host 'PASS automated Windows checks. Interactive acceptance remains separate.'
+    } else {
+        # The release caller must build and validate the actual EXE using the same profile.
+        Write-Host 'PASS release verification'
+    }
     exit 0
 } catch {
     Write-Host 'Verification did not complete. Inspect the local-only logs on the build PC.'

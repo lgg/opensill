@@ -157,6 +157,8 @@ jobs:
             if ([IO.File]::ReadAllText($rev).Trim() -ne $env:GITHUB_SHA) { throw 'Source revision mismatch.' }
             [IO.File]::WriteAllText($pointer, (Split-Path -Leaf $reuse))
             Write-Host 'PASS pinned source checkout.'
+            . (Join-Path $source 'scripts/windows-ci-monitor.ps1')
+            & (Join-Path $source 'scripts/test-windows-ci-monitor.ps1') -LogDirectory $root
             if ($mode -eq 'verify') {
               # Inspect the latest completed/failed native test logs without rerunning the linker.
               $phase = 'prior-diagnostics'
@@ -188,22 +190,9 @@ jobs:
               if ([IO.File]::ReadAllText($tracked).Trim() -ne 'Cargo.lock') { throw 'Tracked dependency lockfile required.' }
               $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-CiProfile','-Locked')
               Write-Host 'PASS tracked dependency lockfile selected.'
-              $p = Start-Process -FilePath $ps.Source -ArgumentList $verifyArgs -WorkingDirectory $source -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-              # Emit only complete allowlisted status lines, not arbitrary child output.
-              foreach ($line in [IO.File]::ReadLines($out)) {
-                if ($line -match '^(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)$' -or
-                    $line -match '^FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)$' -or
-                    $line -match '^(?:Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch)|Windows status: 0X(?:C000|8007)[0-9A-F]{4}|Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*|Test summary: (?:FAILED|ok) [0-9]{1,6} passed; [0-9]{1,6} failed; [0-9]{1,6} ignored|Test panic: (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5})$' -or
-                    $line -match '^Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}$' -or
-                    $line -match '^Failed test: [A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*$' -or
-                    $line -match '^Rust error codes: E[0-9]{4}(?:, E[0-9]{4})*$' -or
-                    $line -match '^BLOCKED: (?:Windows x64 is required\.|local private log location unavailable\.|Node\.js|Git|installed Rust x64 MSVC toolchain \(cargo and rustc\)|working Rust x64 MSVC toolchain|Rust documentation/test tool \(rustdoc\)|Visual Studio C\+\+ x64 Build Tools \(not detected(?: in PATH or via vswhere)?\)|Cargo\.lock missing for locked build\.)$' -or
-                    $line -in @('No installation attempted.','PASS preflight: Git, Node.js, Rust x64 MSVC, Visual C++ tools detected.','Windows SDK linker support and WebView2 runtime still require build/runtime verification.','PASS automated Windows checks. Interactive acceptance remains separate.','Verification did not complete. Inspect the local-only logs on the build PC.')) {
-                  Write-Host $line
-                }
-              }
-              if ($p.ExitCode -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
-              exit $p.ExitCode
+              $code = Invoke-OpenSillMonitoredProcess -Exe $ps.Source -Arguments $verifyArgs -WorkingDirectory $source -OutLog $out -ErrLog $err -Label verification
+              if ($code -ne 0) { Write-Host 'Windows verification failed; full logs retained locally.' }
+              exit $code
             } else {
               $phase = 'portable-release'
               $ps = Get-Command powershell.exe -CommandType Application | Select-Object -First 1
@@ -216,14 +205,11 @@ jobs:
               # launching the compiler. Git and verification never inherit it.
               $env:GH_TOKEN = $releaseToken
               try {
-                $p = Start-Process -FilePath $ps.Source -ArgumentList $args -WorkingDirectory $source -NoNewWindow -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError $err
+                $code = Invoke-OpenSillMonitoredProcess -Exe $ps.Source -Arguments $args -WorkingDirectory $source -OutLog $out -ErrLog $err -Label portable-release
               } finally {
                 Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
               }
-              foreach ($line in [IO.File]::ReadLines($out)) {
-                if ($line -match '^(?:START portable build \(locked dependencies; embedded UI\)|PASS release verification|(?:START|PASS) (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build)|FAIL (?:ui-contract|core-tests|desktop-check|desktop-test-check|desktop-tests|desktop-build) \(exit -?[0-9]+\)|PASS automated Windows checks\. Interactive acceptance remains separate\.|PASS portable build|PASS x64 GUI executable and embedded-path scan|EXE bytes: [0-9]+|EXE SHA256: [A-Fa-f0-9]{64}|PASS portable preview published|BLOCKED: (?:installed Rustup/MSVC toolchain not detected\.|installed Rust MSVC toolchain not found\.|at least 10 GiB free build space required\.|embedded local path detected\.|embedded machine identifier detected\.|embedded private-looking absolute path detected\.|portable release failed at (?:preflight|verification|build|privacy-scan|publish)\.)|Rust diagnostic: (?:E[0-9]{4}|ERROR) (?:src-tauri/src|crates/opensill-core/src)/[A-Za-z0-9_]+\.rs:[0-9]{1,6}:[0-9]{1,5}|Linker code: LNK[0-9]{4}|Failure category: (?:native-link|compilation|test-execution|disk-space|memory|access-denied|native-library|linker-missing|build-script|dependency-fetch))$') { Write-Host $line }
-              }
-              exit $p.ExitCode
+              exit $code
             }
           } catch {
             Write-Host ("BLOCKED: build wrapper failed at {0}; private diagnostics retained locally." -f $phase)
