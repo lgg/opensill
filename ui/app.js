@@ -86,9 +86,17 @@ function disclose(){
  const actions=[...$("actions").children],count=actions.length;
  for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=PRIMARY_LIMIT;actions[i].dataset.primary=String(i===0);}
  $("actions").hidden=toolsOpen;
- $("widgets").hidden=!toolsOpen;
+ const widgets=[...$("widgets").children];
+ const live=widgets.filter(node=>{
+  const role=node.dataset.role,key=node.dataset.actionKey||"";
+  return role==="call"&&callControl&&key==="widgets:"+callControl||role==="media"&&mediaSession&&!mediaUnknown&&["widgets:Play","widgets:Pause","widgets:Next"].includes(key);
+ });
+ const idle=count===0?widgets.filter(node=>["widgets:Desktop","widgets:Clipboard history"].includes(node.dataset.actionKey)||node.dataset.actionKey?.startsWith("widgets:pin:")||node.dataset.role==="countdown"):[];
+ const suggestions=ready&&!suspended?(live.length?live:idle).slice(0,2):[];
+ for(const node of widgets)node.hidden=!toolsOpen&&!suggestions.includes(node);
+ $("widgets").hidden=!toolsOpen&&suggestions.length===0;
  $("controls").hidden=!toolsOpen;
- $("empty").hidden=toolsOpen||count>0||suspended;
+ $("empty").hidden=toolsOpen||count>0||suggestions.length>0||suspended;
  $("more").hidden=toolsOpen||count<=PRIMARY_LIMIT||suspended;
  $("more").textContent=expandedActions?"Less":"More"+(count>PRIMARY_LIMIT?" · "+(count-PRIMARY_LIMIT):"");
  $("more").setAttribute("aria-expanded",String(expandedActions));
@@ -97,13 +105,14 @@ function disclose(){
  $("tools").disabled=suspended;
 }
 function resetDisclosure(){expandedActions=false;toolsOpen=profile.context_first===false;}
-$("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();});
-$("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;toolsOpen=!toolsOpen;disclose();});
+$("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();if(!expandedActions){const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;}});
+$("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;toolsOpen=!toolsOpen;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
 function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
   b.textContent = name;b.title=name;b.type="button";b.dataset.actionKey=group+":"+identity;
+  if(group==="actions")b.dataset.icon=identity.split(":")[0];
   const expected=group==="actions"?signature:null,generation=renderGeneration;
   b.addEventListener("click", () => run(async()=>{
     if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
@@ -185,7 +194,11 @@ function render() {
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
     countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
   };
-  for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"])widgets[key]?.();
+  for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"]){
+    const container=$("widgets"),before=container.children.length;
+    widgets[key]?.();
+    for(const node of [...container.children].slice(before))node.dataset.role=key;
+  }
   group="actions";
   if (!profile.show_context) {disclose();restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
   const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
@@ -207,7 +220,7 @@ function updateWidgets(){
   if(n.dataset.widget==="countdown"&&countdown)n.textContent=countdownLabel(countdown);
  }
 }
-function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button&&!button.hidden&&!(toolsOpen&&key.startsWith("actions:"))&&!(!toolsOpen&&key.startsWith("widgets:")))button.focus({preventScroll:true});}}
+function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button&&!button.hidden&&!(toolsOpen&&key.startsWith("actions:"))&&!($("widgets").hidden&&key.startsWith("widgets:")))button.focus({preventScroll:true});}}
 function applyProfile(p){
   const key=JSON.stringify(p);if(key===configKey)return false;
   const previous=profile.context_first;configKey=key;profile=p;if(previous!==p.context_first)resetDisclosure();document.body.dataset.theme=p.theme;

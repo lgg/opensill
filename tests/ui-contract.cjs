@@ -221,6 +221,7 @@ async function panelSmoke(page){
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
+ ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
  await nodes.get("more").click();ensure(nodes.get("actions").children.every(b=>!b.hidden),"More did not reveal secondary actions");
  await nodes.get("more").click();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"Less did not collapse secondary actions");
@@ -297,6 +298,7 @@ async function panelSmoke(page){
  ensure(!calls.some(c=>["clipboard_paths","clipboard_image_tools","save_clipboard_image","context_images","shorten_url","explorer_paths"].includes(c.cmd)),"legacy built-in IPC still used");
  responses.panel_context={...context,context_stamp:"music",context:{...context.context,builtins:[],actions:[],quick_apps:[]},profile:{...context.profile,show_media:true},media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:{app:"Player.App",title:"Song",artist:"Artist",playing:true,can_previous:false,can_play:true,can_pause:true,can_toggle:true,can_next:true}}};
  await api.poll();const widgets=nodes.get("widgets").children;
+ ensure(!nodes.get("widgets").hidden&&widgets.filter(b=>!b.hidden).map(b=>b.textContent).join("|")==="Pause|Next","active media recommendations were not bounded");
  ensure(!widgets.some(b=>b.textContent==="Previous"),"unsupported media control shown");
  const next=widgets.find(b=>b.textContent==="Next");ensure(next,"supported media action missing");await next.click();await settle();
  ensure(calls.some(c=>c.cmd==="media_key"&&c.args.action==="next"&&c.args.expectedApp==="Player.App"),"media session identity not forwarded");
