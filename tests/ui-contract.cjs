@@ -221,11 +221,15 @@ async function panelSmoke(page){
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  await settle();
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
+ ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent),"action icon or accessible label missing");
+ ensure(document.body.dataset.notice!=="true"&&nodes.get("status").hidden,"idle status exposed a debug receipt");
  ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
  await nodes.get("more").click();ensure(nodes.get("actions").children.every(b=>!b.hidden),"More did not reveal secondary actions");
  await nodes.get("more").click();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"Less did not collapse secondary actions");
- await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&!nodes.get("controls").hidden,"Tools did not disclose widgets and controls");
+ await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("tool-tabs").hidden,"Tools did not disclose desktop category");
+ await nodes.get("tool-system").click();ensure(!nodes.get("controls").hidden,"System category did not expose controls");
+ await nodes.get("tool-desktop").click();ensure(nodes.get("controls").hidden&&!nodes.get("widgets").hidden,"Desktop category leaked system controls");
  await nodes.get("tools").click();ensure(!nodes.get("actions").hidden&&nodes.get("widgets").hidden,"Actions did not restore contextual rail");
  const click=async name=>{const el=nodes.get("actions").children.find(b=>b.textContent===name);ensure(el,"missing action "+name);if(nodes.get("actions").hidden)await nodes.get("tools").click();if(el.hidden)await nodes.get("more").click();ensure(!el.hidden,"action inaccessible "+name);await el.click();await settle();};
  await click("Copy");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="copy"&&c.args.expectedContext==="first"&&!("text" in c.args)),"copy did not pass exact text");
@@ -240,6 +244,7 @@ async function panelSmoke(page){
  responses.validate_panel_context={sequence:124,owner:"cd"};responses.run_builtin="Clipboard changed; result opened for manual copy";
  await click("SHA-256");ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"changed clipboard sequence authorized automatic copy");
  ensure(nodes.get("status").textContent.includes("manual copy"),"guarded result fallback status missing");
+ ensure(document.body.dataset.notice==="true","action feedback was not shown in the identity zone");
  responses.validate_panel_context={sequence:123,owner:"ab"};responses.run_builtin="Result copied to clipboard";
  responses.panel_context={...context,context_stamp:"selected",context:{...context.context,snapshot:{...snapshot,source:"selection",sequence:null}}};
  await api.poll();await click("SHA-256");
@@ -1356,6 +1361,7 @@ async function panelRaceSmoke(page){
  await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
+ ensure(nodes.get("widgets").children.filter(b=>["Unmute speaker","Volume +","Volume −"].includes(b.textContent)).every(b=>b.dataset.iconOnly==="true"&&b.dataset.icon&&b.title===b.textContent),"speaker controls were not accessible icon controls");
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.muted===true&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
  await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.delta===5&&c.args.volume===null&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");

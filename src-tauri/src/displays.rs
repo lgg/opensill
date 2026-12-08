@@ -384,6 +384,7 @@ impl DisplayState {
                 )
                 .title("OpenSill")
                 .decorations(false)
+                .shadow(false)
                 .resizable(false)
                 .skip_taskbar(true)
                 .always_on_top(true)

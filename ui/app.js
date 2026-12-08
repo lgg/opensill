@@ -12,8 +12,18 @@ let snapshot = {preview:null,kind:"empty"};
 let busy = false;
 let interactionEpoch=0,visibilityEpoch=0;
 let polling = false,ready=false,suspended=false;
-function contextStatus(text){$("context-status").textContent=text;$("context-status").title=text;}
-function actionStatus(text){$("status").textContent=text;$("status").title=text;$("status").hidden=!text;}
+let noticeUntil=0;
+function contextStatus(text){$("context-status").textContent=text;updateContextTitle();}
+function updateContextTitle(){const chip=$("kind");chip.title=[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
+function actionStatus(text){
+ const node=$("status");node.textContent=text;node.title=text;node.hidden=!text;
+ noticeUntil=text?Date.now()+(/error|fail|unavailable|retry|changed/i.test(text)?10000:4500):0;
+ document.body.dataset.notice=String(Boolean(text));
+}
+function labelControl(node,label,icon){node.textContent=label;node.title=label;node.setAttribute("aria-label",label);if(icon)node.dataset.icon=icon;}
+const widgetIcons={"Desktop":"desktop","Custom actions":"custom","Images / PDF":"images","Clipboard history":"history","Windows history (Win+V)":"clipboard","Previous":"previous","Play":"play","Pause":"pause","Play / pause":"play-pause","Next":"next","Volume −":"volume-down","System volume −":"volume-down","Volume +":"volume-up","System volume +":"volume-up","Speaker mute":"speaker","Unmute speaker":"speaker-off","Toggle system mute":"speaker"};
+const iconOnlyWidgets=new Set(["Previous","Play","Pause","Play / pause","Next","Volume −","Volume +","System volume −","System volume +","Speaker mute","Unmute speaker","Toggle system mute"]);
+const builtinIcons=new Set(["copy","translate","ai","open_link","qr","shorten","git_hub","explorer","clipboard_files","copy_paths","images","clipboard_image","save_image","open_folder","reveal","open_document","terminal_here","transform","terminal"]);
 function validMetrics(m){return m&&Number.isFinite(m.cpu)&&m.cpu>=0&&m.cpu<=100&&Number.isSafeInteger(m.memory_used)&&m.memory_used>=0&&Number.isSafeInteger(m.memory_total)&&m.memory_total>0&&m.memory_used<=m.memory_total?m:null;}
 function validCountdown(c){return c&&(c.remaining===null||Number.isSafeInteger(c.remaining)&&c.remaining>=0)&&typeof c.expired==="boolean"&&(c.paused===undefined||typeof c.paused==="boolean")&&!(c.expired&&c.remaining!==null)&&!(c.paused&&!(c.remaining>0))?c:null;}
 function validContext(ctx,stamp){
@@ -37,8 +47,8 @@ function unavailable(collapsed=false){
  suspended=collapsed;
  for(const id of ["refresh","settings","quit"])$(id).disabled=collapsed;
  ready=false;for(const id of stateControls)$(id).disabled=true;
- $("capture").textContent="Clipboard unavailable";$("selection").textContent="Selection unavailable";
- $("source").textContent="Source unavailable";$("microphone").textContent="Mic unavailable";$("timer").textContent="Timer unavailable";
+ labelControl($("capture"),"Clipboard unavailable");labelControl($("selection"),"Selection unavailable");
+ labelControl($("source"),"Source unavailable");labelControl($("microphone"),"Mic unavailable","mic");labelControl($("timer"),"Timer unavailable","timer");
  callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;mediaUnknown=false;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
@@ -70,7 +80,8 @@ async function run(work) {
   busy = true;const epoch=++interactionEpoch;actionStatus("");
   try { await work(); } catch (e) { if(liveInteraction(epoch))actionStatus(String(e)); } finally { busy = false; }
 }
-let group="widgets",renderGeneration=0,expandedActions=false,toolsOpen=false;
+let group="widgets",renderGeneration=0,expandedActions=false,toolsOpen=false,toolGroup="desktop";
+const toolGroups={desktop:["desktop","custom","files","clipboard"],media:["media","call"],system:["metrics","countdown"]};
 const PRIMARY_LIMIT=5;
 // Rank only actions already authorized by the native context.
 function rankedActions(items,context){
@@ -93,26 +104,33 @@ function disclose(){
  });
  const idle=count===0?widgets.filter(node=>["widgets:Desktop","widgets:Clipboard history"].includes(node.dataset.actionKey)||node.dataset.actionKey?.startsWith("widgets:pin:")||node.dataset.role==="countdown"):[];
  const suggestions=ready&&!suspended?(live.length?live:idle).slice(0,2):[];
- for(const node of widgets)node.hidden=!toolsOpen&&!suggestions.includes(node);
- $("widgets").hidden=!toolsOpen&&suggestions.length===0;
- $("controls").hidden=!toolsOpen;
- $("empty").hidden=toolsOpen||count>0||suggestions.length>0||suspended;
+ for(const node of widgets)node.hidden=toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node);
+ $("widgets").hidden=toolsOpen?!widgets.some(n=>!n.hidden):suggestions.length===0;
+ $("controls").hidden=!toolsOpen||toolGroup!=="system";
+ $("tool-tabs").hidden=!toolsOpen||suspended;
+ for(const key of Object.keys(toolGroups))$("tool-"+key).setAttribute("aria-pressed",String(key===toolGroup));
+ const blank=toolsOpen?toolGroup!=="system"&&$("widgets").hidden:count===0&&suggestions.length===0;
+ $("empty").textContent=toolsOpen?"No enabled tools in this group":"Ready for your next action";
+ $("empty").hidden=!blank||suspended;
  $("more").hidden=toolsOpen||count<=PRIMARY_LIMIT||suspended;
- $("more").textContent=expandedActions?"Less":"More"+(count>PRIMARY_LIMIT?" · "+(count-PRIMARY_LIMIT):"");
+ labelControl($("more"),expandedActions?"Less":"More"+(count>PRIMARY_LIMIT?" · "+(count-PRIMARY_LIMIT):""),"more");
  $("more").setAttribute("aria-expanded",String(expandedActions));
- $("tools").textContent=toolsOpen?"Actions":"Tools";
+ labelControl($("tools"),toolsOpen?"Actions":"Tools",toolsOpen?"source":"grid");
  $("tools").setAttribute("aria-expanded",String(toolsOpen));
  $("tools").disabled=suspended;
 }
-function resetDisclosure(){expandedActions=false;toolsOpen=profile.context_first===false;}
+function resetDisclosure(){expandedActions=false;toolsOpen=profile.context_first===false;toolGroup="desktop";}
+for(const key of Object.keys(toolGroups))$("tool-"+key).addEventListener("click",()=>{if(!toolsOpen||suspended||document.hidden||busy)return;toolGroup=key;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 $("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();if(!expandedActions){const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;}});
 $("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;toolsOpen=!toolsOpen;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
 function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
-  b.textContent = name;b.title=name;b.type="button";b.dataset.actionKey=group+":"+identity;
-  if(group==="actions")b.dataset.icon=identity.split(":")[0];
+  b.type="button";b.dataset.actionKey=group+":"+identity;
+  const family=identity.split(":")[0];
+  labelControl(b,name,group==="actions"?(builtinIcons.has(family)?family:"custom"):(widgetIcons[name]||(name===callControl?"phone":"app")));
+  if(group==="widgets"&&iconOnlyWidgets.has(name))b.dataset.iconOnly="true";
   const expected=group==="actions"?signature:null,generation=renderGeneration;
   b.addEventListener("click", () => run(async()=>{
     if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
@@ -168,7 +186,7 @@ function renderVolume(){
 }
 function render() {
   renderGeneration++;
-  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
+  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;if(activeApp)$("kind").textContent+=" · "+activeApp;updateContextTitle();
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;preview.title=preview.textContent;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
@@ -192,7 +210,7 @@ function render() {
       renderVolume();
     }},
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
-    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
+    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.icon="timer";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"]){
     const container=$("widgets"),before=container.children.length;
@@ -250,9 +268,9 @@ async function poll(){
       targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
       redraw=true;
     }
-    preferSelection=data.prefer_selection!==false;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
-    capture=data.clipboard_enabled;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
-    selection=data.selection_enabled;$("selection").textContent=selection?"Pause selection":"Resume selection";
+    preferSelection=data.prefer_selection!==false;labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");
+    capture=data.clipboard_enabled;labelControl($("capture"),capture?"Pause clipboard":"Resume clipboard");
+    selection=data.selection_enabled;labelControl($("selection"),selection?"Pause selection":"Resume selection");
     const rawMedia=data.media?.media,media=data.media?.media_available===true?validMedia(rawMedia):null, nextSpeaker=validSpeaker(data.media?.speaker);
     const unknown=data.media?.media_available!==true||rawMedia!==null&&media===null;
     const nextMediaKey=JSON.stringify([media,nextSpeaker,unknown]);
@@ -278,21 +296,21 @@ async function poll(){
 }
 $("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;$("capture").textContent=capture?"Pause clipboard":"Resume clipboard";
+  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;labelControl($("capture"),capture?"Pause clipboard":"Resume clipboard");
   clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;$("selection").textContent=selection?"Pause selection":"Resume selection";
+  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;labelControl($("selection"),selection?"Pause selection":"Resume selection");
   clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
   if(!ready)return;const epoch=interactionEpoch;await invoke("set_panel_source",{preferSelection:!preferSelection});if(!liveInteraction(epoch))return;signature="";
-  preferSelection=!preferSelection;$("source").textContent=preferSelection?"Prefer selection":"Clipboard only";
+  preferSelection=!preferSelection;labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");
   clearContext();render();
 }));
 $("settings").addEventListener("click",()=>run(()=>{if(!suspended)return invoke("show_settings");}));
 $("quit").addEventListener("click", () => run(() => {if(!suspended)return invoke("quit");}));
-function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
+function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});if(noticeUntil&&Date.now()>=noticeUntil)actionStatus(""); }
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
@@ -312,7 +330,7 @@ document.addEventListener("visibilitychange",()=>{
 function showMic(value){
   microphoneDevice=typeof value?.device_token==="string"&&value.device_token.length>0?value.device_token:null;
   const muted=microphoneDevice&&typeof value.muted==="boolean"?value.muted:null;microphoneMuted=muted;
-  $("microphone").textContent=muted===null?"Mic unavailable":muted?"Mic muted":"Mic on";
+  labelControl($("microphone"),muted===null?"Mic unavailable":muted?"Mic muted":"Mic on",muted===true?"mic-off":"mic");
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
 $("microphone").addEventListener("click",async()=>{
@@ -325,7 +343,7 @@ $("microphone").addEventListener("click",async()=>{
 function showTimer(s){
  callTimer=s&&typeof s.token==="string"&&s.token&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
  $("timer").disabled=!callTimer;
- $("timer").textContent=!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop";
+ labelControl($("timer"),!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop","timer");
 }
 $("timer").addEventListener("click",async()=>{
  if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!callTimer)return;
@@ -350,4 +368,4 @@ for(const strip of [document.querySelector(".top"),document.querySelector(".acti
     if(strip.scrollLeft!==before)e.preventDefault();
   },{passive:false});
 }
-render();clock();setInterval(clock,1000);poll();setInterval(poll,500);
+actionStatus("");render();clock();setInterval(clock,1000);poll();setInterval(poll,500);
