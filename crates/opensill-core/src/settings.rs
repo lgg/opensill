@@ -85,6 +85,20 @@ pub enum Widget {
     Metrics,
     Countdown,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedWidget {
+    Microphone,
+    CallTimer,
+    Playback,
+    Volume,
+    Countdown,
+    Metrics,
+    Desktop,
+    Clipboard,
+    QuickApps,
+}
+
 pub const DEFAULT_WIDGETS: [Widget; 8] = [
     Widget::Desktop,
     Widget::Custom,
@@ -119,6 +133,9 @@ pub struct Profile {
     pub surface: Surface,
     #[serde(deserialize_with = "deserialize_widget_order")]
     pub widget_order: Vec<Widget>,
+    pub pinned_widgets: Vec<PinnedWidget>,
+    pub show_context_info: bool,
+    pub show_brand: bool,
     pub prefer_selection: bool,
     pub autohide: bool,
     #[serde(default)]
@@ -148,6 +165,9 @@ impl Default for Profile {
             density: Default::default(),
             surface: Default::default(),
             widget_order: DEFAULT_WIDGETS.to_vec(),
+            pinned_widgets: Vec::new(),
+            show_context_info: false,
+            show_brand: false,
             prefer_selection: true,
             autohide: false,
             reserve_space: true,
@@ -317,6 +337,10 @@ impl Settings {
                 || DEFAULT_WIDGETS.iter().any(|w| !p.widget_order.contains(w))
             {
                 return Err("Widget order must contain each group exactly once".into());
+            }
+            let unique_pins: std::collections::HashSet<_> = p.pinned_widgets.iter().collect();
+            if p.pinned_widgets.len() > 9 || unique_pins.len() != p.pinned_widgets.len() {
+                return Err("Pinned widgets must be unique".into());
             }
             if p.autohide && p.reserve_space {
                 return Err("Auto-hide and reserved desktop space are mutually exclusive".into());
@@ -781,6 +805,25 @@ mod widget_migration_tests {
             r#"{"widget_order":["media","media","files","call","clipboard","custom"]}"#,
         )
         .unwrap();
+        assert!(settings.validate().is_err());
+    }
+    #[test]
+    fn pins_are_per_profile_and_legacy_profiles_are_quiet() {
+        let legacy: Profile = serde_json::from_str("{}").unwrap();
+        assert!(legacy.pinned_widgets.is_empty());
+        assert!(!legacy.show_context_info && !legacy.show_brand);
+        let mut settings = Settings::default();
+        settings.mode = Mode::Independent;
+        let mut override_profile = settings.default_profile.clone();
+        override_profile.pinned_widgets = vec![PinnedWidget::Microphone, PinnedWidget::Playback];
+        override_profile.show_context_info = true;
+        settings.profiles.insert("panel-test".into(), override_profile);
+        assert!(settings.validate().is_ok());
+        assert_eq!(settings.profile("panel-test").pinned_widgets.len(), 2);
+        assert!(settings.profile("panel-other").pinned_widgets.is_empty());
+        settings.mode = Mode::Mirrored;
+        assert!(settings.profile("panel-test").pinned_widgets.is_empty());
+        settings.profiles.get_mut("panel-test").unwrap().pinned_widgets.push(PinnedWidget::Microphone);
         assert!(settings.validate().is_err());
     }
     #[test]

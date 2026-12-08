@@ -791,8 +791,8 @@ async fn show_settings_at(
         "utility-settings",
         "settings.html",
         "OpenSill — Settings",
-        560.,
-        660.,
+        900.,
+        720.,
         false,
     )
 }

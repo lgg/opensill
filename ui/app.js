@@ -1,7 +1,7 @@
 "use strict";
 const invoke = window.__TAURI__.core.invoke;
 const $ = id => document.getElementById(id);
-let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom",theme:"dark"};
+let profile={show_media:true,show_clipboard:true,show_context:true,edge:"bottom",theme:"dark",pinned_widgets:[],show_context_info:false,show_brand:false};
 let configKey="",statusKey="",mediaKey="";
 let targetToken=null;
 let activeApp="";
@@ -14,7 +14,7 @@ let interactionEpoch=0,visibilityEpoch=0;
 let polling = false,ready=false,suspended=false;
 let noticeUntil=0;
 function contextStatus(text){$("context-status").textContent=text;updateContextTitle();}
-function updateContextTitle(){const chip=$("kind");chip.title=[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
+function updateContextTitle(){const chip=$("kind");chip.title=[snapshot.source==="selection"?"Selection":"Clipboard",chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
 function actionStatus(text){
  const node=$("status");node.textContent=text;node.title=text;node.hidden=!text;
  noticeUntil=text?Date.now()+(/error|fail|unavailable|retry|changed/i.test(text)?10000:4500):0;
@@ -87,6 +87,9 @@ async function run(work) {
 let group="widgets",renderGeneration=0,expandedActions=false,toolsOpen=false,toolGroup="desktop";
 const toolGroups={desktop:["desktop","custom","files","clipboard"],media:["media","call"],system:["metrics","countdown"]};
 const PRIMARY_LIMIT=5;
+const pinNames=new Set(["microphone","call_timer","playback","volume","countdown","metrics","desktop","clipboard","quick_apps"]);
+function pinned(name){return Array.isArray(profile.pinned_widgets)&&profile.pinned_widgets.includes(name);}
+function widgetPin(node){const key=node.dataset.actionKey||"",role=node.dataset.role;return node.dataset.pin|| (role==="countdown"?"countdown":role==="metrics"?"metrics":key==="widgets:Desktop"?"desktop":key==="widgets:Clipboard history"||key==="widgets:Windows history (Win+V)"?"clipboard":key.startsWith("widgets:pin:")?"quick_apps":"");}
 // Rank only actions already authorized by the native context.
 function rankedActions(items,context){
  const kind=context.kind,hasFiles=Array.isArray(context.files)&&context.files.length>0;
@@ -106,15 +109,26 @@ function disclose(){
   return role==="call"&&callControl&&key==="widgets:"+callControl||role==="media"&&mediaSession&&!mediaUnknown&&["widgets:Play","widgets:Pause","widgets:Next"].includes(key);
  });
  const idle=count===0?widgets.filter(node=>["widgets:Desktop","widgets:Clipboard history"].includes(node.dataset.actionKey)||node.dataset.actionKey?.startsWith("widgets:pin:")||node.dataset.role==="countdown"):[];
- const suggestions=ready&&!suspended?(live.length?live:idle).slice(0,2):[];
+ const pinnedNodes=ready&&!suspended?widgets.filter(node=>pinned(widgetPin(node))):[];
+ const suggestions=ready&&!suspended?(live.length?live:idle).filter(node=>!pinnedNodes.includes(node)).slice(0,2):[];
  const limit=PRIMARY_LIMIT-suggestions.length;
  for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=limit;actions[i].dataset.primary=String(i===0);}
- for(const node of widgets)node.hidden=toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node);
- $("widgets").hidden=toolsOpen?!widgets.some(n=>!n.hidden):suggestions.length===0;
- $("controls").hidden=!toolsOpen||toolGroup!=="system";
+ for(const node of widgets){
+   node.hidden=suspended||(toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node)&&!pinnedNodes.includes(node));
+   node.dataset.pinned=String(pinnedNodes.includes(node)&&!toolsOpen);
+ }
+ $("widgets").hidden=!widgets.some(n=>!n.hidden);
+ for(const id of ["refresh","capture","selection","source","microphone","timer","quit"]){
+   const call=id==="microphone"||id==="timer";
+   const enabled=!call||profile.show_call!==false;
+   const pin=call&&ready&&pinned(id==="microphone"?"microphone":"call_timer");
+   $(id).hidden=suspended||!enabled||(toolsOpen?toolGroup!=="system"&&!(call&&toolGroup==="media"):!pin);
+ }
+ $("controls").hidden=suspended||!["refresh","capture","selection","source","microphone","timer","quit"].some(id=>!$(id).hidden);
+ document.body.dataset.hasPins=String(!toolsOpen&&(pinnedNodes.length>0||!$("controls").hidden));
  $("tool-tabs").hidden=!toolsOpen||suspended;
  for(const key of Object.keys(toolGroups))$("tool-"+key).setAttribute("aria-pressed",String(key===toolGroup));
- const blank=toolsOpen?toolGroup!=="system"&&$("widgets").hidden:count===0&&suggestions.length===0;
+ const blank=$("controls").hidden&&$("widgets").hidden&&(toolsOpen||count===0);
  $("empty").textContent=toolsOpen?"No enabled tools in this group":"Ready for your next action";
  $("empty").hidden=!blank||suspended;
  $("more").hidden=toolsOpen||count<=limit||suspended;
@@ -130,9 +144,9 @@ $("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)retu
 $("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy||micBusy||timerBusy)return;toolsOpen=!toolsOpen;if(toolsOpen&&mediaSession&&profile.show_media)toolGroup="media";disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
 function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
-function button(name, fn, identity=name) {
+function button(name, fn, identity=name, pin="") {
   const b = document.createElement("button");
-  b.type="button";b.dataset.actionKey=group+":"+identity;
+  b.type="button";b.dataset.actionKey=group+":"+identity;if(pin)b.dataset.pin=pin;
   const family=identity.split(":")[0];
   labelControl(b,name,group==="actions"?(builtinIcons.has(family)?family:"custom"):(widgetIcons[name]||(name===callControl?"phone":"app")));
   if(group==="widgets"&&iconOnlyWidgets.has(name))b.dataset.iconOnly="true";
@@ -166,15 +180,15 @@ function renderVolume(){
       finally{mediaKey="";if(liveInteraction(epoch))render();}
     }
     if(reviewedSpeaker?.device_token){
-      button("Volume −",()=>changeVolume(null,null,-5));
-      button("Volume +",()=>changeVolume(null,null,5));
+      button("Volume −",()=>changeVolume(null,null,-5),"Volume −","volume");
+      button("Volume +",()=>changeVolume(null,null,5),"Volume +","volume");
     }else{
-      button("System volume −",()=>invoke("media_key",{action:"volume_down"}));
-      button("System volume +",()=>invoke("media_key",{action:"volume_up"}));
+      button("System volume −",()=>invoke("media_key",{action:"volume_down"}),"System volume −","volume");
+      button("System volume +",()=>invoke("media_key",{action:"volume_up"}),"System volume +","volume");
     }
     if(reviewedSpeaker?.device_token){
       const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
-      label.className="volume-control";value.textContent=speaker.volume+"%";
+      label.className="volume-control";label.dataset.pin="volume";value.textContent=speaker.volume+"%";
       range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
       let cancelled=false,gesture=gestureEpoch;
       range.addEventListener("pointerdown",()=>{if(generation!==renderGeneration||suspended||document.hidden)return;speakerDragging=true;cancelled=false;gesture=gestureEpoch;pointerPressed=true;pointerPressedAt=Date.now();});
@@ -188,11 +202,16 @@ function renderVolume(){
       range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent=reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
       label.append(value,range);$("widgets").append(label);
     }
-    button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});
+    button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});},undefined,"volume");
 }
 function render() {
   renderGeneration++;
-  $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;if(activeApp)$("kind").textContent+=" · "+activeApp;updateContextTitle();
+  $("brand").hidden=profile.show_brand!==true;
+  $("kind").hidden=profile.show_context_info!==true||!profile.show_context||suspended;
+  const type=snapshot.image_available?"Image":snapshot.files?.length?"Files":({empty:"Ready",text:"Text",url:"Link",path:"Path",json:"JSON"}[snapshot.kind]||"Ready");
+  $("kind").textContent=type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
+  $("kind").dataset.source=snapshot.source==="selection"?"selection":"clipboard";
+  updateContextTitle();
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;preview.title=preview.textContent;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
@@ -205,13 +224,13 @@ function render() {
     call:()=>{if(profile.show_call!==false&&callControl){const executable=activeApp,targetTokenAtRender=targetToken;button(callControl,()=>actionReceipt(async()=>{const sent=await invoke("end_call",{executable,targetToken:targetTokenAtRender});if(typeof sent!=="boolean")throw Error("Call control outcome unavailable");return sent?"Shortcut sent to "+executable:"Cancelled";}));}if(ready&&profile.show_call===true&&!profile.show_media)renderVolume();},
     clipboard:()=>{if(profile.show_clipboard)button("Clipboard history",()=>invoke("show_history"));if(profile.show_windows_history)button("Windows history (Win+V)",()=>invoke("system_history"));},
     media:()=>{if(ready&&profile.show_media){
-      if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
+      if(mediaTitle){const span=document.createElement("span");span.className="media-title";span.dataset.pin="playback";span.textContent=mediaTitle;span.title=mediaTitle;$("widgets").append(span);}
       const expectedApp=mediaSession?.app||null;
-      if(mediaUnknown||mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";$("widgets").append(note);}
+      if(mediaUnknown||mediaSession&&!expectedApp){const note=document.createElement("span");note.textContent="Media controls unavailable";note.dataset.pin="playback";$("widgets").append(note);}
       const playbackAction=mediaSession?(mediaPlaying?"pause":"play"):"play_pause";
       const playbackAllowed=mediaSession?((mediaPlaying?mediaSession.can_pause:mediaSession.can_play)===true||mediaSession.can_toggle===true):true;
       for(const [label,action,allowed] of [["Previous","previous",mediaSession?.can_previous],[mediaSession?(mediaPlaying?"Pause":"Play"):"Play / pause",playbackAction,playbackAllowed],["Next","next",mediaSession?.can_next]]){
-        if(!mediaUnknown&&(!mediaSession||(expectedApp&&allowed===true)))button(label,()=>invoke("media_key",{action,expectedApp}));
+        if(!mediaUnknown&&(!mediaSession||(expectedApp&&allowed===true)))button(label,()=>invoke("media_key",{action,expectedApp}),label,"playback");
       }
       renderVolume();
     }},
@@ -251,7 +270,7 @@ function applyProfile(p){
   document.body.dataset.accent=p.accent||"blue";document.body.dataset.density=p.density||"comfortable";
   document.body.dataset.surface=p.surface||"glass";document.body.dataset.edge=p.edge;
   document.body.dataset.contextFirst=String(p.context_first!==false);
-  $("microphone").hidden=$("timer").hidden=p.show_call===false;$("clock").hidden=p.show_clock===false;
+  $("clock").hidden=p.show_clock===false;
   return true;
 }
 async function poll(){
@@ -266,7 +285,7 @@ async function poll(){
       // breakpoint has not yet been applied by WebView2.
       unavailable(true);contextStatus("Panel collapsed or unavailable");actionStatus("");for(const id of ["refresh","settings","quit"])$(id).disabled=true;return;
     }
-    if(data.interactive!==true||!data.profile||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context===null?!signature||data.context_stamp!==signature:!validContext(data.context,data.context_stamp)))throw Error("Invalid panel snapshot");
+    if(data.interactive!==true||!data.profile||!Array.isArray(data.profile.pinned_widgets)||new Set(data.profile.pinned_widgets).size!==data.profile.pinned_widgets.length||data.profile.pinned_widgets.some(k=>!pinNames.has(k))||typeof data.profile.show_context_info!=="boolean"||typeof data.profile.show_brand!=="boolean"||!["bottom","top","left","right"].includes(data.profile.edge)||!["dark","light"].includes(data.profile.theme)||typeof data.clipboard_enabled!=="boolean"||typeof data.selection_enabled!=="boolean"||(data.context===null?!signature||data.context_stamp!==signature:!validContext(data.context,data.context_stamp)))throw Error("Invalid panel snapshot");
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
      if(data.context){

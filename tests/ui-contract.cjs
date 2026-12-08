@@ -227,7 +227,7 @@ async function panelSmoke(page){
  const {document,nodes}=mockDom(page.html),calls=[];
  const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123,preview:null};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"},{id:"qr",label:"QR code",value:""}];
- const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll,expireNotice};")(window,document,()=>0);
@@ -235,6 +235,7 @@ async function panelSmoke(page){
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
  ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent&&b.getAttribute("aria-label")===b.textContent),"action icon or accessible label missing");
  ensure(document.body.dataset.notice!=="true"&&nodes.get("status").hidden,"idle status exposed a debug receipt");
+ ensure(nodes.get("brand").hidden&&nodes.get("kind").hidden,"default panel exposed branding or diagnostics");
  ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
  await nodes.get("more").click();ensure(nodes.get("actions").children.every(b=>!b.hidden),"More did not reveal secondary actions");
@@ -242,7 +243,7 @@ async function panelSmoke(page){
  await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("tool-tabs").hidden,"Tools did not disclose desktop category");
  await nodes.get("tool-system").click();ensure(!nodes.get("controls").hidden,"System category did not expose controls");
  ensure(nodes.get("tool-system").getAttribute("aria-pressed")==="true"&&nodes.get("tool-desktop").getAttribute("aria-pressed")==="false","tool category pressed state was stale");
- await nodes.get("tool-media").click();ensure(nodes.get("controls").hidden&&nodes.get("widgets").hidden&&!nodes.get("empty").hidden,"empty media group was not handled");
+ await nodes.get("tool-media").click();ensure(!nodes.get("controls").hidden&&nodes.get("widgets").hidden,"call controls were not available in media group");
  await nodes.get("tool-desktop").click();ensure(nodes.get("controls").hidden&&!nodes.get("widgets").hidden,"Desktop category leaked system controls");
  await nodes.get("tools").click();ensure(!nodes.get("actions").hidden&&nodes.get("widgets").hidden,"Actions did not restore contextual rail");
  const click=async name=>{const el=nodes.get("actions").children.find(b=>b.textContent===name);ensure(el,"missing action "+name);if(nodes.get("actions").hidden)await nodes.get("tools").click();if(el.hidden)await nodes.get("more").click();ensure(!el.hidden,"action inaccessible "+name);await el.click();await settle();};
@@ -765,8 +766,8 @@ async function historySmoke(page){
 async function settingsSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],clone=v=>JSON.parse(JSON.stringify(v));
- const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown"];
- const profile={...Object.fromEntries(flags.map(x=>[x,true])),edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
+ const flags=["enabled","autohide","reserve_space","show_media","show_clipboard","show_context","show_call","show_clock","show_desktop","show_files","context_first","prefer_selection","show_quick_apps","show_preview","show_windows_history","show_metrics","show_countdown","show_context_info","show_brand"];
+ const profile={...Object.fromEntries(flags.map(x=>[x,true])),pinned_widgets:[],edge:"bottom",thickness:92,theme:"dark",accent:"blue",density:"comfortable",surface:"glass",widget_order:["desktop","custom","files","call","clipboard","media","metrics","countdown"]};
  profile.autohide=false;profile.reserve_space=false;
  const value={mode:"independent",default_profile:profile,profiles:{},translation_language:"ru",browser:"",terminal_directory:"",shortener:"is_gd",shortcut:"Ctrl+Alt+Space",clipboard_on_startup:false,selection_on_startup:true,excluded_apps:[],disabled_builtin_groups:[],extra_translation_languages:[]};
  let token="first",fail=false,persistence=true,failDiagnostics=false,failLoad=false,pickerResult=null,pickerFailure=false,pickerResolve=null,holdDiagnostics=false,resolveDiagnostics,monitorInventory=null,holdDisplays=false,resolveDisplays,malformed=false,holdSave=false,resolveSave;
@@ -779,6 +780,8 @@ async function settingsSmoke(page){
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
+ await nodes.get("nav-widgets").click();ensure(!nodes.get("page-widgets").hidden&&nodes.get("page-layout").hidden,"settings navigation did not switch pages");
+ await nodes.get("nav-layout").click();ensure(!nodes.get("page-layout").hidden&&nodes.get("page-widgets").hidden,"settings navigation did not restore layout");
  ensure(nodes.get("profile").children[1].textContent.includes("@ (-1920, -100)")&&nodes.get("profile").children[1].textContent.includes("150%")&&nodes.get("profile").children[1].textContent.includes("work 1920×1040")&&nodes.get("profile").children[1].textContent.includes("focused"),"physical monitor topology missing from profile selector");
  ensure(nodes.get("shortener").value==="is_gd","saved shortener not shown");
  ensure(!nodes.get("clipboard_on_startup").checked&&nodes.get("selection_on_startup").checked,"startup capture settings not loaded independently");
@@ -1339,7 +1342,7 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
