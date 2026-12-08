@@ -15,10 +15,15 @@ let polling = false,ready=false,suspended=false;
 let noticeUntil=0;
 function contextStatus(text){$("context-status").textContent=text;updateContextTitle();}
 function updateContextTitle(){const chip=$("kind");chip.title=chip.hidden?"":[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
+function refreshIdentityLayout(){
+ const visible=["brand","kind","preview","status"].some(id=>!$(id).hidden);
+ document.body.dataset.identityVisible=String(visible);
+}
 function actionStatus(text){
  const node=$("status");node.textContent=text;node.title=text;node.hidden=!text;
  noticeUntil=text?Date.now()+(/error|fail|unavailable|retry|changed/i.test(text)?10000:4500):0;
  document.body.dataset.notice=String(Boolean(text));
+ refreshIdentityLayout();
 }
 function labelControl(node,label,icon){node.textContent=label;node.title=label;node.setAttribute("aria-label",label);if(icon)node.dataset.icon=icon;}
 function captureLabel(id,enabled){const node=$(id),icon=id==="capture"?"clipboard":"selection";labelControl(node,(enabled?"Pause ":"Resume ")+icon,icon+(enabled?"":"-off"));node.setAttribute("aria-pressed",String(!enabled));}
@@ -52,7 +57,7 @@ function unavailable(collapsed=false){
  labelControl($("capture"),"Clipboard unavailable");labelControl($("selection"),"Selection unavailable");
  labelControl($("source"),"Source unavailable");labelControl($("microphone"),"Mic unavailable","mic");labelControl($("timer"),"Timer unavailable","timer");
  for(const id of ["capture","selection","source","microphone","timer"])$(id).setAttribute("aria-pressed","false");
- $("capture").dataset.icon="clipboard";$("selection").dataset.icon="selection";
+ $("capture").dataset.icon="clipboard";$("selection").dataset.icon="selection";$("timer").dataset.iconOnly="true";
  callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;mediaUnknown=false;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
@@ -89,6 +94,17 @@ const toolGroups={desktop:["desktop","custom","files","clipboard"],media:["media
 const PRIMARY_LIMIT=5;
 const pinNames=new Set(["microphone","call_timer","playback","volume","countdown","metrics","desktop","clipboard","quick_apps"]);
 function pinned(name){return Array.isArray(profile.pinned_widgets)&&profile.pinned_widgets.includes(name);}
+function visibleControl(node){return Boolean(node&&!node.disabled&&!node.closest("[hidden]"));}
+function arrangeRail(hasPins){
+ const rail=$("action-strip");
+ const ids=hasPins?["tool-tabs","controls","widgets","actions","empty"]:["tool-tabs","actions","widgets","controls","empty"];
+ const ordered=ids.map($);
+ if(ordered.every((node,i)=>rail.children[i]===node))return;
+ const prior=document.activeElement;
+ const restore=visibleControl(prior)&&rail.contains(prior);
+ rail.append(...ordered);
+ if(restore)prior.focus({preventScroll:true});
+}
 function widgetPin(node){const key=node.dataset.actionKey||"",role=node.dataset.role;return node.dataset.pin|| (role==="countdown"?"countdown":role==="metrics"?"metrics":key==="widgets:Desktop"?"desktop":key==="widgets:Clipboard history"||key==="widgets:Windows history (Win+V)"?"clipboard":key.startsWith("widgets:pin:")?"quick_apps":"");}
 // Rank only actions already authorized by the native context.
 function rankedActions(items,context){
@@ -102,7 +118,7 @@ function rankedActions(items,context){
 }
 function disclose(){
  const actions=[...$("actions").children],count=actions.length;
- $("actions").hidden=toolsOpen;
+ $("actions").hidden=toolsOpen||suspended;
  const widgets=[...$("widgets").children];
  const live=widgets.filter(node=>{
   const role=node.dataset.role,key=node.dataset.actionKey||"";
@@ -125,7 +141,9 @@ function disclose(){
    $(id).hidden=suspended||!enabled||(!pin&&(toolsOpen?toolGroup!=="system"&&!(call&&toolGroup==="media"):true));
  }
  $("controls").hidden=suspended||!["refresh","capture","selection","source","microphone","timer","quit"].some(id=>!$(id).hidden);
- document.body.dataset.hasPins=String(!toolsOpen&&(pinnedNodes.length>0||!$("controls").hidden));
+ const hasPins=pinnedNodes.length>0||(!$("microphone").hidden&&pinned("microphone"))||(!$("timer").hidden&&pinned("call_timer"));
+ document.body.dataset.hasPins=String(hasPins);
+ arrangeRail(hasPins);
  $("tool-tabs").hidden=!toolsOpen||suspended;
  for(const key of Object.keys(toolGroups))$("tool-"+key).setAttribute("aria-pressed",String(key===toolGroup));
  const blank=$("controls").hidden&&$("widgets").hidden&&(toolsOpen||count===0);
@@ -143,16 +161,19 @@ for(const key of Object.keys(toolGroups))$("tool-"+key).addEventListener("click"
 $("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();if(!expandedActions){const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;}});
 $("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy||micBusy||timerBusy)return;toolsOpen=!toolsOpen;if(toolsOpen&&mediaSession&&profile.show_media)toolGroup="media";disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
-function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
+function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";$("context-status").textContent="";}
 function button(name, fn, identity=name, pin="") {
   const b = document.createElement("button");
   b.type="button";b.dataset.actionKey=group+":"+identity;if(pin)b.dataset.pin=pin;
   const family=identity.split(":")[0];
   labelControl(b,name,group==="actions"?(builtinIcons.has(family)?family:"custom"):(widgetIcons[name]||(name===callControl?"phone":"app")));
   if(group==="widgets"&&iconOnlyWidgets.has(name))b.dataset.iconOnly="true";
+  if(pin==="playback"&&["Play","Pause","Play / pause"].includes(name))b.dataset.focusKey="widgets:playback-toggle";
  if(name==="Speaker mute"||name==="Unmute speaker")b.setAttribute("aria-pressed",String(name==="Unmute speaker"));
   const expected=group==="actions"?signature:null,generation=renderGeneration;
-  b.addEventListener("click", () => run(async()=>{
+  b.addEventListener("click", () => {
+    if(!visibleControl(b)||generation!==renderGeneration||suspended||document.hidden)return;
+    return run(async()=>{
     if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
     let baseline=null;
     if(expected!==null){
@@ -165,7 +186,8 @@ function button(name, fn, identity=name, pin="") {
       }catch(e){if(generation===renderGeneration&&!document.hidden){clearContext();render();}throw e;}
     }
     await fn(baseline);
-  })); $(group).append(b);
+    });
+  }); $(group).append(b);
 }
 function validMedia(m){
  return m&&["title","artist","app"].every(k=>typeof m[k]==="string"&&m[k].length<=1024)&&["playing","can_play","can_pause","can_toggle","can_next","can_previous"].every(k=>typeof m[k]==="boolean")?m:null;
@@ -194,7 +216,7 @@ function renderVolume(){
       range.addEventListener("pointerdown",()=>{if(generation!==renderGeneration||suspended||document.hidden)return;speakerDragging=true;cancelled=false;gesture=gestureEpoch;pointerPressed=true;pointerPressedAt=Date.now();});
       range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key)){cancelled=false;gesture=gestureEpoch;}});
       range.addEventListener("input",()=>{value.textContent=range.value+"%";});
-      range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
+      range.addEventListener("change",()=>{speakerDragging=false;if(!visibleControl(range)||generation!==renderGeneration)return;return run(async()=>{
         if(cancelled||gesture!==gestureEpoch||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
         const requested=Number(range.value);if(!range.value||!Number.isInteger(requested)||requested<0||requested>100){render();throw Error("Volume must be a whole percentage from 0 to 100");}
         await changeVolume(requested,null);
@@ -207,14 +229,15 @@ function renderVolume(){
 function render() {
   renderGeneration++;
   $("brand").hidden=profile.show_brand!==true;
-  $("kind").hidden=profile.show_context_info!==true||!profile.show_context||suspended;
+  $("kind").hidden=profile.show_context_info!==true||!profile.show_context||!ready||!signature||suspended;
   const type=snapshot.has_files?"Files":snapshot.image_available?"Image":({empty:"Ready",text:"Text",url:"Link",path:"Path",json:"JSON"}[snapshot.kind]||"Ready");
   $("kind").textContent=$("kind").hidden?"":(snapshot.source==="selection"?"Selection":"Clipboard")+" · "+type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
   $("kind").dataset.source=snapshot.source==="selection"?"selection":"clipboard";
   updateContextTitle();
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;preview.title=preview.textContent;
-  const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
+  refreshIdentityLayout();
+  const prior=document.activeElement;const focusKey=prior?.dataset?.focusKey||prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(suspended){disclose();return;}
   const widgets={
@@ -235,12 +258,16 @@ function render() {
       renderVolume();
     }},
     metrics:()=>{if(profile.show_metrics&&metrics){const node=document.createElement("span");node.className="system-widget";node.dataset.widget="metrics";node.textContent=metricLabel(metrics);$("widgets").append(node);}},
-    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.icon="timer";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>run(()=>{if(generation===renderGeneration&&!suspended&&!document.hidden)return invoke("show_desktop");}));$("widgets").append(node);}}
+    countdown:()=>{if(profile.show_countdown&&countdown){const node=document.createElement("button");node.type="button";node.className="system-widget";node.dataset.widget="countdown";node.dataset.icon="timer";node.dataset.actionKey="widgets:countdown";node.textContent=countdownLabel(countdown);const generation=renderGeneration;node.addEventListener("click",()=>{if(!visibleControl(node)||generation!==renderGeneration||suspended||document.hidden)return;return run(()=>invoke("show_desktop"));});$("widgets").append(node);}}
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"]){
     const container=$("widgets"),before=container.children.length;
     widgets[key]?.();
     for(const node of [...container.children].slice(before))node.dataset.role=key;
+  }
+  if(profile.pinned_widgets?.length){
+    const container=$("widgets"),children=[...container.children];
+    container.replaceChildren(...children.filter(node=>pinned(widgetPin(node))),...children.filter(node=>!pinned(widgetPin(node))));
   }
   group="actions";
   if (!profile.show_context) {disclose();restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
@@ -263,7 +290,15 @@ function updateWidgets(){
   if(n.dataset.widget==="countdown"&&countdown)n.textContent=countdownLabel(countdown);
  }
 }
-function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button&&!button.hidden&&!(toolsOpen&&key.startsWith("actions:"))&&!($("widgets").hidden&&key.startsWith("widgets:")))button.focus({preventScroll:true});}}
+function restoreFocus(key,strip,offset,top,topOffset,main,vertical){
+ if(strip)strip.scrollLeft=offset;
+ if(top)top.scrollLeft=topOffset;
+ if(main)main.scrollTop=vertical;
+ if(!key||suspended||document.hidden)return;
+ const control=[...document.querySelectorAll("[data-action-key]")].find(node=>(node.dataset.focusKey||node.dataset.actionKey)===key&&visibleControl(node));
+ if(control)control.focus({preventScroll:true});
+ else if(visibleControl($("tools")))$("tools").focus({preventScroll:true});
+}
 function applyProfile(p){
   const key=JSON.stringify(p);if(key===configKey)return false;
   const previous=profile.context_first;configKey=key;profile=p;if(previous!==p.context_first)resetDisclosure();document.body.dataset.theme=p.theme;
@@ -319,26 +354,26 @@ async function poll(){
   }catch(e){if(epoch===interactionEpoch&&!document.hidden){unavailable();contextStatus("Panel unavailable");actionStatus(String(e));}}
   finally{polling=false;}
 }
-$("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
+$("refresh").addEventListener("click", () => run(async()=>{if(suspended||!visibleControl($("refresh")))return;clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;captureLabel("capture",capture);
+  if(!ready||!visibleControl($("capture")))return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;captureLabel("capture",capture);
   clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;captureLabel("selection",selection);
+  if(!ready||!visibleControl($("selection")))return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;captureLabel("selection",selection);
   clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
-  if(!ready)return;const epoch=interactionEpoch;await invoke("set_panel_source",{preferSelection:!preferSelection});if(!liveInteraction(epoch))return;signature="";
+  if(!ready||!visibleControl($("source")))return;const epoch=interactionEpoch;await invoke("set_panel_source",{preferSelection:!preferSelection});if(!liveInteraction(epoch))return;signature="";
   preferSelection=!preferSelection;sourceLabel();
   clearContext();render();
 }));
 $("settings").addEventListener("click",()=>run(()=>{if(!suspended)return invoke("show_settings");}));
-$("quit").addEventListener("click", () => run(() => {if(!suspended)return invoke("quit");}));
+$("quit").addEventListener("click", () => run(() => {if(!suspended&&visibleControl($("quit")))return invoke("quit");}));
 function expireNotice(now=Date.now()){if(noticeUntil&&now>=noticeUntil)actionStatus("");}
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});expireNotice(); }
 // Do not replace a button between pointer-down and click if selection changes.
-for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
+for(const id of ["actions","widgets","controls","tool-tabs"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
 window.addEventListener("blur",()=>{
   cancelGesture();interactionEpoch++;
@@ -360,7 +395,7 @@ function showMic(value){
   $("microphone").disabled=muted===null;$("microphone").setAttribute("aria-pressed",String(muted===true));
 }
 $("microphone").addEventListener("click",async()=>{
- if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!microphoneDevice||microphoneMuted===null)return;
+ if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!visibleControl($("microphone"))||!microphoneDevice||microphoneMuted===null)return;
  const expectedDevice=microphoneDevice,muted=!microphoneMuted;micBusy=true;const epoch=++interactionEpoch;$("microphone").disabled=true;
  try{const value=await invoke("microphone",{muted,expectedDevice});if(liveInteraction(epoch)){if(value?.device_token!==expectedDevice||typeof value.muted!=="boolean")throw Error("Microphone endpoint changed or response unavailable; refresh before retrying");showMic(value);}}
  catch(e){if(liveInteraction(epoch)){showMic(null);actionStatus(String(e));}}
@@ -373,7 +408,7 @@ function showTimer(s){
  $("timer").dataset.iconOnly=String(!callTimer||callTimer.elapsed===null);$("timer").setAttribute("aria-pressed",String(Boolean(callTimer&&callTimer.elapsed!==null)));
 }
 $("timer").addEventListener("click",async()=>{
- if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!callTimer)return;
+ if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!visibleControl($("timer"))||!callTimer)return;
  const expectedToken=callTimer.token,running=callTimer.elapsed===null;
  timerBusy=true;const epoch=++interactionEpoch;$("timer").disabled=true;
  try{const value=await invoke("timer_set",{running,expectedToken});if(liveInteraction(epoch))showTimer(value);}

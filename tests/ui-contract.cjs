@@ -178,15 +178,18 @@ async function mockDomSelfTest(){
  ensure(fixture.get("field").value==="default"&&fixture.get("notes").value==="original","mock reset lost form text defaults");
  ensure(fixture.get("choice").value==="b"&&fixture.get("flag").checked,"mock reset lost selection or checkbox default");
  ensure(fixture.get("outside").value==="untouched","mock reset changed a control outside the form");
- return 6;
+ const parent=document.createElement("div"),child=document.createElement("button"),other=document.createElement("div");parent.append(child);parent.hidden=true;ensure(child.closest("[hidden]")===parent&&parent.contains(child),"mock hidden ancestor not modeled");other.append(child);ensure(child.closest("[hidden]")===null&&!parent.contains(child)&&other.children[0]===child,"mock move did not detach child");other.replaceChildren();ensure(child.parentElement===null,"mock replacement retained parent");
+ return 9;
 }
 function mockDom(html){
  const nodes=new Map();
  let document;
  class Element{
-   constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.events={};this.value="";this.checked=false;this.hidden=false;this.disabled=false;this.textContent="";this.scrollLeft=0;}
-   append(...children){this.children.push(...children);}
-   replaceChildren(...children){this.children=children;}
+   constructor(tag){this.tagName=tag;this.children=[];this.parentElement=null;this.dataset={};this.attributes={};this.events={};this.value="";this.checked=false;this.hidden=false;this.disabled=false;this.textContent="";this.scrollLeft=0;}
+   append(...children){for(const node of children){if(node.parentElement){const siblings=node.parentElement.children;const i=siblings.indexOf(node);if(i>=0)siblings.splice(i,1);}node.parentElement=this;this.children.push(node);}}
+   replaceChildren(...children){for(const node of this.children)node.parentElement=null;this.children=[];this.append(...children);}
+   contains(node){for(let current=node;current;current=current.parentElement)if(current===this)return true;return false;}
+   closest(selector){ensure(selector==="[hidden]","unsupported mock selector");for(let current=this;current;current=current.parentElement)if(current.hidden)return current;return null;}
    replaceWith(node){for(const [id,old] of nodes){if(old===this){nodes.set(id,node);return;}}}
    addEventListener(name,fn){registerListener(this,name,fn);}
    setAttribute(name,value){this.attributes[name]=String(value);}
@@ -218,7 +221,7 @@ function mockDom(html){
   }
  }
  const strip=new Element("div");
- document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){registerListener(this,name,fn);},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
+ document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){registerListener(this,name,fn);},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>{const seen=new Set(),result=[];function visit(n){if(seen.has(n))return;seen.add(n);if(n.dataset.actionKey)result.push(n);for(const child of n.children)visit(child);}for(const n of nodes.values())visit(n);return result;}};
  return {document,nodes};
 }
 async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
@@ -235,12 +238,14 @@ async function panelSmoke(page){
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
  ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent&&b.getAttribute("aria-label")===b.textContent),"action icon or accessible label missing");
  ensure(document.body.dataset.notice!=="true"&&nodes.get("status").hidden,"idle status exposed a debug receipt");
- ensure(nodes.get("brand").hidden&&nodes.get("kind").hidden&&nodes.get("kind").textContent===""&&nodes.get("kind").title==="","default panel exposed branding or diagnostics");
+ ensure(nodes.get("brand").hidden&&nodes.get("kind").hidden&&nodes.get("kind").textContent===""&&nodes.get("kind").title===""&&document.body.dataset.identityVisible==="false","default panel exposed branding or reserved identity space");
+ const hiddenCalls=calls.length;await nodes.get("actions").children.find(b=>b.hidden).click();ensure(calls.length===hiddenCalls,"hidden overflow action dispatched");
  ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
  await nodes.get("more").click();ensure(nodes.get("actions").children.every(b=>!b.hidden),"More did not reveal secondary actions");
  await nodes.get("more").click();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"Less did not collapse secondary actions");
  await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("tool-tabs").hidden,"Tools did not disclose desktop category");
+ const hiddenActions=calls.length;await nodes.get("actions").children[0].click();ensure(calls.length===hiddenActions,"hidden action group dispatched");
  await nodes.get("tool-system").click();ensure(!nodes.get("controls").hidden,"System category did not expose controls");
  ensure(nodes.get("tool-system").getAttribute("aria-pressed")==="true"&&nodes.get("tool-desktop").getAttribute("aria-pressed")==="false","tool category pressed state was stale");
  await nodes.get("tool-media").click();ensure(!nodes.get("controls").hidden&&nodes.get("widgets").hidden,"call controls were not available in media group");
@@ -260,7 +265,8 @@ async function panelSmoke(page){
  await click("SHA-256");ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"changed clipboard sequence authorized automatic copy");
  ensure(nodes.get("status").textContent.includes("manual copy"),"guarded result fallback status missing");
  ensure(document.body.dataset.notice==="true","action feedback was not shown in the identity zone");
- api.expireNotice(Number.MAX_SAFE_INTEGER);ensure(nodes.get("status").hidden&&nodes.get("status").textContent===""&&document.body.dataset.notice==="false","expired notice was retained");
+ ensure(document.body.dataset.identityVisible==="true","receipt did not reveal identity area");
+ api.expireNotice(Number.MAX_SAFE_INTEGER);ensure(nodes.get("status").hidden&&nodes.get("status").textContent===""&&document.body.dataset.notice==="false"&&document.body.dataset.identityVisible==="false","expired notice retained identity area");
  responses.validate_panel_context={sequence:123,owner:"ab"};responses.run_builtin="Result copied to clipboard";
  responses.panel_context={...context,context_stamp:"selected",context:{...context.context,snapshot:{...snapshot,source:"selection",sequence:null}}};
  await api.poll();await click("SHA-256");
@@ -268,6 +274,8 @@ async function panelSmoke(page){
  responses.validate_panel_context=null;await click("SHA-256");
  ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"unknown clipboard version allowed automatic write");
  responses.validate_panel_context={sequence:123,owner:"ab"};
+ const captureCalls=calls.length;await nodes.get("capture").click();ensure(calls.length===captureCalls,"hidden capture control dispatched");
+ await nodes.get("tools").click();await nodes.get("tool-system").click();ensure(!nodes.get("capture").hidden&&!nodes.get("controls").hidden,"capture control inaccessible");
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
  responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{kind:"empty",status:"paused",source:"clipboard",sequence:null,preview:null,has_files:false,image_available:false},builtins:[]},clipboard_enabled:false};
  await api.poll();ensure(nodes.get("capture").textContent==="Resume clipboard","pause status not synchronized");
@@ -276,7 +284,7 @@ async function panelSmoke(page){
  await api.poll();ensure(nodes.get("actions").children===before,"unchanged context rebuilt the toolbar");
  ensure(calls.filter(c=>c.cmd==="panel_context").at(-1).args.knownContext==="paused","context fingerprint not returned");
  ensure(!calls.some(c=>["panel_config","media_info","timer_elapsed"].includes(c.cmd)),"extra polling requests remain");
- responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor",review_token:"panel-pin-review"}]},profile:{...context.profile,show_quick_apps:true}};
+ responses.panel_context={...context,context_stamp:"developer",context:{...context.context,snapshot:{...snapshot,text:'{"a":1}',kind:"json"},builtins:[{id:"transform",label:"Validate JSON",value:"json_validate"},{id:"terminal",label:"Terminal",value:""},{id:"ai",label:"Review code…",value:"Review the selected code"}],actions:[{key:"custom:rule",name:"Custom rule"}],quick_apps:[{id:"app-demo",name:"Pinned editor",review_token:"panel-pin-review"}]},profile:{...context.profile,show_quick_apps:true,pinned_widgets:["quick_apps"]}};
  await api.poll();
  responses.run_builtin="Valid JSON";
  const copied=calls.filter(c=>c.cmd==="copy_text"||c.cmd==="publish_computed_text").length;
@@ -335,11 +343,14 @@ async function panelSmoke(page){
  await api.poll();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===3&&nodes.get("widgets").children.filter(b=>!b.hidden).length===2,"combined recommendation rail exceeded five visible items");
  ensure(nodes.get("more").textContent==="More · 3","overflow count did not reflect live suggestions");
  responses.panel_context.profile={...responses.panel_context.profile,pinned_widgets:["playback","microphone","call_timer"],show_call:true,show_context_info:true};await api.poll();
- ensure(!nodes.get("kind").hidden&&nodes.get("kind").textContent==="Clipboard · Link · chrome","context indicator did not respect opt-in");
+ ensure(!nodes.get("kind").hidden&&nodes.get("kind").textContent==="Clipboard · Link · chrome"&&document.body.dataset.identityVisible==="true","context indicator did not respect opt-in");
+ ensure(nodes.get("action-strip").children.indexOf(nodes.get("controls"))<nodes.get("action-strip").children.indexOf(nodes.get("actions"))&&nodes.get("action-strip").children.indexOf(nodes.get("widgets"))<nodes.get("action-strip").children.indexOf(nodes.get("actions")),"pinned rail visual/tab order mismatch");
+ const toggle=nodes.get("widgets").children.find(b=>b.textContent==="Pause");toggle.focus();responses.panel_context={...responses.panel_context,media:{...responses.panel_context.media,media:{...responses.panel_context.media.media,playing:false}}};await api.poll();ensure(document.activeElement.textContent==="Play"&&!document.activeElement.hidden,"playback focus did not survive state change");
  ensure(!nodes.get("microphone").hidden&&!nodes.get("timer").hidden&&!nodes.get("controls").hidden,"pinned call controls not visible on first level");
  ensure(nodes.get("widgets").children.filter(n=>!n.hidden&&n.dataset.pin==="playback").length>=2&&nodes.get("actions").children.filter(n=>!n.hidden).length===5,"pinned playback consumed suggestion budget or disappeared");
  await nodes.get("tools").click();await nodes.get("tool-desktop").click();ensure(!nodes.get("microphone").hidden&&nodes.get("widgets").children.some(n=>!n.hidden&&n.dataset.pin==="playback"),"pinned controls disappeared when tools opened");await nodes.get("tools").click();
  responses.panel_context.profile={...responses.panel_context.profile,show_call:false,show_media:false};await api.poll();ensure(nodes.get("microphone").hidden&&nodes.get("timer").hidden&&!nodes.get("widgets").children.some(n=>n.dataset.pin==="playback"),"disabled widgets were exposed by pins");
+ const disabledMic=calls.length;await nodes.get("microphone").click();ensure(calls.length===disabledMic,"hidden microphone dispatched");
  responses.panel_context={...context,context_stamp:"writing",context:{...context.context,snapshot:{...snapshot,text:" test ",kind:"text"},builtins:[{id:"ai",label:"Rewrite",value:"Rewrite clearly and concisely."},{id:"transform",label:"Trim whitespace",value:"trim"}],actions:[],quick_apps:[]}};
  await api.poll();await click("Rewrite");
  ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="ai"&&c.args.value==="Rewrite clearly and concisely."&&!("text" in c.args)),"AI preset not forwarded");
@@ -1356,7 +1367,7 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={interactive:true,context_stamp:"race",context:{snapshot:{kind:"empty",status:"ready",has_files:false,image_available:false,source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"race",context:{snapshot:{kind:"empty",status:"ready",has_files:false,image_available:false,source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{pinned_widgets:["microphone","call_timer","volume","playback"],show_brand:false,show_context_info:false,show_context:true,show_call:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
@@ -1369,6 +1380,8 @@ async function panelRaceSmoke(page){
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
  ensure(nodes.get("capture").disabled&&nodes.get("microphone").disabled,"unknown initial capture/audio state exposed");
  await settle();
+ ensure(!nodes.get("microphone").hidden&&!nodes.get("timer").hidden&&!nodes.get("controls").hidden&&nodes.get("widgets").children.filter(n=>n.dataset.pin==="volume").every(n=>!n.hidden),"audio race test requires actual visible pinned controls");
+ const system=async()=>{if(nodes.get("tool-tabs").hidden)await nodes.get("tools").click();await nodes.get("tool-system").click();ensure(!nodes.get("capture").hidden&&!nodes.get("controls").hidden,"system control not visible");};
  hold=true;const old=api.poll();await settle();await nodes.get("microphone").click();
  pending(context);await old;ensure(nodes.get("microphone").textContent==="Mic muted","late poll reverted microphone");
  ensure(calls.filter(c=>c.cmd==="microphone").at(-1).args.muted===true,"Mic on did not request explicit mute");
@@ -1410,9 +1423,9 @@ async function panelRaceSmoke(page){
   ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled,"global pointer cancellation dispatched stale volume");
   slider.events.keydown({key:"ArrowRight"});slider.value="41";await slider.events.change();await settle();
   ensure(calls.filter(c=>c.cmd==="speaker_volume").length===beforeCancelled+1,"keyboard volume did not recover after global cancellation");
- await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard-off","paused clipboard did not change glyph");await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard","resumed clipboard did not restore glyph");
+ await system();await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard-off","paused clipboard did not change glyph");await system();await nodes.get("capture").click();ensure(nodes.get("capture").dataset.icon==="clipboard","resumed clipboard did not restore glyph");
  const changes=calls.filter(c=>c.cmd==="set_clipboard_enabled");ensure(changes.length===2&&!changes[0].args.enabled&&changes[1].args.enabled,"consecutive capture toggles used stale state");
- await nodes.get("selection").click();await nodes.get("selection").click();
+ await system();await nodes.get("selection").click();await system();await nodes.get("selection").click();
  const selections=calls.filter(c=>c.cmd==="set_selection_enabled");ensure(selections.length===2&&!selections[0].args.enabled&&selections[1].args.enabled,"consecutive selection toggles used stale state");
  fail=true;await api.poll();
  ensure(nodes.get("capture").disabled&&nodes.get("selection").disabled&&nodes.get("timer").disabled,"failed poll left stateful controls available");
