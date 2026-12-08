@@ -1,2 +1,2 @@
-Candidate: fd611f9e0aef297871d90394e987b17d40bb4ae8
-Purpose: maintainer-authorized final Windows verification after consolidated CI and reusable release contract hardening; no release.
+Candidate: 10326fc40bea0d4e768213832f2bb2488d1651b9
+Purpose: maintainer-authorized final Windows verification of post-v0.2.2 dock geometry, pinned order, visible control and focus fixes. No release publication.
