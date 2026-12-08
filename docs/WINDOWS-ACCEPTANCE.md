@@ -181,3 +181,6 @@ The prior v0.2.0 portable was published successfully by recovery run 48017919766
 
 ## v0.2.2 candidate
 Local source-level UI verification: 775 assertions across eleven suites, 21 test-harness self-checks, 48 required icon names. Seven Chromium settings layout fixtures exercised 900, 560 and 420 px widths, light/dark and diagnostics. Native Windows release CI and real-device visual/DPI/monitor acceptance are separate. Verify profile-specific pins in Independent and Hybrid modes, default hidden brand/context, opt-in context indicator, disabled widget pins, and settings navigation/save/reset/copy. Do not equate the CSS material with native Apple Liquid Glass.
+
+
+Post-v0.2.2 follow-up: after the release request, a separate dock candidate corrects hidden identity width, pinned DOM order, focus recovery, hidden-control dispatch and vertical icon dimensions. Local mock evidence: 788 UI assertions across 11 suites, 24 checker self-tests, 48 required icon names. Nine Chromium geometry fixtures used the candidate HTML and layout-only CSS with synthetic DOM states. The pending v0.2.2 binary does not include this follow-up. Keep master unchanged until publication completes; verify the follow-up on the approved quality branch and merge only after successful native verification.
