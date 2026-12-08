@@ -39,4 +39,18 @@ if ($code -ne 7 -or -not [IO.File]::Exists($ack) -or ($seen -join '|') -cne 'STA
 if (-not (Test-OpenSillPublicStatus 'PASS portable build') -or (Test-OpenSillPublicStatus 'PASS portable build C:\private')) {
     throw 'CI monitor allowlist failed.'
 }
-Write-Host 'PASS CI monitor self-test.'
+. (Join-Path $PSScriptRoot 'windows-release-contract.ps1')
+if ((Get-OpenSillReleaseTag '1.2.3' $false 'v1.2.3' 'push' 'release: publish portable v1.2.3') -cne 'v1.2.3') { throw 'Release version contract failed.' }
+if ((Get-OpenSillReleaseTag '2.0.0' $false 'v2.0.0' 'workflow_dispatch' '') -cne 'v2.0.0') { throw 'Manual release version contract failed.' }
+foreach ($case in @(
+    @{ V='1.2.3'; B=$false; R='v1.2.4'; E='push'; M='release: publish portable v1.2.3' },
+    @{ V='1.2.3'; B=$true; R='v1.2.3'; E='push'; M='release: publish portable v1.2.3' },
+    @{ V='1.2.3'; B=$false; R='v1.2.3'; E='push'; M='release: publish portable v1.2.3 extra' },
+    @{ V='1.2.3'; B=$false; R='v1.2.3'; E='pull_request'; M='release: publish portable v1.2.3' },
+    @{ V='../1'; B=$false; R='v../1'; E='workflow_dispatch'; M='' }
+)) {
+    $rejected = $false
+    try { $null = Get-OpenSillReleaseTag $case.V $case.B $case.R $case.E $case.M } catch { $rejected = $true }
+    if (-not $rejected) { throw 'Unsafe release request accepted.' }
+}
+Write-Host 'PASS CI monitor and release request self-tests.'

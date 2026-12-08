@@ -10,8 +10,10 @@ try {
     if (-not $releaseToken) { throw 'Release authorization unavailable.' }
     $Source = [IO.Path]::GetFullPath($Source)
     $config = Get-Content -LiteralPath (Join-Path $Source 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
-    if ($config.version -ne '0.2.0' -or $config.bundle.active -ne $false) { throw 'Unexpected portable release configuration.' }
-    if ($env:GITHUB_EVENT_NAME -eq 'push' -and [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-release-request.txt')).Trim() -ne 'v0.2.0') { throw 'Unexpected release request.' }
+    if ($config.bundle.active -isnot [bool] -or $config.version -isnot [string]) { throw 'Invalid portable release configuration.' }
+    if ($env:GITHUB_REPOSITORY -cne 'lgg/opensill' -or $env:GITHUB_REF -cne 'refs/heads/master' -or
+        $env:OPEN_SILL_RELEASE_CONFIRMED -cne 'true' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}\z') { throw 'Publication authorization missing.' }
+    . (Join-Path $PSScriptRoot 'windows-release-contract.ps1')
     $null = New-Item -ItemType Directory -Path $LogDirectory -Force
     function Invoke-Private([string]$Exe,[string[]]$Arguments,[string]$Name) {
         $out = Join-Path $LogDirectory ($Name + '.out')
@@ -20,6 +22,38 @@ try {
         if ($p.ExitCode -ne 0) { throw 'Child process failed.' }
         return $out
     }
+    $git = Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $revision = Invoke-Private $git.Source @('rev-parse','HEAD') 'release-revision'
+    if ([IO.File]::ReadAllText($revision).Trim() -cne $env:GITHUB_SHA) { throw 'Release revision mismatch.' }
+    $message = Invoke-Private $git.Source @('show','-s','--format=%B','HEAD') 'release-message'
+    $request = [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-release-request.txt'))
+    $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request $env:GITHUB_EVENT_NAME ([IO.File]::ReadAllText($message))
+    $notesPath = Join-Path $Source ('docs/releases/' + $tag + '.md')
+    $notes = [IO.File]::ReadAllText($notesPath).Trim()
+    if (-not $notes -or $notes.Length -gt 12000) { throw 'Missing or oversized release notes.' }
+    $headers = @{ Authorization = 'Bearer ' + $releaseToken; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+    $api = 'https://api.github.com/repos/lgg/opensill'
+    $asset = 'OpenSill-' + $tag + '-windows-x64-portable.exe'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    function Get-UnpublishedRelease {
+        $existingTag = $null
+        try { $existingTag = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
+            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+        }
+        if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $env:GITHUB_SHA)) { throw 'Tag already identifies another revision.' }
+        $release = $null
+        try { $release = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
+            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+        }
+        if ($release) {
+            if (-not $release.draft -or $release.tag_name -cne $tag -or $release.target_commitish -cne $env:GITHUB_SHA) { throw 'Release already exists or targets another revision; refusing overwrite.' }
+            $assets = Invoke-RestMethod -Uri "$api/releases/$($release.id)/assets" -Headers $headers -Method Get -UseBasicParsing
+            if ($assets -and $assets.Count -gt 0) { throw 'Draft already contains assets; refusing overwrite.' }
+        }
+        return $release
+    }
+    $null = Get-UnpublishedRelease
+    Write-Host 'PASS release request and version preflight.'
     $env:RUSTUP_AUTO_INSTALL = '0'
     $env:CARGO_TERM_COLOR = 'never'
     $rustup = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -39,6 +73,12 @@ try {
         if (-not (Test-Path -LiteralPath $resolved[$tool] -PathType Leaf)) { throw 'Installed tool unavailable.' }
     }
     $env:RUSTC = $resolved['rustc']
+    $metadataFile = Invoke-Private $resolved['cargo'] @('metadata','--locked','--no-deps','--format-version','1') 'release-metadata'
+    $metadata = [IO.File]::ReadAllText($metadataFile) | ConvertFrom-Json
+    foreach ($name in @('opensill-core','opensill-desktop')) {
+        $packages = @($metadata.packages | Where-Object { $_.name -ceq $name })
+        if ($packages.Count -ne 1 -or $packages[0].version -cne $config.version) { throw 'Cargo and application versions differ.' }
+    }
     $env:CARGO_TARGET_DIR = Join-Path $Source 'target'
     $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Source))).AvailableFreeSpace / 1GB)
     if ($free -lt 10) { Write-Host 'BLOCKED: at least 10 GiB free build space required.'; exit 2 }
@@ -120,24 +160,9 @@ try {
     $digest = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
     Write-Host ('EXE SHA256: {0}' -f $digest)
     $phase = 'publish'
-    if (-not $releaseToken -or $env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Publication authorization missing.' }
-    $headers = @{ Authorization = 'Bearer ' + $releaseToken; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-    $api = 'https://api.github.com/repos/lgg/opensill'
-    $tag = 'v' + $config.version
-    $asset = 'OpenSill-' + $tag + '-windows-x64-portable.exe'
-    $existing = $null
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $existingTag = $null
-    try { $existingTag = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
-        if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
-    }
-    if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $env:GITHUB_SHA)) { throw 'Tag already identifies another revision.' }
-    try { $existing = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
-        if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
-    }
-    if ($existing -and -not $existing.draft) { throw 'Release already published; refusing overwrite.' }
+    $existing = Get-UnpublishedRelease
     if (-not $existing) {
-        $payload = @{ tag_name=$tag; target_commitish=$env:GITHUB_SHA; name='OpenSill v0.2.0 — Windows portable preview'; draft=$true; prerelease=$true; body="Windows x64 portable preview. Redesigned glass-inspired adaptive panel: five ranked contextual actions, More and Tools disclosure, live media and call suggestions, local icons, slim overflow scrollbars and reserved desktop space by default for new profiles. Existing saved overlay/auto-hide choices are preserved; enable Reserve desktop space in Settings to switch an existing profile. Download the portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing. Settings are stored in the user's application data directory. Final licensing terms are pending.`n`nSource: $($env:GITHUB_SHA)`n`nSHA-256: $digest" }
+        $payload = @{ tag_name=$tag; target_commitish=$env:GITHUB_SHA; name=('OpenSill ' + $tag + ' — Windows portable preview'); draft=$true; prerelease=$true; body="$notes`n`nDownload the Windows x64 portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing.`n`nSource: $($env:GITHUB_SHA)`n`nSHA-256: $digest" }
         $existing = Invoke-RestMethod -Uri "$api/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress) -UseBasicParsing
     }
     if (-not $existing.draft -or $existing.tag_name -ne $tag -or $existing.target_commitish -ne $env:GITHUB_SHA) { throw 'Unexpected release state.' }
