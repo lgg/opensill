@@ -54,7 +54,7 @@ try {
         } catch {
             $status = 0
             if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
-            if ($NotFound -and $status -eq 404) { return $null }
+            if ($NotFound -and $status -eq 404) { Write-Host ('PASS release API: ' + $Operation + ' (not found)'); return $null }
             Write-Host ('FAIL release API: {0} (HTTP {1})' -f $Operation,$status)
             throw 'GitHub release API operation failed.'
         }
@@ -90,79 +90,87 @@ try {
         }
         Write-Host 'PASS recovery request evidence.'
     } else {
-    $env:RUSTUP_AUTO_INSTALL = '0'
-    $env:CARGO_TERM_COLOR = 'never'
-    $rustup = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $rustup) { Write-Host 'BLOCKED: installed Rustup/MSVC toolchain not detected.'; exit 2 }
-    $list = Invoke-Private $rustup.Source @('toolchain','list') 'toolchains'
-    $choices = @([IO.File]::ReadAllLines($list) | Where-Object { $_ -match '^[A-Za-z0-9._-]+-x86_64-pc-windows-msvc(?:\s|$)' })
-    $choice = $choices | Where-Object { $_ -match '\(.*default.*\)' } | Select-Object -First 1
-    if (-not $choice) { $choice = $choices | Where-Object { $_ -match '^stable-' } | Select-Object -First 1 }
-    if (-not $choice) { $choice = $choices | Select-Object -First 1 }
-    if (-not $choice) { Write-Host 'BLOCKED: installed Rust MSVC toolchain not found.'; exit 2 }
-    $toolchain = ($choice -split '\s+')[0]
-    $env:RUSTUP_TOOLCHAIN = $toolchain
-    $resolved = @{}
-    foreach ($tool in @('cargo','rustc')) {
-        $path = Invoke-Private $rustup.Source @('which','--toolchain',$toolchain,$tool) ('which-' + $tool)
-        $resolved[$tool] = [IO.File]::ReadAllText($path).Trim()
-        if (-not (Test-Path -LiteralPath $resolved[$tool] -PathType Leaf)) { throw 'Installed tool unavailable.' }
-    }
-    $env:RUSTC = $resolved['rustc']
-    $metadataFile = Invoke-Private $resolved['cargo'] @('metadata','--locked','--no-deps','--format-version','1') 'release-metadata'
-    $metadata = [IO.File]::ReadAllText($metadataFile) | ConvertFrom-Json
-    foreach ($name in @('opensill-core','opensill-desktop')) {
-        $packages = @($metadata.packages | Where-Object { $_.name -ceq $name })
-        if ($packages.Count -ne 1 -or $packages[0].version -cne $config.version) { throw 'Cargo and application versions differ.' }
-    }
-    Write-Host 'PASS release request and version preflight.'
-    $env:CARGO_TARGET_DIR = Join-Path $Source 'target'
-    $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Source))).AvailableFreeSpace / 1GB)
-    if ($free -lt 10) { Write-Host 'BLOCKED: at least 10 GiB free build space required.'; exit 2 }
-    $roots = @(
-        @($env:USERPROFILE,'/build/user'),
-        @($env:LOCALAPPDATA,'/build/local'),
-        @($env:APPDATA,'/build/appdata'),
-        @($env:TEMP,'/build/temp'),
-        @($env:TMP,'/build/temp'),
-        @($env:CARGO_HOME,'/build/cargo'),
-        @($env:RUSTUP_HOME,'/build/rustup'),
-        @($env:RUNNER_TEMP,'/build/runner-temp'),
-        @($env:RUNNER_WORKSPACE,'/build/runner'),
-        @($Source,'/build/opensill')
-    )
-    $flags = @()
-    foreach ($pair in $roots) {
-        $from = [string]$pair[0]
-        if (-not $from -or $from.Length -lt 4) { continue }
-        foreach ($variant in @($from,$from.Replace('\','/'),$from.Replace('/','\')) | Select-Object -Unique) {
-            $flags += ('--remap-path-prefix=' + $variant.TrimEnd('\','/') + '=' + $pair[1])
+        $env:RUSTUP_AUTO_INSTALL = '0'
+        $env:CARGO_TERM_COLOR = 'never'
+        $rustup = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $rustup) { Write-Host 'BLOCKED: installed Rustup/MSVC toolchain not detected.'; exit 2 }
+        $list = Invoke-Private $rustup.Source @('toolchain','list') 'toolchains'
+        $choices = @([IO.File]::ReadAllLines($list) | Where-Object { $_ -match '^[A-Za-z0-9._-]+-x86_64-pc-windows-msvc(?:\s|$)' })
+        $choice = $choices | Where-Object { $_ -match '\(.*default.*\)' } | Select-Object -First 1
+        if (-not $choice) { $choice = $choices | Where-Object { $_ -match '^stable-' } | Select-Object -First 1 }
+        if (-not $choice) { $choice = $choices | Select-Object -First 1 }
+        if (-not $choice) { Write-Host 'BLOCKED: installed Rust MSVC toolchain not found.'; exit 2 }
+        $toolchain = ($choice -split '\s+')[0]
+        $env:RUSTUP_TOOLCHAIN = $toolchain
+        $resolved = @{}
+        foreach ($tool in @('cargo','rustc')) {
+            $path = Invoke-Private $rustup.Source @('which','--toolchain',$toolchain,$tool) ('which-' + $tool)
+            $resolved[$tool] = [IO.File]::ReadAllText($path).Trim()
+            if (-not (Test-Path -LiteralPath $resolved[$tool] -PathType Leaf)) { throw 'Installed tool unavailable.' }
         }
-    }
-    # Encoded flags preserve spaces in local paths. Never print these flags.
-    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-    $phase = 'verification'
-    . (Join-Path $PSScriptRoot 'windows-ci-monitor.ps1')
-    $powershell = Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-PortableProfile','-Locked')
-    $verifyCode = Invoke-OpenSillMonitoredProcess -Exe $powershell.Source -Arguments $verifyArgs -WorkingDirectory $Source -OutLog (Join-Path $LogDirectory 'release-verification.out') -ErrLog (Join-Path $LogDirectory 'release-verification.err') -Label verification
-    if ($verifyCode -ne 0) { throw 'Release verification failed.' }
-    $phase = 'build'
-    Write-Host 'START portable build (locked dependencies; embedded UI)'
-    try {
-        $null = Invoke-Private $resolved['cargo'] @('build','--locked','--profile','portable','-p','opensill-desktop','--features','custom-protocol') 'portable-build'
-    } catch {
-        $err = Join-Path $LogDirectory 'portable-build.err'
-        if (Test-Path -LiteralPath $err) {
-            & (Join-Path $Source 'scripts/safe-rust-diagnostics.ps1') -Log $err | ForEach-Object { Write-Host $_ }
+        $env:RUSTC = $resolved['rustc']
+        $metadataFile = Invoke-Private $resolved['cargo'] @('metadata','--locked','--no-deps','--format-version','1') 'release-metadata'
+        $metadata = [IO.File]::ReadAllText($metadataFile) | ConvertFrom-Json
+        foreach ($name in @('opensill-core','opensill-desktop')) {
+            $packages = @($metadata.packages | Where-Object { $_.name -ceq $name })
+            if ($packages.Count -ne 1 -or $packages[0].version -cne $config.version) { throw 'Cargo and application versions differ.' }
         }
-        throw 'Portable build failed.'
-    }
-    Write-Host 'PASS portable build'
+        Write-Host 'PASS release request and version preflight.'
+        $env:CARGO_TARGET_DIR = Join-Path $Source 'target'
+        $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Source))).AvailableFreeSpace / 1GB)
+        if ($free -lt 10) { Write-Host 'BLOCKED: at least 10 GiB free build space required.'; exit 2 }
+        $roots = @(
+            @($env:USERPROFILE,'/build/user'),
+            @($env:LOCALAPPDATA,'/build/local'),
+            @($env:APPDATA,'/build/appdata'),
+            @($env:TEMP,'/build/temp'),
+            @($env:TMP,'/build/temp'),
+            @($env:CARGO_HOME,'/build/cargo'),
+            @($env:RUSTUP_HOME,'/build/rustup'),
+            @($env:RUNNER_TEMP,'/build/runner-temp'),
+            @($env:RUNNER_WORKSPACE,'/build/runner'),
+            @($Source,'/build/opensill')
+        )
+        $flags = @()
+        foreach ($pair in $roots) {
+            $from = [string]$pair[0]
+            if (-not $from -or $from.Length -lt 4) { continue }
+            foreach ($variant in @($from,$from.Replace('\','/'),$from.Replace('/','\')) | Select-Object -Unique) {
+                $flags += ('--remap-path-prefix=' + $variant.TrimEnd('\','/') + '=' + $pair[1])
+            }
+        }
+        # Encoded flags preserve spaces in local paths. Never print these flags.
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        $phase = 'verification'
+        . (Join-Path $PSScriptRoot 'windows-ci-monitor.ps1')
+        $powershell = Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $verifyArgs = @('-NoProfile','-NonInteractive','-File','scripts/verify-windows-private.ps1','-PortableProfile','-Locked')
+        $verifyCode = Invoke-OpenSillMonitoredProcess -Exe $powershell.Source -Arguments $verifyArgs -WorkingDirectory $Source -OutLog (Join-Path $LogDirectory 'release-verification.out') -ErrLog (Join-Path $LogDirectory 'release-verification.err') -Label verification
+        if ($verifyCode -ne 0) { throw 'Release verification failed.' }
+        $phase = 'build'
+        Write-Host 'START portable build (locked dependencies; embedded UI)'
+        try {
+            $null = Invoke-Private $resolved['cargo'] @('build','--locked','--profile','portable','-p','opensill-desktop','--features','custom-protocol') 'portable-build'
+        } catch {
+            $err = Join-Path $LogDirectory 'portable-build.err'
+            if (Test-Path -LiteralPath $err) {
+                & (Join-Path $Source 'scripts/safe-rust-diagnostics.ps1') -Log $err | ForEach-Object { Write-Host $_ }
+            }
+            throw 'Portable build failed.'
+        }
+        Write-Host 'PASS portable build'
     }
     $phase = 'privacy-scan'
+    foreach ($directory in @((Join-Path $Source 'target'),(Join-Path $Source 'target/portable'))) {
+        $item = Get-Item -LiteralPath $directory -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe portable cache directory.' }
+    }
     $exe = Get-Item -LiteralPath (Join-Path $Source 'target/portable/opensill-desktop.exe') -Force
     if ($exe.PSIsContainer -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $exe.Length -lt 4096 -or $exe.Length -gt 250MB) { throw 'Invalid executable.' }
+    # Upload the exact private snapshot that was inspected, not a mutable cache path.
+    $snapshot = Join-Path $LogDirectory 'verified-portable.exe'
+    [IO.File]::Copy($exe.FullName,$snapshot,$false)
+    $exe = Get-Item -LiteralPath $snapshot -Force
     $bytes = [IO.File]::ReadAllBytes($exe.FullName)
     if ($bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid MZ header.' }
     $pe = [BitConverter]::ToInt32($bytes,60)

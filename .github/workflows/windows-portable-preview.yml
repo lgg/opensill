@@ -12,6 +12,7 @@ on:
         default: false
 permissions:
   contents: write
+  actions: read
 jobs:
   publish:
     if: >-

@@ -16,8 +16,8 @@ function Assert-OpenSillRecovery($Request, [string]$Tag, [string]$Message) {
     if ($Request.tag -cne $Tag -or
         $Request.source -cnotmatch '^[0-9a-f]{40}\z' -or
         $Request.sha256 -cnotmatch '^[0-9A-Fa-f]{64}\z' -or
-        $Request.bytes -isnot [int] -or $Request.bytes -lt 4096 -or $Request.bytes -gt 250MB -or
-        $Request.run -notmatch '^[1-9][0-9]{0,15}\z' -or
+        ($Request.bytes -isnot [int] -and $Request.bytes -isnot [long]) -or $Request.bytes -lt 4096 -or $Request.bytes -gt 250MB -or
+        ([string]$Request.run) -cnotmatch '^[1-9][0-9]{0,15}\z' -or
         $Message.TrimEnd([char[]]@([char]13,[char]10)) -cne ('release: recover portable ' + $Tag)) {
         throw 'Invalid portable recovery request.'
     }
