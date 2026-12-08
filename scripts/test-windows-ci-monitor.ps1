@@ -71,4 +71,15 @@ foreach ($bad in @(
 $asset = [pscustomobject]@{name='portable.exe';state='uploaded';size=4096;digest=('sha256:' + ('b'*64))}
 if (-not (Test-OpenSillReleaseAsset $asset 'portable.exe' 4096 ('b'*64))) { throw 'Exact release asset rejected.' }
 if (Test-OpenSillReleaseAsset $asset 'portable.exe' 4096 ('c'*64)) { throw 'Wrong asset digest accepted.' }
+Assert-OpenSillRecoveryPaths @('.github/workflows/windows-build.yml','docs/WINDOWS-ACCEPTANCE.md','scripts/publish-portable-preview.ps1')
+Assert-OpenSillRecoveryPaths @()
+foreach ($path in @('Cargo.lock','Cargo.toml','src-tauri/build.rs','ui/style.css','tests/ui-contract.cjs','scripts/new-build-input.ps1','.github/workflows/unknown.yml','docs/ROADMAP.md')) {
+    $rejected = $false
+    try { Assert-OpenSillRecoveryPaths @($path) } catch { $rejected = $true }
+    if (-not $rejected) { throw 'Changed product or unapproved path accepted for recovery.' }
+}
+Assert-OpenSillReleaseHead ('a'*40) ('a'*40)
+$rejected = $false
+try { Assert-OpenSillReleaseHead ('b'*40) ('a'*40) } catch { $rejected = $true }
+if (-not $rejected) { throw 'Stale release revision accepted.' }
 Write-Host 'PASS CI monitor and release request self-tests.'

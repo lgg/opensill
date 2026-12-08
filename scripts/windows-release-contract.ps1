@@ -26,3 +26,31 @@ function Test-OpenSillReleaseAsset($Asset, [string]$Name, [long]$Length, [string
     return ($Asset.name -ceq $Name -and $Asset.state -ceq 'uploaded' -and
         $Asset.size -eq $Length -and $Asset.digest -ieq ('sha256:' + $Digest))
 }
+
+# Reusing a binary at a newer release revision is permitted only when the
+# tracked product/build/test inputs are identical. These specific files
+# are external CI orchestration and release records, not embedded UI or Rust inputs.
+function Assert-OpenSillRecoveryPaths([string[]]$Paths) {
+    $allowed = @(
+        '.github/windows-portable-recovery-request.json',
+        '.github/windows-verification-request.txt',
+        '.github/workflows/windows-build.yml',
+        '.github/workflows/windows-mvp.yml',
+        '.github/workflows/windows-portable-preview.yml',
+        'docs/WINDOWS-ACCEPTANCE.md',
+        'docs/releases/v0.2.0.md',
+        'scripts/publish-portable-preview.ps1',
+        'scripts/test-windows-ci-monitor.ps1',
+        'scripts/verify-windows-private.ps1',
+        'scripts/windows-ci-monitor.ps1',
+        'scripts/windows-release-contract.ps1'
+    )
+    foreach ($path in $Paths) {
+        if ($path -cnotin $allowed) { throw 'Recovery would reuse a binary with changed product inputs.' }
+    }
+}
+function Assert-OpenSillReleaseHead([string]$Actual,[string]$Expected) {
+    if ($Expected -cnotmatch '^[0-9a-f]{40}\z' -or $Actual -cne $Expected) {
+        throw 'Release revision is no longer the default branch head.'
+    }
+}

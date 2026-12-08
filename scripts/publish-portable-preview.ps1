@@ -31,12 +31,13 @@ try {
     $recover = $env:GITHUB_EVENT_NAME -ceq 'push' -and $commitMessage.StartsWith('release: recover portable ',[StringComparison]::Ordinal)
     $recovery = $null
     $releaseSource = $env:GITHUB_SHA
+    $buildSource = $releaseSource
     if ($recover) {
         # Validate the ordinary version contract without accepting an unrelated tag.
         $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request 'workflow_dispatch' ''
         $recovery = [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-recovery-request.json')) | ConvertFrom-Json
         Assert-OpenSillRecovery $recovery $tag $commitMessage
-        $releaseSource = $recovery.source
+        $buildSource = $recovery.source
     } else {
         $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request $env:GITHUB_EVENT_NAME $commitMessage
     }
@@ -61,6 +62,12 @@ try {
         Write-Host ('PASS release API: ' + $Operation)
         return $result
     }
+    function Assert-CurrentReleaseHead {
+        $head = Invoke-ReleaseApi 'head' "$api/git/ref/heads/master"
+        if ($head.object.type -cne 'commit') { throw 'Invalid master reference.' }
+        Assert-OpenSillReleaseHead $head.object.sha $releaseSource
+        Write-Host 'PASS current release revision.'
+    }
     function Get-UnpublishedRelease {
         $existingTag = Invoke-ReleaseApi 'tag' "$api/git/ref/tags/$tag" -NotFound
         if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $releaseSource)) { throw 'Tag already identifies another revision.' }
@@ -81,14 +88,21 @@ try {
         }
         return $release
     }
+    Assert-CurrentReleaseHead
     $null = Get-UnpublishedRelease
     if ($recover) {
         $run = Invoke-ReleaseApi 'evidence' "$api/actions/runs/$($recovery.run)"
-        if ($run.head_sha -cne $releaseSource -or $run.status -cne 'completed' -or $run.conclusion -cne 'failure' -or
+        if ($run.head_sha -cne $buildSource -or $run.status -cne 'completed' -or $run.conclusion -cne 'failure' -or
             $run.path -ne '.github/workflows/windows-portable-preview.yml' -or $run.event -cne 'push') {
             throw 'Recovery run evidence does not match.'
         }
         Write-Host 'PASS recovery request evidence.'
+        # The checkout is shallow. Fetch the exact public build revision rather
+        # than relying on an old object still being present in the local cache.
+        $null = Invoke-Private $git.Source @('-c','credential.helper=','fetch','--quiet','--depth=1','https://github.com/lgg/opensill.git',$buildSource) 'recovery-source'
+        $changed = Invoke-Private $git.Source @('diff','--name-only','--no-renames',$buildSource,$releaseSource,'--') 'recovery-diff'
+        Assert-OpenSillRecoveryPaths @([IO.File]::ReadAllLines($changed))
+        Write-Host 'PASS recovery product inputs unchanged.'
     } else {
         $env:RUSTUP_AUTO_INSTALL = '0'
         $env:CARGO_TERM_COLOR = 'never'
@@ -210,8 +224,10 @@ try {
     }
     Write-Host ('EXE SHA256: {0}' -f $digest)
     $phase = 'publish'
+    Assert-CurrentReleaseHead
     $existing = Get-UnpublishedRelease
-    $body = "$notes`n`nDownload the Windows x64 portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing.`n`nSource: $releaseSource`n`nSHA-256: $digest"
+    $body = "$notes`n`nDownload the Windows x64 portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing.`n`nRelease source: $releaseSource`n`nBinary built from: $buildSource`n`nSHA-256: $digest"
+    if ($recover) { $body += "`n`nRecovered verified binary from run $($recovery.run). All tracked product/build/test inputs match the release revision; only explicitly permitted CI orchestration and release documentation differ." }
     function Json-Body($Value) {
         return @{ ContentType='application/json; charset=utf-8'; Body=[Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Compress)) }
     }
@@ -228,6 +244,7 @@ try {
         $uploaded = $assets[0]
     } else { throw 'Conflicting draft assets; refusing overwrite.' }
     if (-not (Test-OpenSillReleaseAsset $uploaded $asset $exe.Length $digest)) { throw 'Asset upload verification failed.' }
+    Assert-CurrentReleaseHead
     $published = Invoke-ReleaseApi 'publish' "$api/releases/$($existing.id)" 'Patch' (Json-Body @{draft=$false;prerelease=$true;body=$body})
     if ($published.draft -or -not $published.prerelease -or $published.tag_name -cne $tag) { throw 'Release publication verification failed.' }
     $publishedTag = Invoke-ReleaseApi 'tag' "$api/git/ref/tags/$tag"
