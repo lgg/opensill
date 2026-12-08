@@ -6,7 +6,7 @@ const panelFields=["mode","default_profile","profiles","translation_language","b
 const widgets=["desktop","custom","files","call","clipboard","media","metrics","countdown"];
 const pins=["microphone","call_timer","playback","volume","countdown","metrics","desktop","clipboard","quick_apps"];
 const pages=["layout","appearance","widgets","actions","privacy","advanced","diagnostics"];
-function selectPage(name){for(const key of pages){$("page-"+key).hidden=key!==name;$("nav-"+key).setAttribute("aria-current",key===name?"page":"false");}$("editor-fields").hidden=name==="diagnostics";}
+function selectPage(name){for(const key of pages){$("page-"+key).hidden=key!==name;$("nav-"+key).setAttribute("aria-current",key===name?"page":"false");}$("editor-fields").hidden=name==="diagnostics";const content=document.querySelector(".content");if(content)content.scrollTop=0;}
 for(const key of pages)$("nav-"+key).addEventListener("click",()=>selectPage(key));
 selectPage("layout");
 const choices={mode:["mirrored","independent","follow_focus","hybrid"],edge:["bottom","top","left","right"],theme:["dark","light"],accent:["blue","teal","violet","amber","rose"],density:["comfortable","compact"],surface:["glass","solid","translucent"],shortener:["disabled","is_gd","v_gd"]};
@@ -42,7 +42,9 @@ function validGlobalDraft(s){
  if(!s.shortcut.trim()||s.shortcut.length>80||/[\u0000-\u001f\u007f-\u009f]/.test(s.shortcut))throw Error("Enter a valid global shortcut");
  if([s.browser,s.terminal_directory].some(x=>x.length>1024||/[\u0000-\u001f\u007f-\u009f]/.test(x)))throw Error("Invalid browser or terminal path");
 }
-function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of pins)$("pin-"+key).checked=p.pinned_widgets.includes(key);for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showProfileState();showModeHelp();renderOrder();renderCopyTargets();}
+function updatePinCount(){const count=pins.filter(key=>$("pin-"+key).checked).length;$("pin-count").textContent=count?count+" pinned":"None pinned";}
+for(const key of pins)$("pin-"+key).addEventListener("change",updatePinCount);
+function display(){const p=profile();for(const key of flags)$(key).checked=p[key];for(const key of pins)$("pin-"+key).checked=p.pinned_widgets.includes(key);updatePinCount();for(const key of ["edge","thickness","theme","accent","density","surface"])$(key).value=p[key];$("enabled").disabled=!current;$("reset-profile").disabled=!current;showProfileState();showModeHelp();renderOrder();renderCopyTargets();}
 function showProfileState(){
  $("profile-state").textContent=!current?"Default profile":(Object.hasOwn(settings.profiles,current)?"Independent override":"Inherits defaults until edited")+(monitorIds.includes(current)?"":" · Disconnected monitor");
 }

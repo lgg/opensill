@@ -14,7 +14,7 @@ let interactionEpoch=0,visibilityEpoch=0;
 let polling = false,ready=false,suspended=false;
 let noticeUntil=0;
 function contextStatus(text){$("context-status").textContent=text;updateContextTitle();}
-function updateContextTitle(){const chip=$("kind");chip.title=[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
+function updateContextTitle(){const chip=$("kind");chip.title=chip.hidden?"":[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
 function actionStatus(text){
  const node=$("status");node.textContent=text;node.title=text;node.hidden=!text;
  noticeUntil=text?Date.now()+(/error|fail|unavailable|retry|changed/i.test(text)?10000:4500):0;
@@ -32,7 +32,7 @@ function validContext(ctx,stamp){
  const snapshot=ctx?.snapshot;
  const optionalString=v=>v===null||typeof v==="string"&&v.length>0;
  return typeof stamp==="string"&&stamp&&snapshot&&["empty","text","url","path","json"].includes(snapshot.kind)&&
-  typeof snapshot.status==="string"&&["clipboard","selection"].includes(snapshot.source)&&
+  typeof snapshot.status==="string"&&typeof snapshot.has_files==="boolean"&&typeof snapshot.image_available==="boolean"&&["clipboard","selection"].includes(snapshot.source)&&
   (snapshot.sequence===null||Number.isInteger(snapshot.sequence)&&snapshot.sequence>0&&snapshot.sequence<=0xffffffff)&&
   (snapshot.source!=="selection"||snapshot.sequence===null)&&
   (snapshot.preview===null||typeof snapshot.preview==="string"&&Array.from(snapshot.preview).length<=101)&&
@@ -92,7 +92,7 @@ function pinned(name){return Array.isArray(profile.pinned_widgets)&&profile.pinn
 function widgetPin(node){const key=node.dataset.actionKey||"",role=node.dataset.role;return node.dataset.pin|| (role==="countdown"?"countdown":role==="metrics"?"metrics":key==="widgets:Desktop"?"desktop":key==="widgets:Clipboard history"||key==="widgets:Windows history (Win+V)"?"clipboard":key.startsWith("widgets:pin:")?"quick_apps":"");}
 // Rank only actions already authorized by the native context.
 function rankedActions(items,context){
- const kind=context.kind,hasFiles=Array.isArray(context.files)&&context.files.length>0;
+ const kind=context.kind,hasFiles=context.has_files===true;
  const order=hasFiles||kind==="path"?["explorer","clipboard_files","open_document","open_folder","reveal","copy_paths","images","terminal_here"]:context.image_available?["clipboard_image","save_image","images","copy"]:kind==="url"?["open_link","copy","shorten","qr","git_hub"]:kind==="json"?["transform:json","transform:json_validate","copy","ai","translate"]:kind==="text"?["copy","translate","transform:trim","transform:single_line","ai"]:["explorer","clipboard_files","clipboard_image","save_image"];
  const rank=a=>{const specific=order.indexOf(a.id+":"+a.value),general=order.indexOf(a.id);return specific>=0?specific:general>=0?general:order.length+1;};
  const sorted=items.slice().sort((a,b)=>rank(a)-rank(b));
@@ -208,8 +208,8 @@ function render() {
   renderGeneration++;
   $("brand").hidden=profile.show_brand!==true;
   $("kind").hidden=profile.show_context_info!==true||!profile.show_context||suspended;
-  const type=snapshot.image_available?"Image":snapshot.files?.length?"Files":({empty:"Ready",text:"Text",url:"Link",path:"Path",json:"JSON"}[snapshot.kind]||"Ready");
-  $("kind").textContent=(snapshot.source==="selection"?"Selection":"Clipboard")+" · "+type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
+  const type=snapshot.has_files?"Files":snapshot.image_available?"Image":({empty:"Ready",text:"Text",url:"Link",path:"Path",json:"JSON"}[snapshot.kind]||"Ready");
+  $("kind").textContent=$("kind").hidden?"":(snapshot.source==="selection"?"Selection":"Clipboard")+" · "+type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
   $("kind").dataset.source=snapshot.source==="selection"?"selection":"clipboard";
   updateContextTitle();
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";

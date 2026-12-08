@@ -225,7 +225,7 @@ async function settle(){for(let i=0;i<20;i++)await Promise.resolve();}
 async function panelSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[];
- const snapshot={text:"https://github.com/lgg/opensill",kind:"url",source:"clipboard",status:"ready",files:[],image_available:false,sequence:123,preview:null};
+ const snapshot={kind:"url",source:"clipboard",status:"ready",has_files:false,image_available:false,sequence:123,preview:null};
  const builtins=[{id:"copy",label:"Copy",value:""},{id:"git_hub",label:"Issues",value:"issues"},{id:"translate",label:"Translate",value:"de"},{id:"transform",label:"SHA-256",value:"sha256"},{id:"shorten",label:"Shorten (v.gd)…",value:"v.gd"},{id:"qr",label:"QR code",value:""}];
  const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
@@ -235,7 +235,7 @@ async function panelSmoke(page){
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
  ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent&&b.getAttribute("aria-label")===b.textContent),"action icon or accessible label missing");
  ensure(document.body.dataset.notice!=="true"&&nodes.get("status").hidden,"idle status exposed a debug receipt");
- ensure(nodes.get("brand").hidden&&nodes.get("kind").hidden,"default panel exposed branding or diagnostics");
+ ensure(nodes.get("brand").hidden&&nodes.get("kind").hidden&&nodes.get("kind").textContent===""&&nodes.get("kind").title==="","default panel exposed branding or diagnostics");
  ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
  await nodes.get("more").click();ensure(nodes.get("actions").children.every(b=>!b.hidden),"More did not reveal secondary actions");
@@ -269,7 +269,7 @@ async function panelSmoke(page){
  ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"unknown clipboard version allowed automatic write");
  responses.validate_panel_context={sequence:123,owner:"ab"};
  await nodes.get("capture").click();await settle();ensure(nodes.get("actions").children.length===0,"paused panel kept stale context actions");
- responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{text:"",kind:"empty",status:"paused",source:"clipboard",sequence:null,preview:null},builtins:[]},clipboard_enabled:false};
+ responses.panel_context={...context,context_stamp:"paused",context:{...context.context,snapshot:{kind:"empty",status:"paused",source:"clipboard",sequence:null,preview:null,has_files:false,image_available:false},builtins:[]},clipboard_enabled:false};
  await api.poll();ensure(nodes.get("capture").textContent==="Resume clipboard","pause status not synchronized");
  const before=nodes.get("actions").children;
  responses.panel_context={...responses.panel_context,context:null};
@@ -308,7 +308,7 @@ async function panelSmoke(page){
  const pin=[...nodes.values()].flatMap(n=>n.children).find(b=>b.textContent==="Pinned editor");ensure(pin,"pinned app missing");await pin.click();await settle();
  ensure(calls.some(c=>c.cmd==="quick_launch"&&c.args.id==="app-demo"&&c.args.expectedPin==="panel-pin-review"),"pinned app did not dispatch with reviewed identity");
  ensure(nodes.get("preview").hidden,"private preview visible by default");
- responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,text:"",kind:"empty",files:["C:\\a.png"],image_available:true,sequence:456,preview:"1 file(s)"},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
+ responses.panel_context={...context,context_stamp:"file",context:{...context.context,snapshot:{...snapshot,kind:"empty",has_files:true,image_available:true,sequence:456,preview:"1 file(s)"},builtins:[{id:"clipboard_files",label:"Copied files",value:""},{id:"clipboard_image",label:"Image tools",value:""},{id:"save_image",label:"Save image",value:""}],actions:[],quick_apps:[]},profile:{...context.profile,show_preview:true}};
  await api.poll();ensure(!nodes.get("preview").hidden&&nodes.get("preview").textContent==="1 file(s)","opt-in file preview missing");
  responses.run_builtin="Clipboard paths opened";await click("Copied files");ensure(calls.some(c=>c.cmd==="run_builtin"&&c.args.id==="clipboard_files"&&c.args.expectedContext==="file"),"file action lost clipboard sequence");
  ensure(nodes.get("status").textContent==="Clipboard paths opened","file utility opening acknowledgement missing");
@@ -786,6 +786,8 @@ async function settingsSmoke(page){
  }}},confirm:()=>true};
  new Function("window","document","structuredClone",page.js)(window,document,clone);await settle();
  ensure(nodes.get("profile").children.length===2,"display inventory missing");
+ ensure(nodes.get("pin-count").textContent==="None pinned","initial pin count was wrong");
+ nodes.get("pin-microphone").checked=true;nodes.get("pin-microphone").events.change();ensure(nodes.get("pin-count").textContent==="1 pinned","pin count did not update");nodes.get("pin-microphone").checked=false;nodes.get("pin-microphone").events.change();
  await nodes.get("nav-widgets").click();ensure(!nodes.get("page-widgets").hidden&&nodes.get("page-layout").hidden,"settings navigation did not switch pages");
  await nodes.get("nav-layout").click();ensure(!nodes.get("page-layout").hidden&&nodes.get("page-widgets").hidden,"settings navigation did not restore layout");
  ensure(nodes.get("profile").children[1].textContent.includes("@ (-1920, -100)")&&nodes.get("profile").children[1].textContent.includes("150%")&&nodes.get("profile").children[1].textContent.includes("work 1920×1040")&&nodes.get("profile").children[1].textContent.includes("focused"),"physical monitor topology missing from profile selector");
@@ -1354,7 +1356,7 @@ async function filesSmoke(page){
 async function panelRaceSmoke(page){
  const tally=assertionCounter(),ensure=tally.check;
  const {document,nodes}=mockDom(page.html),calls=[],windowEvents={};
- const context={interactive:true,context_stamp:"race",context:{snapshot:{text:"",kind:"empty",status:"ready",files:[],source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
+ const context={interactive:true,context_stamp:"race",context:{snapshot:{kind:"empty",status:"ready",has_files:false,image_available:false,source:"clipboard",sequence:null,preview:null},executable:"",target_token:null,call_control:null,actions:[],builtins:[],quick_apps:[]},profile:{pinned_widgets:[],show_brand:false,show_context_info:false,show_context:true,show_media:true,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:{volume:40,muted:false,device_token:"speaker-a"},media:null},call_timer:{elapsed:null,token:"0"}};
  let pending=null,hold=false,fail=false,holdMic=false,holdTimer=false,resolveMic,resolveTimer,failMic=false,failSpeaker=false,holdSpeaker=false,resolveSpeaker,holdBuiltin=false,resolveBuiltin,holdValidation=false,resolveValidation,failCallTimer=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});
  if(cmd==="panel_context"){if(fail)throw Error("panel unavailable");if(hold)return new Promise(r=>pending=r);return context;}
@@ -1460,7 +1462,7 @@ async function panelRaceSmoke(page){
  ensure(!nodes.get("widgets").children.some(b=>b.textContent==="Volume +"||b.textContent==="Speaker mute"),"disabled call and music widgets retained audio actions");
  context.profile.show_call=true;context.profile.show_media=true;
  context.profile.show_preview=true;context.context_stamp="selection";
- context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",sequence:null,files:[]};
+ context.context.snapshot={preview:"private selection",text:"unreviewed raw secret",kind:"text",status:"ready",source:"selection",sequence:null,has_files:false,image_available:false};
  context.context.builtins=[{id:"copy",label:"Copy",value:""}];
  await api.poll();ensure(nodes.get("preview").textContent==="private selection"&&nodes.get("actions").children.length===1,"selection preview missing or raw data exposed");
  hold=true;const oldSelection=api.poll();await settle();
@@ -1468,7 +1470,7 @@ async function panelRaceSmoke(page){
  ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent===""&&nodes.get("actions").children.length===0,"blur retained selection or actions during pending IPC");
  pending(context);await oldSelection;
  ensure(nodes.get("preview").hidden&&nodes.get("actions").children.length===0,"late pre-blur poll restored private selection");
- hold=false;context.context_stamp="new";context.context.snapshot={preview:"new context",kind:"text",status:"ready",source:"clipboard",sequence:123,files:[]};
+ hold=false;context.context_stamp="new";context.context.snapshot={preview:"new context",kind:"text",status:"ready",source:"clipboard",sequence:123,has_files:false,image_available:false};
  await api.poll();ensure(nodes.get("preview").textContent==="new context","post-blur polling did not recover");
  holdValidation=true;
  const copyCount=calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="copy").length;
@@ -1488,9 +1490,9 @@ async function panelRaceSmoke(page){
  ensure(calls.length===totalCalls,"detached pre-collapse controls dispatched IPC");
  context.interactive=true;await api.poll();
  ensure(nodes.get("preview").textContent==="new context"&&!nodes.get("settings").disabled&&nodes.get("actions").children.length===1,"expanded panel did not restore fresh context");
- context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null,source:"clipboard",sequence:123};
+ context.context_stamp="no-preview";context.context.snapshot={text:"should not render",files:["C:/secret.txt"],kind:"text",status:"ready",preview:null,source:"clipboard",sequence:123,has_files:true,image_available:false};
  await api.poll();ensure(nodes.get("preview").hidden&&nodes.get("preview").textContent==="","panel rendered raw data without native preview");
- context.context_stamp="visibility";context.context.snapshot={preview:"visible private text",kind:"text",status:"ready",source:"selection",sequence:null,files:[]};
+ context.context_stamp="visibility";context.context.snapshot={preview:"visible private text",kind:"text",status:"ready",source:"selection",sequence:null,has_files:false,image_available:false};
  await api.poll();ensure(nodes.get("preview").textContent==="visible private text","visibility fixture not rendered");
  hold=true;const pendingVisible=api.poll();await settle();
  document.hidden=true;document.events.visibilitychange();
