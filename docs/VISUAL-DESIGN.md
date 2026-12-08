@@ -18,3 +18,5 @@ Reviewed [Frontend Design](https://github.com/anthropics/skills/tree/main/skills
 Tool categories retain explicit labels in tooltips and accessible names. Active playback selects Media when entering Tools; a known muted endpoint and paused capture are visually distinguished. An idle call timer uses a compact icon while an active timer retains its numeric elapsed label. No change to native commands, reviewed tokens, or persisted preferences.
 
 At 1280 logical px and above, equal side regions and a wider middle region balance navigation and actions. Narrower widths use two rows. Live media/call suggestions share the same five-item visual budget with context actions; overflow counts include displaced actions. Paused capture uses a distinct slashed glyph, not color alone.
+
+The local icon contract checks static and dynamic icon names against the stylesheet, and mock elements now retain ARIA attributes so the regressions assert accessible names and pressed states, rather than only visual labels. Chromium/WebView2 use a 4px custom scrollbar with no arrow buttons; standards-based thin scrollbars remain the fallback.

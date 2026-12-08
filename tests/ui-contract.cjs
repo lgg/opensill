@@ -6,6 +6,17 @@ function assertionCounter(){
  let count=0;
  return {check(condition,message){ensure(condition,message);count++;},count:()=>count};
 }
+function panelIconContract(html,css){
+ const icons=new Set();
+ for(const rule of css.matchAll(/([^{}]+)\{([^{}]*--action-icon:[^{}]+)\}/g)){
+   for(const selector of rule[1].matchAll(/button\[data-icon="([^"]+)"\]/g))icons.add(selector[1]);
+ }
+ const required=new Set([...html.matchAll(/data-icon="([^"]+)"/g)].map(m=>m[1]));
+ for(const name of ["copy","copy_paths","translate","transform","ai","open_link","qr","shorten","git_hub","clipboard_image","images","save_image","open_folder","clipboard_files","explorer","reveal","open_document","terminal_here","terminal","custom","app","history","phone","previous","next","play","pause","play-pause","speaker","speaker-off","volume-up","volume-down","mic-off","clipboard-off","selection-off"])required.add(name);
+ for(const name of required)ensure(icons.has(name),"missing local panel icon: "+name);
+ ensure(!/class="status-row"/.test(html),"permanent debug status row returned");
+ return {icons:icons.size,required:required.size};
+}
 function contract(main,pages,builtins){
  const match=main.match(/generate_handler!\[(.*?)\]/s);
  ensure(match,"Rust invoke handler missing");
@@ -173,13 +184,14 @@ function mockDom(html){
  const nodes=new Map();
  let document;
  class Element{
-   constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.events={};this.value="";this.checked=false;this.hidden=false;this.disabled=false;this.textContent="";this.scrollLeft=0;}
+   constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.events={};this.value="";this.checked=false;this.hidden=false;this.disabled=false;this.textContent="";this.scrollLeft=0;}
    append(...children){this.children.push(...children);}
    replaceChildren(...children){this.children=children;}
    replaceWith(node){for(const [id,old] of nodes){if(old===this){nodes.set(id,node);return;}}}
    addEventListener(name,fn){registerListener(this,name,fn);}
-   setAttribute(){}
-   removeAttribute(name){delete this[name];}
+   setAttribute(name,value){this.attributes[name]=String(value);}
+   getAttribute(name){return this.attributes[name]??null;}
+   removeAttribute(name){delete this.attributes[name];delete this[name];}
    reset(){ensure(this.tagName==="form","reset called on non-form element");for(const control of this.controls){control.value=control.defaultValue;control.checked=control.defaultChecked;}}
    focus(){document.activeElement=this;}
    async click(){if(!this.disabled&&this.events.click)await this.events.click();}
@@ -221,7 +233,7 @@ async function panelSmoke(page){
  const api=new Function("window","document","setInterval",page.js+"\nreturn {poll,expireNotice};")(window,document,()=>0);
  await settle();
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
- ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent),"action icon or accessible label missing");
+ ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent&&b.getAttribute("aria-label")===b.textContent),"action icon or accessible label missing");
  ensure(document.body.dataset.notice!=="true"&&nodes.get("status").hidden,"idle status exposed a debug receipt");
  ensure(nodes.get("actions").children.slice(0,3).map(b=>b.textContent).join("|")==="Copy|Shorten (v.gd)…|QR code","URL ranking failed");
  ensure(nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("more").hidden,"default rail exposes unrelated widgets or hides overflow");
@@ -229,6 +241,7 @@ async function panelSmoke(page){
  await nodes.get("more").click();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"Less did not collapse secondary actions");
  await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("tool-tabs").hidden,"Tools did not disclose desktop category");
  await nodes.get("tool-system").click();ensure(!nodes.get("controls").hidden,"System category did not expose controls");
+ ensure(nodes.get("tool-system").getAttribute("aria-pressed")==="true"&&nodes.get("tool-desktop").getAttribute("aria-pressed")==="false","tool category pressed state was stale");
  await nodes.get("tool-media").click();ensure(nodes.get("controls").hidden&&nodes.get("widgets").hidden&&!nodes.get("empty").hidden,"empty media group was not handled");
  await nodes.get("tool-desktop").click();ensure(nodes.get("controls").hidden&&!nodes.get("widgets").hidden,"Desktop category leaked system controls");
  await nodes.get("tools").click();ensure(!nodes.get("actions").hidden&&nodes.get("widgets").hidden,"Actions did not restore contextual rail");
@@ -1366,7 +1379,8 @@ async function panelRaceSmoke(page){
  await api.poll();
  await nodes.get("widgets").children.find(b=>b.textContent==="Speaker mute").click();await settle();
  ensure(nodes.get("widgets").children.some(b=>b.textContent==="Unmute speaker"),"speaker action result missing");
- ensure(nodes.get("widgets").children.filter(b=>["Unmute speaker","Volume +","Volume −"].includes(b.textContent)).every(b=>b.dataset.iconOnly==="true"&&b.dataset.icon&&b.title===b.textContent),"speaker controls were not accessible icon controls");
+ ensure(nodes.get("widgets").children.filter(b=>["Unmute speaker","Volume +","Volume −"].includes(b.textContent)).every(b=>b.dataset.iconOnly==="true"&&b.dataset.icon&&b.title===b.textContent&&b.getAttribute("aria-label")===b.textContent),"speaker controls were not accessible icon controls");
+ ensure(nodes.get("widgets").children.find(b=>b.textContent==="Unmute speaker").getAttribute("aria-pressed")==="true","speaker mute state was not exposed");
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.muted===true&&c.args.expectedDevice==="speaker-a"),"panel mute lost displayed endpoint");
  await nodes.get("widgets").children.find(b=>b.textContent==="Volume +").click();await settle();
  ensure(calls.some(c=>c.cmd==="speaker_volume"&&c.args.delta===5&&c.args.volume===null&&c.args.expectedDevice==="speaker-a"),"volume increment bypassed identified endpoint");
@@ -1741,7 +1755,7 @@ async function qrSmoke(page){
  failed.document.hidden=true;failed.document.events.visibilitychange();await failed.nodes.get("reload-qr").click();ensure(attempts===2&&failed.nodes.get("reload-qr").disabled,"hidden QR retried");
  return tally.count();
 }
-module.exports={mockDomSelfTest,contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
+module.exports={mockDomSelfTest,panelIconContract,contract,assetContract,assetContractSelfTest,backendContract,backendContractSelfTest,panelSmoke,actionSmoke,historySmoke,settingsSmoke,desktopSmoke,pathsSmoke,filesSmoke,panelRaceSmoke,aiSmoke,resultSmoke,qrSmoke};
 if(typeof require==="function"&&require.main===module){
  const fs=require("node:fs"),path=require("node:path");
  const root=path.resolve(__dirname,".."),read=p=>fs.readFileSync(path.join(root,p),"utf8");
@@ -1750,5 +1764,5 @@ if(typeof require==="function"&&require.main===module){
    const name=file.slice(0,-3);pages[name]={js:read("ui/"+file),html:read("ui/"+(name==="app"?"index":name)+".html")};
  }
  const sources=Object.fromEntries(fs.readdirSync(path.join(root,"src-tauri/src")).filter(p=>p.endsWith(".rs")).map(p=>[p.slice(0,-3),read("src-tauri/src/"+p)]));
- (async()=>{console.log("Mock DOM self-checks:",await mockDomSelfTest());console.log("Local assets:",assetContract(pages,new Set(fs.readdirSync(path.join(root,"ui")))));console.log("Local asset self-checks:",assetContractSelfTest());console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
+ (async()=>{console.log("Mock DOM self-checks:",await mockDomSelfTest());console.log("Local assets:",assetContract(pages,new Set(fs.readdirSync(path.join(root,"ui")))));console.log("Local asset self-checks:",assetContractSelfTest());console.log("Backend contract:",backendContract(sources,pages));console.log("Backend contract self-checks:",backendContractSelfTest());console.log(contract(read("src-tauri/src/main.rs"),pages,read("crates/opensill-core/src/builtins.rs")));console.log("Panel icons:",panelIconContract(pages.app.html,read("ui/style.css")));console.log("Panel assertions:",await panelSmoke(pages.app));console.log("Panel race assertions:",await panelRaceSmoke(pages.app));console.log("Action lifecycle assertions:",await actionSmoke(pages.actions));console.log("History assertions:",await historySmoke(pages.history));console.log("Settings assertions:",await settingsSmoke(pages.settings));console.log("Desktop assertions:",await desktopSmoke(pages.desktop));console.log("Path assertions:",await pathsSmoke(pages.paths));console.log("Image assertions:",await filesSmoke(pages.files));console.log("AI assertions:",await aiSmoke(pages.ai));console.log("Result assertions:",await resultSmoke(pages.result));console.log("QR assertions:",await qrSmoke(pages.qr));})().catch(e=>{console.error(e);process.exitCode=1;});
 }

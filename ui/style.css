@@ -51,6 +51,10 @@ button:disabled{opacity:.42;cursor:default}
 ::-webkit-scrollbar{height:4px;width:4px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:10px}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+@supports selector(::-webkit-scrollbar){
+ .top,.action-strip,.navigation,body:is([data-edge="left"],[data-edge="right"]) main{scrollbar-width:auto;scrollbar-color:auto}
+}
 body[data-density="compact"]{--control:28px;--inset:9px;--icon-size:15px;--space:3px}
 @media (max-height:76px){body{--control:27px;--icon-size:15px}main{padding-block:3px}}
 @media (max-width:650px){body{--inset:7px;--space:3px}.brand{gap:4px}#preview{display:none}time{padding-left:4px}button{padding-inline:6px}}
