@@ -1,6 +1,6 @@
 # Windows 10 MVP — build and acceptance gate
 
-**Candidate:** [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). **Status:** final post-MVP locked Windows automated gate passed on 2026-12-05; interactive acceptance remains pending in [issue #1](https://github.com/lgg/opensill/issues/1). See final evidence below. Older dated records are historical. No remote execution or workflow without explicit owner approval.
+**Candidate:** [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). **Status:** final post-MVP locked Windows automated gate passed on 2026-12-05; PR #4 merged into master at [`873e850`](https://github.com/lgg/opensill/commit/873e85051741dcc15329e6c0d2db087934aaf687) on 2026-12-08; interactive acceptance remains pending in [issue #1](https://github.com/lgg/opensill/issues/1). See final evidence below. Older dated records are historical. No remote execution or workflow without explicit owner approval.
 
 ## 1. Source requirement traceability
 
@@ -137,3 +137,9 @@ Final source-review pass revisited affected comments and source boundaries for c
 Final locked Windows verification [47525644973](https://github.com/lgg/opensill/actions/runs/47525644973) completed successfully on 2026-12-05 at exact source [`4e3b072`](https://github.com/lgg/opensill/commit/4e3b072f012e13a7b5957aef84d38bcaef8033c1). The actual job log confirms pinned checkout, tracked Cargo.lock, installed-tool preflight and PASS for all six stages: UI contract, Core tests, Desktop check, Desktop test check, Desktop tests and Desktop build. The prior-run test count printed by the workflow is not a count for this run. Formatting evidence is [47525024169](https://github.com/lgg/opensill/actions/runs/47525024169), with all 58 tracked Rust file blobs verified after formatting. No further build is needed for evidence-only documentation edits. This is automated verification of the quality candidate, not interactive acceptance or a new release.
 
 The source-hardening and automated evidence for issue #3 are complete as recorded in PR #4. The interactive checklist and post-MVP acceptance additions above remain NOT RUN until reproduced on the actual target. Do not mark those boxes passed, and do not publish a release or merge without the applicable maintainer authorization.
+
+## Integrated quality gate — 2026-12-08
+
+The final control audit corrected the action-editor mock DOM's no-op form reset in [`7e450b5`](https://github.com/lgg/opensill/commit/7e450b57f6b99b0675fe2b96bb8190a31687973f). Tests no longer manually clear form fields after the application reset; the fixture's defaults are restored by the mock, with direct assertions and self-checks. The full local mock suite passed 712 assertions and 21 checker self-checks. Deliberately removing the production reset caused the regression check to fail. The test-only change and documentation were the only differences after native verification; the Rust sources, application UI, dependencies and workflows were unchanged. No repeated native CI or release was needed. This evidence does not establish real-device acceptance.
+
+PR #4 merged into master; issue #3 is closed. Issue #1 tracks real-device/manual acceptance only. Any reproduced defect should be tracked separately. Future product scope remains in issue #2.
