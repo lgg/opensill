@@ -133,3 +133,4 @@ body[data-has-pins="true"] .actions:not([hidden])+.actions:not([hidden]){margin-
 [data-pinned="true"]{color:var(--ink)}
 button[data-icon-only="true"][aria-pressed="true"]{border-radius:50%}
 @media(min-width:1280px){body:not([data-edge="left"]):not([data-edge="right"]) .identity{justify-items:start}}
+body:is([data-edge="left"],[data-edge="right"]) button[data-icon-only="true"]{height:var(--control);width:var(--control);flex:none}
