@@ -170,7 +170,7 @@ function render() {
   renderGeneration++;
   $("kind").textContent = (snapshot.source === "selection" ? "Selection: " : "Clipboard: ") + snapshot.kind;$("kind").title=activeApp;if(activeApp)$("kind").textContent+=" · "+activeApp;
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
-  preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;
+  preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;preview.title=preview.textContent;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
   if(suspended){disclose();return;}
