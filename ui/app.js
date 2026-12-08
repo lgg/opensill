@@ -21,6 +21,8 @@ function actionStatus(text){
  document.body.dataset.notice=String(Boolean(text));
 }
 function labelControl(node,label,icon){node.textContent=label;node.title=label;node.setAttribute("aria-label",label);if(icon)node.dataset.icon=icon;}
+function captureLabel(id,enabled){const node=$(id);labelControl(node,(enabled?"Pause ":"Resume ")+(id==="capture"?"clipboard":"selection"));node.dataset.paused=String(!enabled);node.setAttribute("aria-pressed",String(!enabled));}
+function sourceLabel(){labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");$("source").setAttribute("aria-pressed",String(preferSelection));}
 const widgetIcons={"Desktop":"desktop","Custom actions":"custom","Images / PDF":"images","Clipboard history":"history","Windows history (Win+V)":"clipboard","Previous":"previous","Play":"play","Pause":"pause","Play / pause":"play-pause","Next":"next","Volume −":"volume-down","System volume −":"volume-down","Volume +":"volume-up","System volume +":"volume-up","Speaker mute":"speaker","Unmute speaker":"speaker-off","Toggle system mute":"speaker"};
 const iconOnlyWidgets=new Set(["Previous","Play","Pause","Play / pause","Next","Volume −","Volume +","System volume −","System volume +","Speaker mute","Unmute speaker","Toggle system mute"]);
 const builtinIcons=new Set(["copy","translate","ai","open_link","qr","shorten","git_hub","explorer","clipboard_files","copy_paths","images","clipboard_image","save_image","open_folder","reveal","open_document","terminal_here","transform","terminal"]);
@@ -49,6 +51,7 @@ function unavailable(collapsed=false){
  ready=false;for(const id of stateControls)$(id).disabled=true;
  labelControl($("capture"),"Clipboard unavailable");labelControl($("selection"),"Selection unavailable");
  labelControl($("source"),"Source unavailable");labelControl($("microphone"),"Mic unavailable","mic");labelControl($("timer"),"Timer unavailable","timer");
+ for(const id of ["capture","selection","source","microphone","timer"]){$(id).setAttribute("aria-pressed","false");$(id).dataset.paused="false";}
  callTimer=null;microphoneDevice=null;microphoneMuted=null;mediaTitle="";mediaPlaying=null;mediaSession=null;mediaUnknown=false;speaker=null;mediaKey="";metrics=null;countdown=null;quickApps=[];
  clearContext();if(changed||!collapsed)render();
 }
@@ -120,9 +123,9 @@ function disclose(){
  $("tools").disabled=suspended;
 }
 function resetDisclosure(){expandedActions=false;toolsOpen=profile.context_first===false;toolGroup="desktop";}
-for(const key of Object.keys(toolGroups))$("tool-"+key).addEventListener("click",()=>{if(!toolsOpen||suspended||document.hidden||busy)return;toolGroup=key;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
+for(const key of Object.keys(toolGroups))$("tool-"+key).addEventListener("click",()=>{if(!toolsOpen||suspended||document.hidden||busy||micBusy||timerBusy)return;toolGroup=key;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 $("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();if(!expandedActions){const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;}});
-$("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;toolsOpen=!toolsOpen;disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
+$("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy||micBusy||timerBusy)return;toolsOpen=!toolsOpen;if(toolsOpen&&mediaSession&&profile.show_media)toolGroup="media";disclose();const strip=document.querySelector(".action-strip");if(strip)strip.scrollLeft=0;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
 function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
@@ -131,6 +134,7 @@ function button(name, fn, identity=name) {
   const family=identity.split(":")[0];
   labelControl(b,name,group==="actions"?(builtinIcons.has(family)?family:"custom"):(widgetIcons[name]||(name===callControl?"phone":"app")));
   if(group==="widgets"&&iconOnlyWidgets.has(name))b.dataset.iconOnly="true";
+ if(name==="Speaker mute"||name==="Unmute speaker")b.setAttribute("aria-pressed",String(name==="Unmute speaker"));
   const expected=group==="actions"?signature:null,generation=renderGeneration;
   b.addEventListener("click", () => run(async()=>{
     if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
@@ -168,18 +172,18 @@ function renderVolume(){
     }
     if(reviewedSpeaker?.device_token){
       const label=document.createElement("label"),value=document.createElement("span"),range=document.createElement("input");
-      label.className="volume-control";value.textContent="Vol "+speaker.volume+"%";
+      label.className="volume-control";value.textContent=speaker.volume+"%";
       range.type="range";range.min="0";range.max="100";range.value=String(speaker.volume);range.dataset.actionKey="widgets:volume";range.setAttribute("aria-label","Speaker volume");
       let cancelled=false,gesture=gestureEpoch;
       range.addEventListener("pointerdown",()=>{if(generation!==renderGeneration||suspended||document.hidden)return;speakerDragging=true;cancelled=false;gesture=gestureEpoch;pointerPressed=true;pointerPressedAt=Date.now();});
       range.addEventListener("keydown",event=>{if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(event.key)){cancelled=false;gesture=gestureEpoch;}});
-      range.addEventListener("input",()=>{value.textContent="Vol "+range.value+"%";});
+      range.addEventListener("input",()=>{value.textContent=range.value+"%";});
       range.addEventListener("change",()=>{speakerDragging=false;return run(async()=>{
         if(cancelled||gesture!==gestureEpoch||generation!==renderGeneration||suspended||document.hidden)throw Error("Speaker control changed; refresh before retrying");
         const requested=Number(range.value);if(!range.value||!Number.isInteger(requested)||requested<0||requested>100){render();throw Error("Volume must be a whole percentage from 0 to 100");}
         await changeVolume(requested,null);
       });});
-      range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent="Vol "+reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
+      range.addEventListener("pointerup",()=>{speakerDragging=false;});range.addEventListener("pointercancel",()=>{speakerDragging=false;cancelled=true;value.textContent=reviewedSpeaker.volume+"%";range.value=String(reviewedSpeaker.volume);});
       label.append(value,range);$("widgets").append(label);
     }
     button(reviewedSpeaker?.device_token?reviewedSpeaker.muted?"Unmute speaker":"Speaker mute":"Toggle system mute",async()=>{if(reviewedSpeaker?.device_token){await changeVolume(null,!reviewedSpeaker.muted);}else await invoke("media_key",{action:"mute"});});
@@ -268,9 +272,9 @@ async function poll(){
       targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
       redraw=true;
     }
-    preferSelection=data.prefer_selection!==false;labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");
-    capture=data.clipboard_enabled;labelControl($("capture"),capture?"Pause clipboard":"Resume clipboard");
-    selection=data.selection_enabled;labelControl($("selection"),selection?"Pause selection":"Resume selection");
+    preferSelection=data.prefer_selection!==false;sourceLabel();
+    capture=data.clipboard_enabled;captureLabel("capture",capture);
+    selection=data.selection_enabled;captureLabel("selection",selection);
     const rawMedia=data.media?.media,media=data.media?.media_available===true?validMedia(rawMedia):null, nextSpeaker=validSpeaker(data.media?.speaker);
     const unknown=data.media?.media_available!==true||rawMedia!==null&&media===null;
     const nextMediaKey=JSON.stringify([media,nextSpeaker,unknown]);
@@ -296,21 +300,22 @@ async function poll(){
 }
 $("refresh").addEventListener("click", () => run(async()=>{if(suspended)return;clearContext();render();await invoke("refresh_context");}));
 $("capture").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;labelControl($("capture"),capture?"Pause clipboard":"Resume clipboard");
+  if(!ready)return;const next=!capture,epoch=interactionEpoch;await invoke("set_clipboard_enabled",{enabled:next});if(!liveInteraction(epoch))return;capture=next;captureLabel("capture",capture);
   clearContext();render();
 }));
 $("selection").addEventListener("click", () => run(async () => {
-  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;labelControl($("selection"),selection?"Pause selection":"Resume selection");
+  if(!ready)return;const next=!selection,epoch=interactionEpoch;await invoke("set_selection_enabled",{enabled:next});if(!liveInteraction(epoch))return;selection=next;captureLabel("selection",selection);
   clearContext();render();
 }));
 $("source").addEventListener("click",()=>run(async()=>{
   if(!ready)return;const epoch=interactionEpoch;await invoke("set_panel_source",{preferSelection:!preferSelection});if(!liveInteraction(epoch))return;signature="";
-  preferSelection=!preferSelection;labelControl($("source"),preferSelection?"Prefer selection":"Clipboard only");
+  preferSelection=!preferSelection;sourceLabel();
   clearContext();render();
 }));
 $("settings").addEventListener("click",()=>run(()=>{if(!suspended)return invoke("show_settings");}));
 $("quit").addEventListener("click", () => run(() => {if(!suspended)return invoke("quit");}));
-function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});if(noticeUntil&&Date.now()>=noticeUntil)actionStatus(""); }
+function expireNotice(now=Date.now()){if(noticeUntil&&now>=noticeUntil)actionStatus("");}
+function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});expireNotice(); }
 // Do not replace a button between pointer-down and click if selection changes.
 for(const id of ["actions","widgets"])$(id).addEventListener("pointerdown",()=>{pointerPressed=true;pointerPressedAt=Date.now();pointerUntil=pointerPressedAt+900;});
 window.addEventListener("focus",()=>{pointerUntil=0;poll();});
@@ -344,6 +349,7 @@ function showTimer(s){
  callTimer=s&&typeof s.token==="string"&&s.token&&(s.elapsed===null||Number.isSafeInteger(s.elapsed)&&s.elapsed>=0)?s:null;
  $("timer").disabled=!callTimer;
  labelControl($("timer"),!callTimer?"Timer unavailable":callTimer.elapsed===null?"Start call timer":Math.floor(callTimer.elapsed/60)+":"+String(callTimer.elapsed%60).padStart(2,"0")+" · Stop","timer");
+ $("timer").dataset.iconOnly=String(!callTimer||callTimer.elapsed===null);$("timer").setAttribute("aria-pressed",String(Boolean(callTimer&&callTimer.elapsed!==null)));
 }
 $("timer").addEventListener("click",async()=>{
  if(!ready||suspended||busy||micBusy||timerBusy||document.hidden||!callTimer)return;

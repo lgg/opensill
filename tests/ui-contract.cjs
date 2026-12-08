@@ -218,7 +218,7 @@ async function panelSmoke(page){
  const context={interactive:true,context_stamp:"first",context:{snapshot,executable:"chrome.exe",target_token:"1:2",actions:[],builtins,call_control:null,quick_apps:[]},profile:{show_context:true,show_media:false,show_clipboard:true,edge:"bottom",theme:"dark"},clipboard_enabled:true,selection_enabled:true,history_enabled:false,prefer_selection:true,media:{media_available:true,microphone:{muted:false,device_token:"mic-a"},speaker:null,media:null},call_timer:{elapsed:null,token:"0"}};
  const responses={panel_context:context,run_action:"Result copied to clipboard",run_builtin:"Result copied to clipboard",validate_panel_context:{sequence:123,owner:"ab"}};let rejectContext=false;
  const window={__TAURI__:{core:{invoke:async(cmd,args)=>{calls.push({cmd,args});if(cmd==="validate_panel_context"&&rejectContext)throw Error("Context changed");return responses[cmd];}}},addEventListener(){}};
- const api=new Function("window","document","setInterval",page.js+"\nreturn {poll};")(window,document,()=>0);
+ const api=new Function("window","document","setInterval",page.js+"\nreturn {poll,expireNotice};")(window,document,()=>0);
  await settle();
  ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"default rail exceeds primary action budget");
  ensure(nodes.get("actions").children.every(b=>b.dataset.icon&&b.title===b.textContent),"action icon or accessible label missing");
@@ -229,6 +229,7 @@ async function panelSmoke(page){
  await nodes.get("more").click();ensure(nodes.get("actions").children.filter(b=>!b.hidden).length===5,"Less did not collapse secondary actions");
  await nodes.get("tools").click();ensure(nodes.get("actions").hidden&&!nodes.get("widgets").hidden&&nodes.get("controls").hidden&&!nodes.get("tool-tabs").hidden,"Tools did not disclose desktop category");
  await nodes.get("tool-system").click();ensure(!nodes.get("controls").hidden,"System category did not expose controls");
+ await nodes.get("tool-media").click();ensure(nodes.get("controls").hidden&&nodes.get("widgets").hidden&&!nodes.get("empty").hidden,"empty media group was not handled");
  await nodes.get("tool-desktop").click();ensure(nodes.get("controls").hidden&&!nodes.get("widgets").hidden,"Desktop category leaked system controls");
  await nodes.get("tools").click();ensure(!nodes.get("actions").hidden&&nodes.get("widgets").hidden,"Actions did not restore contextual rail");
  const click=async name=>{const el=nodes.get("actions").children.find(b=>b.textContent===name);ensure(el,"missing action "+name);if(nodes.get("actions").hidden)await nodes.get("tools").click();if(el.hidden)await nodes.get("more").click();ensure(!el.hidden,"action inaccessible "+name);await el.click();await settle();};
@@ -245,6 +246,7 @@ async function panelSmoke(page){
  await click("SHA-256");ensure(calls.filter(c=>c.cmd==="run_builtin"&&c.args.id==="transform").at(-1).args.expectedVersion===null,"changed clipboard sequence authorized automatic copy");
  ensure(nodes.get("status").textContent.includes("manual copy"),"guarded result fallback status missing");
  ensure(document.body.dataset.notice==="true","action feedback was not shown in the identity zone");
+ api.expireNotice(Number.MAX_SAFE_INTEGER);ensure(nodes.get("status").hidden&&nodes.get("status").textContent===""&&document.body.dataset.notice==="false","expired notice was retained");
  responses.validate_panel_context={sequence:123,owner:"ab"};responses.run_builtin="Result copied to clipboard";
  responses.panel_context={...context,context_stamp:"selected",context:{...context.context,snapshot:{...snapshot,source:"selection",sequence:null}}};
  await api.poll();await click("SHA-256");
