@@ -27,7 +27,19 @@ try {
     if ([IO.File]::ReadAllText($revision).Trim() -cne $env:GITHUB_SHA) { throw 'Release revision mismatch.' }
     $message = Invoke-Private $git.Source @('show','-s','--format=%B','HEAD') 'release-message'
     $request = [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-release-request.txt'))
-    $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request $env:GITHUB_EVENT_NAME ([IO.File]::ReadAllText($message))
+    $commitMessage = [IO.File]::ReadAllText($message)
+    $recover = $env:GITHUB_EVENT_NAME -ceq 'push' -and $commitMessage.StartsWith('release: recover portable ',[StringComparison]::Ordinal)
+    $recovery = $null
+    $releaseSource = $env:GITHUB_SHA
+    if ($recover) {
+        # Validate the ordinary version contract without accepting an unrelated tag.
+        $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request 'workflow_dispatch' ''
+        $recovery = [IO.File]::ReadAllText((Join-Path $Source '.github/windows-portable-recovery-request.json')) | ConvertFrom-Json
+        Assert-OpenSillRecovery $recovery $tag $commitMessage
+        $releaseSource = $recovery.source
+    } else {
+        $tag = Get-OpenSillReleaseTag $config.version $config.bundle.active $request $env:GITHUB_EVENT_NAME $commitMessage
+    }
     $notesPath = Join-Path $Source ('docs/releases/' + $tag + '.md')
     $notes = [IO.File]::ReadAllText($notesPath).Trim()
     if (-not $notes -or $notes.Length -gt 12000) { throw 'Missing or oversized release notes.' }
@@ -35,24 +47,49 @@ try {
     $api = 'https://api.github.com/repos/lgg/opensill'
     $asset = 'OpenSill-' + $tag + '-windows-x64-portable.exe'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    function Invoke-ReleaseApi([string]$Operation,[string]$Uri,[string]$Method='Get',[hashtable]$Extra=@{},[switch]$NotFound) {
+        Write-Host ('START release API: ' + $Operation)
+        try {
+            $result = Invoke-RestMethod -Uri $Uri -Headers $headers -Method $Method -UseBasicParsing -TimeoutSec 300 @Extra
+        } catch {
+            $status = 0
+            if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+            if ($NotFound -and $status -eq 404) { return $null }
+            Write-Host ('FAIL release API: {0} (HTTP {1})' -f $Operation,$status)
+            throw 'GitHub release API operation failed.'
+        }
+        Write-Host ('PASS release API: ' + $Operation)
+        return $result
+    }
     function Get-UnpublishedRelease {
-        $existingTag = $null
-        try { $existingTag = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
-            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+        $existingTag = Invoke-ReleaseApi 'tag' "$api/git/ref/tags/$tag" -NotFound
+        if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $releaseSource)) { throw 'Tag already identifies another revision.' }
+        $release = Invoke-ReleaseApi 'lookup' "$api/releases/tags/$tag" -NotFound
+        if (-not $release) {
+            # Authenticated release listing includes drafts even when lookup by tag does not.
+            for ($page = 1; $page -le 10; $page++) {
+                $items = @(Invoke-ReleaseApi 'list' "$api/releases?per_page=100&page=$page")
+                $matches = @($items | Where-Object { $_.tag_name -ceq $tag })
+                if ($matches.Count -gt 1) { throw 'Multiple matching releases.' }
+                if ($matches.Count -eq 1) { $release = $matches[0]; break }
+                if ($items.Count -lt 100) { break }
+                if ($page -eq 10) { throw 'Release lookup limit reached.' }
+            }
         }
-        if ($existingTag -and ($existingTag.object.type -ne 'commit' -or $existingTag.object.sha -ne $env:GITHUB_SHA)) { throw 'Tag already identifies another revision.' }
-        $release = $null
-        try { $release = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -Method Get -UseBasicParsing } catch {
-            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
-        }
-        if ($release) {
-            if (-not $release.draft -or $release.tag_name -cne $tag -or $release.target_commitish -cne $env:GITHUB_SHA) { throw 'Release already exists or targets another revision; refusing overwrite.' }
-            $assets = Invoke-RestMethod -Uri "$api/releases/$($release.id)/assets" -Headers $headers -Method Get -UseBasicParsing
-            if ($assets -and $assets.Count -gt 0) { throw 'Draft already contains assets; refusing overwrite.' }
+        if ($release -and (-not $release.draft -or $release.tag_name -cne $tag -or $release.target_commitish -cne $releaseSource)) {
+            throw 'Release already exists or targets another revision; refusing overwrite.'
         }
         return $release
     }
     $null = Get-UnpublishedRelease
+    if ($recover) {
+        $run = Invoke-ReleaseApi 'evidence' "$api/actions/runs/$($recovery.run)"
+        if ($run.head_sha -cne $releaseSource -or $run.status -cne 'completed' -or $run.conclusion -cne 'failure' -or
+            $run.path -ne '.github/workflows/windows-portable-preview.yml' -or $run.event -cne 'push') {
+            throw 'Recovery run evidence does not match.'
+        }
+        Write-Host 'PASS recovery request evidence.'
+    } else {
     $env:RUSTUP_AUTO_INSTALL = '0'
     $env:CARGO_TERM_COLOR = 'never'
     $rustup = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -122,6 +159,7 @@ try {
         throw 'Portable build failed.'
     }
     Write-Host 'PASS portable build'
+    }
     $phase = 'privacy-scan'
     $exe = Get-Item -LiteralPath (Join-Path $Source 'target/portable/opensill-desktop.exe') -Force
     if ($exe.PSIsContainer -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $exe.Length -lt 4096 -or $exe.Length -gt 250MB) { throw 'Invalid executable.' }
@@ -158,21 +196,34 @@ try {
     Write-Host 'PASS x64 GUI executable and embedded-path scan'
     Write-Host ('EXE bytes: {0}' -f $exe.Length)
     $digest = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+    if ($recover) {
+        if ($exe.Length -ne $recovery.bytes -or $digest -ine $recovery.sha256) { throw 'Cached executable differs from attested build.' }
+        Write-Host 'PASS cached portable recovery hash.'
+    }
     Write-Host ('EXE SHA256: {0}' -f $digest)
     $phase = 'publish'
     $existing = Get-UnpublishedRelease
-    if (-not $existing) {
-        $payload = @{ tag_name=$tag; target_commitish=$env:GITHUB_SHA; name=('OpenSill ' + $tag + ' — Windows portable preview'); draft=$true; prerelease=$true; body="$notes`n`nDownload the Windows x64 portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing.`n`nSource: $($env:GITHUB_SHA)`n`nSHA-256: $digest" }
-        $existing = Invoke-RestMethod -Uri "$api/releases" -Headers $headers -Method Post -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress) -UseBasicParsing
+    $body = "$notes`n`nDownload the Windows x64 portable EXE and double-click to run. No installer required. Requires Microsoft Edge WebView2 Runtime. Unsigned preview; interactive acceptance is ongoing.`n`nSource: $releaseSource`n`nSHA-256: $digest"
+    function Json-Body($Value) {
+        return @{ ContentType='application/json; charset=utf-8'; Body=[Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Compress)) }
     }
-    if (-not $existing.draft -or $existing.tag_name -ne $tag -or $existing.target_commitish -ne $env:GITHUB_SHA) { throw 'Unexpected release state.' }
-    $assets = Invoke-RestMethod -Uri "$api/releases/$($existing.id)/assets" -Headers $headers -Method Get -UseBasicParsing
-    if ($assets -and $assets.Count -gt 0) { throw 'Draft already contains assets; refusing overwrite.' }
-    $upload = 'https://uploads.github.com/repos/lgg/opensill/releases/' + $existing.id + '/assets?name=' + $asset
-    $uploaded = Invoke-RestMethod -Uri $upload -Headers $headers -Method Post -ContentType 'application/octet-stream' -InFile $exe.FullName -UseBasicParsing -TimeoutSec 300
-    if ($uploaded.name -ne $asset -or $uploaded.state -ne 'uploaded' -or $uploaded.size -ne $exe.Length) { throw 'Asset upload verification failed.' }
-    $published = Invoke-RestMethod -Uri "$api/releases/$($existing.id)" -Headers $headers -Method Patch -ContentType 'application/json' -Body '{"draft":false,"prerelease":true}' -UseBasicParsing
-    if ($published.draft -or -not $published.prerelease -or $published.tag_name -ne $tag) { throw 'Release publication verification failed.' }
+    if (-not $existing) {
+        $payload = @{ tag_name=$tag; target_commitish=$releaseSource; name=('OpenSill ' + $tag + ' — Windows portable preview'); draft=$true; prerelease=$true; body=$body }
+        $existing = Invoke-ReleaseApi 'create-draft' "$api/releases" 'Post' (Json-Body $payload)
+    }
+    if (-not $existing.draft -or $existing.tag_name -cne $tag -or $existing.target_commitish -cne $releaseSource) { throw 'Unexpected release state.' }
+    $assets = @(Invoke-ReleaseApi 'assets' "$api/releases/$($existing.id)/assets")
+    if ($assets.Count -eq 0) {
+        $upload = 'https://uploads.github.com/repos/lgg/opensill/releases/' + $existing.id + '/assets?name=' + $asset
+        $uploaded = Invoke-ReleaseApi 'upload' $upload 'Post' @{ ContentType='application/octet-stream'; InFile=$exe.FullName }
+    } elseif ($assets.Count -eq 1 -and (Test-OpenSillReleaseAsset $assets[0] $asset $exe.Length $digest)) {
+        $uploaded = $assets[0]
+    } else { throw 'Conflicting draft assets; refusing overwrite.' }
+    if (-not (Test-OpenSillReleaseAsset $uploaded $asset $exe.Length $digest)) { throw 'Asset upload verification failed.' }
+    $published = Invoke-ReleaseApi 'publish' "$api/releases/$($existing.id)" 'Patch' (Json-Body @{draft=$false;prerelease=$true;body=$body})
+    if ($published.draft -or -not $published.prerelease -or $published.tag_name -cne $tag) { throw 'Release publication verification failed.' }
+    $publishedTag = Invoke-ReleaseApi 'tag' "$api/git/ref/tags/$tag"
+    if ($publishedTag.object.type -cne 'commit' -or $publishedTag.object.sha -cne $releaseSource) { throw 'Published tag verification failed.' }
     Write-Host 'PASS portable preview published'
     exit 0
 } catch {

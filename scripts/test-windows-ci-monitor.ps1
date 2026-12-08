@@ -53,4 +53,12 @@ foreach ($case in @(
     try { $null = Get-OpenSillReleaseTag $case.V $case.B $case.R $case.E $case.M } catch { $rejected = $true }
     if (-not $rejected) { throw 'Unsafe release request accepted.' }
 }
+$recovery = [pscustomobject]@{tag='v1.2.3';source=('a'*40);sha256=('b'*64);bytes=4096;run=1234}
+Assert-OpenSillRecovery $recovery 'v1.2.3' 'release: recover portable v1.2.3'
+$rejected = $false
+try { Assert-OpenSillRecovery $recovery 'v1.2.4' 'release: recover portable v1.2.4' } catch { $rejected = $true }
+if (-not $rejected) { throw 'Mismatched recovery version accepted.' }
+$asset = [pscustomobject]@{name='portable.exe';state='uploaded';size=4096;digest=('sha256:' + ('b'*64))}
+if (-not (Test-OpenSillReleaseAsset $asset 'portable.exe' 4096 ('b'*64))) { throw 'Exact release asset rejected.' }
+if (Test-OpenSillReleaseAsset $asset 'portable.exe' 4096 ('c'*64)) { throw 'Wrong asset digest accepted.' }
 Write-Host 'PASS CI monitor and release request self-tests.'

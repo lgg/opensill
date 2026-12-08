@@ -10,3 +10,19 @@ function Get-OpenSillReleaseTag([string]$Version, [bool]$BundleActive, [string]$
     } elseif ($Event -cne 'workflow_dispatch') { throw 'Unsupported release event.' }
     return $tag
 }
+
+# Recovery authorizes only the bytes attested by the failed publication run.
+function Assert-OpenSillRecovery($Request, [string]$Tag, [string]$Message) {
+    if ($Request.tag -cne $Tag -or
+        $Request.source -cnotmatch '^[0-9a-f]{40}\z' -or
+        $Request.sha256 -cnotmatch '^[0-9A-Fa-f]{64}\z' -or
+        $Request.bytes -isnot [int] -or $Request.bytes -lt 4096 -or $Request.bytes -gt 250MB -or
+        $Request.run -notmatch '^[1-9][0-9]{0,15}\z' -or
+        $Message.TrimEnd([char[]]@([char]13,[char]10)) -cne ('release: recover portable ' + $Tag)) {
+        throw 'Invalid portable recovery request.'
+    }
+}
+function Test-OpenSillReleaseAsset($Asset, [string]$Name, [long]$Length, [string]$Digest) {
+    return ($Asset.name -ceq $Name -and $Asset.state -ceq 'uploaded' -and
+        $Asset.size -eq $Length -and $Asset.digest -ieq ('sha256:' + $Digest))
+}

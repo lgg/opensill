@@ -2,7 +2,7 @@ name: Windows portable preview
 on:
   push:
     branches: [master]
-    paths: ['.github/windows-portable-release-request.txt']
+    paths: ['.github/windows-portable-release-request.txt', '.github/windows-portable-recovery-request.json']
   workflow_dispatch:
     inputs:
       confirm_publish:
@@ -17,7 +17,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/master' &&
       ((github.event_name == 'workflow_dispatch' && inputs.confirm_publish) ||
-       (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: publish portable v')))
+       (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'release: publish portable v') || startsWith(github.event.head_commit.message, 'release: recover portable v'))))
     uses: ./.github/workflows/windows-build.yml
     with:
       mode: publish

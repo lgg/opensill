@@ -23,7 +23,7 @@ jobs:
         startsWith(github.event.head_commit.message, 'ci: request Windows verification')) ||
       (github.event_name == 'push' && inputs.mode == 'publish' &&
         github.ref == 'refs/heads/master' && inputs.release_confirmed &&
-        startsWith(github.event.head_commit.message, 'release: publish portable v'))
+        (startsWith(github.event.head_commit.message, 'release: publish portable v') || startsWith(github.event.head_commit.message, 'release: recover portable v')))
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 120
     defaults:
@@ -37,7 +37,7 @@ jobs:
           OPEN_SILL_REQUESTED_VERIFY: >-
             ${{ github.event_name == 'push' && inputs.mode == 'verify' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/refactor/post-mvp-quality') && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
           OPEN_SILL_REQUESTED_RELEASE: >-
-            ${{ github.event_name == 'push' && inputs.mode == 'publish' && github.ref == 'refs/heads/master' && inputs.release_confirmed && startsWith(github.event.head_commit.message, 'release: publish portable v') }}
+            ${{ github.event_name == 'push' && inputs.mode == 'publish' && github.ref == 'refs/heads/master' && inputs.release_confirmed && (startsWith(github.event.head_commit.message, 'release: publish portable v') || startsWith(github.event.head_commit.message, 'release: recover portable v')) }}
           GH_TOKEN: ${{ inputs.mode == 'publish' && secrets.GITHUB_TOKEN || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
