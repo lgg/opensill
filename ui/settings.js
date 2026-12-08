@@ -6,7 +6,7 @@ const panelFields=["mode","default_profile","profiles","translation_language","b
 const widgets=["desktop","custom","files","call","clipboard","media","metrics","countdown"];
 const pins=["microphone","call_timer","playback","volume","countdown","metrics","desktop","clipboard","quick_apps"];
 const pages=["layout","appearance","widgets","actions","privacy","advanced","diagnostics"];
-function selectPage(name){for(const key of pages){$("page-"+key).hidden=key!==name;$("nav-"+key).setAttribute("aria-current",key===name?"page":"false");}}
+function selectPage(name){for(const key of pages){$("page-"+key).hidden=key!==name;$("nav-"+key).setAttribute("aria-current",key===name?"page":"false");}$("editor-fields").hidden=name==="diagnostics";}
 for(const key of pages)$("nav-"+key).addEventListener("click",()=>selectPage(key));
 selectPage("layout");
 const choices={mode:["mirrored","independent","follow_focus","hybrid"],edge:["bottom","top","left","right"],theme:["dark","light"],accent:["blue","teal","violet","amber","rose"],density:["comfortable","compact"],surface:["glass","solid","translucent"],shortener:["disabled","is_gd","v_gd"]};
@@ -25,7 +25,7 @@ function editorControls(){
  const locked=document.hidden||loading||saving||picking;
  $("editor-fields").disabled=$("save-settings").disabled=locked||!settings;
  $("reload-settings").disabled=locked;
- $("open-ai-settings").disabled=locked||aiOpening;
+ $("open-ai-settings").disabled=$("open-actions-settings").disabled=locked||aiOpening;
 }
 function statusFor(epoch,message){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=message;}
 function invalidateEditor(){settings=null;token="";current="";monitorIds=[];monitorInventory=[];$("profile-state").textContent="";orderEpoch++;$("profile").replaceChildren();$("widget-order").replaceChildren();$("copy-target").replaceChildren();$("copy-profile").disabled=true;}
@@ -186,5 +186,7 @@ async function choosePath(kind){
 $("choose-browser").addEventListener("click",()=>choosePath("browser"));
 $("choose-terminal-directory").addEventListener("click",()=>choosePath("terminal_directory"));
 
-$("open-ai-settings").addEventListener("click",async()=>{if(document.hidden||saving||loading||picking||aiOpening)return;aiOpening=true;const epoch=displayEpoch;editorControls();try{await invoke("show_ai_settings");}catch(e){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=String(e);}finally{aiOpening=false;editorControls();}});
+async function openSeparateEditor(work){if(document.hidden||saving||loading||picking||aiOpening)return;aiOpening=true;const epoch=displayEpoch;editorControls();try{await work();}catch(e){if(epoch===displayEpoch&&!document.hidden)$("status").textContent=String(e);}finally{aiOpening=false;editorControls();}}
+$("open-ai-settings").addEventListener("click",()=>openSeparateEditor(()=>invoke("show_ai_settings")));
+$("open-actions-settings").addEventListener("click",()=>openSeparateEditor(()=>invoke("show_actions")));
 if(document.hidden)editorControls();else void load();

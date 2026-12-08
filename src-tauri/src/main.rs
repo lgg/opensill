@@ -798,7 +798,11 @@ async fn show_settings_at(
 }
 #[tauri::command]
 async fn show_actions(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
-    panel_context::require_desktop_or_widget(&app, &window, |_| true)?;
+    if window.label() == "utility-settings" {
+        require_utility(&app, &window, "utility-settings")?;
+    } else {
+        panel_context::require_desktop_or_widget(&app, &window, |_| true)?;
+    }
     utility::show(
         &app,
         utility::anchor(&app, Some(&window)),

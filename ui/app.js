@@ -14,7 +14,7 @@ let interactionEpoch=0,visibilityEpoch=0;
 let polling = false,ready=false,suspended=false;
 let noticeUntil=0;
 function contextStatus(text){$("context-status").textContent=text;updateContextTitle();}
-function updateContextTitle(){const chip=$("kind");chip.title=[snapshot.source==="selection"?"Selection":"Clipboard",chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
+function updateContextTitle(){const chip=$("kind");chip.title=[chip.textContent,$("context-status").textContent].filter(Boolean).join(" — ");}
 function actionStatus(text){
  const node=$("status");node.textContent=text;node.title=text;node.hidden=!text;
  noticeUntil=text?Date.now()+(/error|fail|unavailable|retry|changed/i.test(text)?10000:4500):0;
@@ -114,15 +114,15 @@ function disclose(){
  const limit=PRIMARY_LIMIT-suggestions.length;
  for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=limit;actions[i].dataset.primary=String(i===0);}
  for(const node of widgets){
-   node.hidden=suspended||(toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node)&&!pinnedNodes.includes(node));
-   node.dataset.pinned=String(pinnedNodes.includes(node)&&!toolsOpen);
+   node.hidden=suspended||(!pinnedNodes.includes(node)&&(toolsOpen?!toolGroups[toolGroup].includes(node.dataset.role):!suggestions.includes(node)));
+   node.dataset.pinned=String(pinnedNodes.includes(node));
  }
  $("widgets").hidden=!widgets.some(n=>!n.hidden);
  for(const id of ["refresh","capture","selection","source","microphone","timer","quit"]){
    const call=id==="microphone"||id==="timer";
    const enabled=!call||profile.show_call!==false;
    const pin=call&&ready&&pinned(id==="microphone"?"microphone":"call_timer");
-   $(id).hidden=suspended||!enabled||(toolsOpen?toolGroup!=="system"&&!(call&&toolGroup==="media"):!pin);
+   $(id).hidden=suspended||!enabled||(!pin&&(toolsOpen?toolGroup!=="system"&&!(call&&toolGroup==="media"):true));
  }
  $("controls").hidden=suspended||!["refresh","capture","selection","source","microphone","timer","quit"].some(id=>!$(id).hidden);
  document.body.dataset.hasPins=String(!toolsOpen&&(pinnedNodes.length>0||!$("controls").hidden));
@@ -209,7 +209,7 @@ function render() {
   $("brand").hidden=profile.show_brand!==true;
   $("kind").hidden=profile.show_context_info!==true||!profile.show_context||suspended;
   const type=snapshot.image_available?"Image":snapshot.files?.length?"Files":({empty:"Ready",text:"Text",url:"Link",path:"Path",json:"JSON"}[snapshot.kind]||"Ready");
-  $("kind").textContent=type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
+  $("kind").textContent=(snapshot.source==="selection"?"Selection":"Clipboard")+" · "+type+(activeApp?" · "+activeApp.replace(/\.exe$/i,""):"");
   $("kind").dataset.source=snapshot.source==="selection"?"selection":"clipboard";
   updateContextTitle();
   const preview=$("preview");const detail=typeof snapshot.preview==="string"?snapshot.preview:"";
