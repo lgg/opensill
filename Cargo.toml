@@ -2,7 +2,7 @@
 members = ["crates/opensill-core", "src-tauri"]
 resolver = "2"
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 
 # Compact Windows CI artifacts: keep debug assertions, but avoid multi-GiB
