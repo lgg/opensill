@@ -1,77 +1,87 @@
-<p align="center">
-  <img src="docs/assets/logo.svg" alt="OpenSill logo" width="160"/>
-</p>
+<div align="center">
 
-<h1 align="center">OpenSill</h1>
+<img src="docs/assets/logo.svg" width="88" height="88" alt="OpenSill icon">
 
-<p align="center">
-  <strong>Your screen. Your context. Your rules.</strong><br/>
-  A context-aware desktop toolbar for Windows.
-</p>
+<h1>OpenSill</h1>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%20x64-2469a6" alt="Windows 10 x64"/>
-  <img src="https://img.shields.io/badge/Tauri-2-555" alt="Tauri 2"/>
-  <a href="https://github.com/lgg/opensill/actions/workflows/windows-mvp.yml"><img src="https://github.com/lgg/opensill/actions/workflows/windows-mvp.yml/badge.svg?branch=master" alt="Windows build"/></a>
-  <img src="https://img.shields.io/badge/status-preview-orange" alt="Preview"/>
-</p>
+**Your screen. Your context. Your rules.**
 
-<p align="center">
-  <a href="#features">Features</a> ·
-  <a href="https://github.com/lgg/opensill/releases">Releases</a> ·
-  <a href="#getting-started">Getting started</a> ·
-  <a href="docs/PLUGIN-SDK.md">Plugin SDK</a> ·
-  <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="https://github.com/lgg/opensill/issues">Issues</a>
-</p>
+A context-aware desktop toolbar for Windows.<br>
+Keep the right actions and everyday controls at the edge of every screen.
+
+[![Download OpenSill](https://img.shields.io/badge/DOWNLOAD%20FOR%20WINDOWS-2469a6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/lgg/opensill/releases)
+
+[![Release](https://img.shields.io/github/v/release/lgg/opensill?include_prereleases&label=preview&color=2469a6)](https://github.com/lgg/opensill/releases)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20x64-555555)
+![Distribution](https://img.shields.io/badge/distribution-portable-555555)
+
+[Download](#download) · [Features](#features) · [Getting started](#getting-started) · [Plugins](#custom-actions-and-plugins) · [Documentation](docs/README.md) · [Roadmap](docs/ROADMAP.md)
+
+</div>
 
 ---
 
-OpenSill brings useful actions to the edge of your screen. Instead of switching between apps and utilities, you can work with selected text, clipboard content, files, links and media from one configurable toolbar.
+OpenSill gives selected text, links, files and clipboard content a place to act on, without switching between a collection of separate utilities. It combines context-sensitive shortcuts and persistent desktop widgets in a configurable, multi-monitor toolbar.
 
-Designed for multi-monitor desktops, OpenSill combines contextual actions with everyday shortcuts and widgets.
+Use it as a quiet desktop companion: keep the tools you need visible and let contextual actions appear when they are relevant.
+
+## Download
+
+| Platform | Availability |
+| --- | --- |
+| Windows 10 22H2 x64 | [Portable preview](https://github.com/lgg/opensill/releases) |
+| Windows 11 | Planned validation and stable support |
+| Linux / macOS | Planned |
+
+Download the Windows x64 portable EXE from [GitHub Releases](https://github.com/lgg/opensill/releases). No installer, account or bundled AI model is required. Microsoft Edge WebView2 Runtime must be installed.
+
+The downloadable build is an **unsigned preview**. Verify its SHA-256 against the release notes before running it. Automated Windows verification has passed; interactive acceptance on real Windows hardware is still pending. Source on master may include improvements not yet in the downloadable preview.
 
 ## Features
 
-| Context | What you can do |
+| | |
 | --- | --- |
-| **Text** | Copy selected text, translate it in your browser, or rewrite it with an optional AI provider. |
-| **Links** | Open URLs in your preferred browser, generate QR codes, shorten links and access GitHub shortcuts. |
-| **Files & images** | Work with Explorer selections, copy paths, resize, convert or compress images, extract text with OCR and export to PDF. |
-| **Developer** | Format and validate JSON, encode or decode Base64, run explicitly approved terminal commands. |
-| **Calls** | Control microphone mute, speaker volume, call timers and supported call shortcuts. |
-| **Music** | View track information, control playback and adjust volume. |
-| **Desktop** | Pin applications, launch commands, view system metrics, use a clock, calendar and countdown timer. |
+| **Contextual actions** | Copy selected text, translate it in a browser, open links, generate QR codes, shorten URLs and access GitHub shortcuts. |
+| **Files and images** | Work with Explorer selections, copy paths, open files or folders, resize, convert or compress images, extract text with Windows OCR and export to PDF. |
+| **Developer tools** | Format and validate JSON, encode or decode Base64, and review terminal commands before execution. |
+| **Multi-monitor desktop** | Use mirrored, independent, follow-focus or hybrid panels with per-display profiles. |
+| **Everyday widgets** | Pin apps, control music and volume, mute the microphone, use call and countdown timers, check the clock, calendar and system metrics. |
+| **Clipboard history** | Optional local history for text, images, files and rich text, with retention settings and privacy exclusions. |
+| **Personalization** | Choose themes, screen edges, auto-hide or reserved desktop space, widget order, pins and keyboard shortcuts. |
+| **Extensibility** | Define custom actions, import declarative plugins and connect optional AI endpoints. |
 
-### Make it yours
-
-- **Multi-monitor support** — mirrored, independent, follow-focus and hybrid panel modes, with per-display profiles.
-- **Customizable toolbar** — themes, placement, reserved desktop space or auto-hide, widget order and keyboard shortcuts.
-- **Persistent widgets** — pin microphone, call timer, media, volume, countdown, metrics, desktop, clipboard or quick apps to individual display profiles; keep the contextual action rail focused.
-- **Clipboard history** — optional local history for text, images, files and rich text, with retention settings and privacy exclusions.
-- **Custom actions and plugins** — configurable rules, URL and command actions, HTTP integrations and external JSON-RPC plugins.
-- **Optional AI** — connect your own local or remote model endpoint for text and code assistance.
-
-### Privacy by design
-
-No account, subscription or bundled AI model is required. Clipboard history is optional, external AI requests require an explicit action, and commands are reviewed before execution. Imported plugins are disabled until enabled.
+Some actions depend on support from the foreground application, Windows capabilities or the configured external service. See the [user guide](docs/USER-GUIDE.md) for details.
 
 ## Getting started
 
-> **Preview:** Windows x64 portable builds and automated tests pass. Interactive acceptance on Windows 10 22H2 remains pending. No installer is provided.
+1. Run the downloaded portable executable.
+2. Open **Settings → Panel & displays** to choose a display mode, profile and placement.
+3. In **Widgets & pins**, select the controls you want to keep on the panel.
+4. Use **Actions** to choose contextual action families, and **Appearance** to adjust the visual style.
+5. Save your changes. Select text or a file, or copy a link, to try the available context actions.
 
-### Run the portable preview
+To update, quit the previous instance and download the newer executable. There is no automatic updater or installer in the current preview.
 
-1. Download the Windows x64 portable `.exe` from [GitHub Releases](https://github.com/lgg/opensill/releases).
-2. Make sure Microsoft Edge WebView2 Runtime is installed.
-3. Run the executable; no installation or account is required. The preview is unsigned. Verify its SHA-256 against the release notes before running it.
-4. Open **Settings → Panel & displays** to select a display mode and profile. Use **Widgets & pins** to choose persistent controls, **Actions** to select context-action families, and **Appearance** to opt into the compact context indicator. Save to apply changes.
+## Custom actions and plugins
 
-To update, quit the previous instance and download the newer portable executable. No automatic update or installer is provided.
+OpenSill supports custom rules for text, URLs, applications and file types. Actions can open URLs, copy content, launch reviewed commands or use explicitly configured HTTP integrations. The experimental JSON-RPC host can invoke trusted external executables after consent; it is not an OS sandbox.
 
-### Build from source
+Optional AI actions use a local or remote endpoint you configure yourself. No model is downloaded or required by default.
 
-**Prerequisites:** Git, Rust with the Windows MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK and WebView2 Runtime. Node.js is needed only for UI tests. See [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
+Read the [Plugin SDK](docs/PLUGIN-SDK.md) or explore the [example plugins](examples/plugins/).
+
+## Privacy and control
+
+- No account or subscription is required.
+- Local clipboard history is optional; capture and privacy exclusions are configurable.
+- External AI and browser translation requests require explicit user actions.
+- Commands and external plugin execution require review or consent; imported plugins are disabled until enabled.
+
+## Build from source
+
+OpenSill uses Rust, Tauri 2 and a static web UI.
+
+**Requirements:** Git, Rust with the Windows MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK and WebView2 Runtime. See [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/). Node.js is needed for UI tests, not for the frontend build.
 
 ```powershell
 git clone https://github.com/lgg/opensill.git
@@ -79,46 +89,18 @@ cd opensill
 cargo run --locked -p opensill-desktop
 ```
 
-To build the executable without launching the application:
+To build without launching:
 
 ```powershell
 cargo build --locked -p opensill-desktop
 ```
 
-The executable is available at `target/debug/opensill-desktop.exe`.
+The debug executable is at `target/debug/opensill-desktop.exe` with the default Cargo target directory. See [Contributing](CONTRIBUTING.md) for tests and development guidelines.
 
-<details>
-<summary>Development and tests</summary>
+## Documentation and feedback
 
-```powershell
-node tests/ui-contract.cjs
-cargo test --locked -p opensill-core
-cargo test --locked -p opensill-desktop
-```
-
-For the complete local Windows verification, run:
-
-```powershell
-powershell -NoProfile -File scripts/verify-windows.ps1 -Locked
-```
-
-OpenSill uses a Rust core, a Tauri 2 desktop host and a static web UI. No Node.js frontend build is required.
-
-</details>
-
-## Documentation
-
-| Guide | Description |
-| --- | --- |
-| [Architecture](docs/ARCHITECTURE.md) | Project structure and native integrations |
-| [Plugin SDK](docs/PLUGIN-SDK.md) | Create custom actions and external plugins |
-| [MVP](docs/MVP.md) | Supported scope and requirements |
-| [Roadmap](docs/ROADMAP.md) | Planned features, Windows 11, Linux and macOS |
-
-## Feedback
-
-Have an idea, found a bug or encountered an unsupported application? [Open an issue](https://github.com/lgg/opensill/issues/new). Please remove personal information and local paths from diagnostic logs before sharing them.
+[User guide](docs/USER-GUIDE.md) · [Documentation index](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Release notes](https://github.com/lgg/opensill/releases) · [Report a bug or suggest a feature](https://github.com/lgg/opensill/issues)
 
 ## License
 
-OpenSill's source code is publicly viewable. The intended license is non-commercial and source-available, but the final license text is not yet published. See [licensing policy](docs/LICENSING.md) for details.
+OpenSill's source is publicly viewable. Final licensing terms are pending; the intended model is source-available with non-commercial redistribution terms, not an OSI-approved open-source license. No additional permission to copy or redistribute the project is granted until a license is published. See [Licensing policy](docs/LICENSING.md).

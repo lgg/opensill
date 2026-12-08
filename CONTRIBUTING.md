@@ -2,6 +2,28 @@
 
 These engineering rules apply equally to humans and automated contributors. [AGENTS.md](AGENTS.md) makes them explicit for coding agents. See [architecture](docs/ARCHITECTURE.md), [MVP scope](docs/MVP.md) and [roadmap](docs/ROADMAP.md).
 
+## Getting involved
+
+Report bugs and propose features in [GitHub Issues](https://github.com/lgg/opensill/issues). Include reproducible steps, application and Windows versions, and relevant display configuration. Remove personal data, clipboard contents and local paths from diagnostics. For substantial changes, discuss the scope in an issue before submitting a focused pull request.
+
+## Development setup
+
+Follow the [source build instructions](README.md#build-from-source). Run the relevant local checks from the repository root:
+
+```powershell
+node tests/ui-contract.cjs
+cargo test --locked -p opensill-core
+cargo test --locked -p opensill-desktop
+```
+
+For the full local Windows verification, use:
+
+```powershell
+powershell -NoProfile -File scripts/verify-windows.ps1 -Locked
+```
+
+See the [documentation index](docs/README.md) for architectural context, SDK examples and acceptance records. Final licensing terms are pending; read the [licensing policy](docs/LICENSING.md) before copying or redistributing project code.
+
 ## Code quality and comments
 
 **Fix defects in code; never excuse them in comments.** A comment is not a validation, test, synchronization primitive, error handler or implementation.
@@ -44,6 +66,6 @@ Use the existing test commands and [Windows acceptance runbook](docs/WINDOWS-ACC
 
 Manual hardware acceptance is separate from automated verification; never mark it passed without evidence. Public README describes the product and how to use it, not development history.
 
-## Current quality gate
+## Project tracking
 
-[Issue #3 — post-MVP code quality hardening](https://github.com/lgg/opensill/issues/3) contains the audit findings, ordered remediation checklist and completion criteria. That gate is closed; subsequent confirmed defects and quality improvements are tracked in their own issues or pull requests. The existing MVP acceptance remains tracked in [#1](https://github.com/lgg/opensill/issues/1).
+Current acceptance and engineering work is tracked in [GitHub Issues](https://github.com/lgg/opensill/issues). Historical quality gates and evidence are retained in [Implementation status](docs/IMPLEMENTATION-STATUS.md).

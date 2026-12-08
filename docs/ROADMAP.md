@@ -1,16 +1,18 @@
 # Roadmap
 
-Tracked by [#2](https://github.com/lgg/opensill/issues/2); MVP checklist [#1](https://github.com/lgg/opensill/issues/1).
+[Back to OpenSill](../README.md)
 
-1. Foundation: licensing, independent Rust core, Tauri 2 shell, monitor and context architecture.
-2. Windows 10 MVP: all seven scenarios in MVP.md, custom actions, history and optional AI endpoints.
-   - **Quality gate before expansion:** [#3 — root-cause fixes, comment audit and refactoring](https://github.com/lgg/opensill/issues/3). Fix correctness/privacy/lifecycle findings first, then simplify architecture and improve readability; verify against [contribution rules](../CONTRIBUTING.md). Existing MVP hardware acceptance continues separately in #1.
-3. Windows 11 and stable Windows release: portable and installer, WinGet, GitHub Releases, accessibility, localization, profiling, update/rollback.
-4. Plugins: versioned SDK/manifest, repository registry, JSON-RPC processes, permission prompts, lifecycle/timeouts, registry signing, examples and docs. User scripts and import/export with explicit consent.
-5. Expanded functions: browser/website context, app-specific integrations, advanced media/call controls, file/image workflows, developer utilities (hash, UUID, timestamps, color, encoding), window management, notes, reminders, calendars, layouts, themes, automation rules, AI prompt templates. Adapt permissively licensed implementations only after verification.
-6. Linux (X11 and Wayland capability-specific) and macOS (AppKit, Accessibility, media and clipboard), platform parity matrix, packaging.
-7. Stability: profiling, security/permission audit, regressions, documentation, community feedback. No purchased domain needed.
+OpenSill is Windows-first. The long-term goal is a configurable, context-aware desktop toolbar with native integrations on each supported platform.
 
-Follow [repository engineering rules](../AGENTS.md) and [contribution rules](../CONTRIBUTING.md). No automated CI or runner use until explicitly approved. Test local where tools are available, report missing checks separately. No unchecked requirement becomes complete merely because its UI exists.
+| Area | Direction |
+| --- | --- |
+| Windows 10 | Portable preview available; complete real-device acceptance, multi-monitor and application interoperability testing. |
+| Windows 11 | Validate native behavior and accessibility; work toward stable distribution, an installer, WinGet and update/rollback support. |
+| Plugins | Expand the declarative SDK and experimental RPC host with version negotiation, permissions, lifecycle controls, registry and signing. |
+| Actions and widgets | Expand browser and app-specific context, developer utilities, image/file tools, media and calls, window management, notes, reminders, layouts and automation. |
+| Linux and macOS | Develop native platform adapters, capability-specific support (X11/Wayland and AppKit/Accessibility), packaging and a parity matrix. |
+| Quality and distribution | Profile performance, improve accessibility and localization, audit permissions and security, finalize licensing and collect community feedback. |
 
-Current gate (2026-12-08): the post-MVP source-quality gate #3 is closed. [v0.2.2 portable preview](https://github.com/lgg/opensill/releases/tag/v0.2.2) passed locked Windows workspace tests, build and publication in [run 48037435364](https://github.com/lgg/opensill/actions/runs/48037435364). [PR #5](https://github.com/lgg/opensill/pull/5) merged after [successful native verification](https://github.com/lgg/opensill/actions/runs/48039656307); its subsequent dock refinements are integrated but not included in that release. Interactive acceptance remains in #1. Later roadmap phases are not complete. Use [the Windows runbook](WINDOWS-ACCEPTANCE.md).
+The [Windows portable preview](https://github.com/lgg/opensill/releases) is available now. Automated verification and source implementation do not substitute for interactive hardware acceptance. Later roadmap items are not promises of release dates or current capabilities.
+
+Follow [issue #1](https://github.com/lgg/opensill/issues/1) for Windows acceptance and [issue #2](https://github.com/lgg/opensill/issues/2) for the broader roadmap. Technical checkpoints and previous quality gates are recorded in [Implementation status](IMPLEMENTATION-STATUS.md) and [Windows acceptance](WINDOWS-ACCEPTANCE.md).
