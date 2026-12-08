@@ -70,11 +70,40 @@ async function run(work) {
   busy = true;const epoch=++interactionEpoch;actionStatus("");
   try { await work(); } catch (e) { if(liveInteraction(epoch))actionStatus(String(e)); } finally { busy = false; }
 }
-let group="widgets",renderGeneration=0;
-function clearContext(){snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
+let group="widgets",renderGeneration=0,expandedActions=false,toolsOpen=false;
+const PRIMARY_LIMIT=5;
+// Rank only actions already authorized by the native context.
+function rankedActions(items,context){
+ const kind=context.kind,hasFiles=Array.isArray(context.files)&&context.files.length>0;
+ const order=hasFiles||kind==="path"?["explorer","clipboard_files","open_document","open_folder","reveal","copy_paths","images","terminal_here"]:context.image_available?["clipboard_image","save_image","images","copy"]:kind==="url"?["open_link","copy","shorten","qr","git_hub"]:kind==="json"?["transform:json","transform:json_validate","copy","ai","translate"]:kind==="text"?["copy","translate","transform:trim","transform:single_line","ai"]:["explorer","clipboard_files","clipboard_image","save_image"];
+ const rank=a=>{const specific=order.indexOf(a.id+":"+a.value),general=order.indexOf(a.id);return specific>=0?specific:general>=0?general:order.length+1;};
+ const sorted=items.slice().sort((a,b)=>rank(a)-rank(b));
+ const first=[],rest=[],seen=new Set();
+ for(const a of sorted){const family=a.id==="transform"?a.id+":"+a.value:a.id;if(seen.has(family))rest.push(a);else{seen.add(family);first.push(a);}}
+ return first.concat(rest);
+}
+function disclose(){
+ const actions=[...$("actions").children],count=actions.length;
+ for(let i=0;i<count;i++){actions[i].hidden=!expandedActions&&i>=PRIMARY_LIMIT;actions[i].dataset.primary=String(i===0);}
+ $("actions").hidden=toolsOpen;
+ $("widgets").hidden=!toolsOpen;
+ $("controls").hidden=!toolsOpen;
+ $("empty").hidden=toolsOpen||count>0||suspended;
+ $("more").hidden=toolsOpen||count<=PRIMARY_LIMIT||suspended;
+ $("more").textContent=expandedActions?"Less":"More"+(count>PRIMARY_LIMIT?" · "+(count-PRIMARY_LIMIT):"");
+ $("more").setAttribute("aria-expanded",String(expandedActions));
+ $("tools").textContent=toolsOpen?"Actions":"Tools";
+ $("tools").setAttribute("aria-expanded",String(toolsOpen));
+ $("tools").disabled=suspended;
+}
+function resetDisclosure(){expandedActions=false;toolsOpen=profile.context_first===false;}
+$("more").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;expandedActions=!expandedActions;disclose();});
+$("tools").addEventListener("click",()=>{if(suspended||document.hidden||busy)return;toolsOpen=!toolsOpen;disclose();});
+document.addEventListener("keydown",event=>{if(event.key==="Escape"&&(expandedActions||toolsOpen)){expandedActions=false;toolsOpen=false;disclose();$("tools").focus();}});
+function clearContext(){resetDisclosure();snapshot={preview:null,kind:"empty",status:"refreshing"};customActions=[];builtinActions=[];targetToken=null;callControl=null;activeApp="";signature="";statusKey="";}
 function button(name, fn, identity=name) {
   const b = document.createElement("button");
-  b.textContent = name;b.dataset.actionKey=group+":"+identity;
+  b.textContent = name;b.title=name;b.type="button";b.dataset.actionKey=group+":"+identity;
   const expected=group==="actions"?signature:null,generation=renderGeneration;
   b.addEventListener("click", () => run(async()=>{
     if(generation!==renderGeneration||suspended||document.hidden)throw Error("Panel is not interactive; reveal it and retry");
@@ -135,7 +164,7 @@ function render() {
   preview.hidden=!profile.show_context||!profile.show_preview||!detail;preview.textContent=preview.hidden?"":detail;
   const prior=document.activeElement;const focusKey=prior?.dataset?.actionKey;const strip=document.querySelector(".action-strip");const offset=strip?.scrollLeft||0;const top=document.querySelector(".top"),main=document.querySelector("main");const topOffset=top?.scrollLeft||0,vertical=main?.scrollTop||0;
   $("actions").replaceChildren();$("widgets").replaceChildren();group="widgets";
-  if(suspended)return;
+  if(suspended){disclose();return;}
   const widgets={
     desktop:()=>{if(profile.show_desktop!==false)button("Desktop",()=>invoke("show_desktop"));if(profile.show_quick_apps)for(const item of quickApps)button(item.name,()=>invoke("quick_launch",{id:item.id,expectedPin:item.review_token}),"pin:"+item.id);},
     custom:()=>button("Custom actions",()=>invoke("show_actions")),
@@ -158,13 +187,16 @@ function render() {
   };
   for(const key of profile.widget_order||["desktop","custom","files","call","clipboard","media","metrics","countdown"])widgets[key]?.();
   group="actions";
-  if (!profile.show_context) {restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
+  if (!profile.show_context) {disclose();restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);return;}
   const expectedSequence=snapshot.sequence??null,sourceAtRender=snapshot.source,expectedContext=signature;
   const outputVersion=baseline=>baseline&&Number.isInteger(baseline.sequence)&&baseline.sequence>0&&typeof baseline.owner==="string"&&(sourceAtRender!=="clipboard"||baseline.sequence===expectedSequence)?baseline:null;
-  for(const a of customActions){button(a.name,baseline=>actionReceipt(()=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)})),a.key);}
-  for(const a of builtinActions){
+  const customButton=a=>button(a.name,baseline=>actionReceipt(()=>invoke("run_action",{key:a.key,expectedContext,expectedVersion:outputVersion(baseline)})),a.key);
+  for(const a of customActions.slice(0,1))customButton(a);
+  for(const a of rankedActions(builtinActions,snapshot)){
     button(a.label,baseline=>actionReceipt(()=>invoke("run_builtin",{id:a.id,value:a.value,expectedContext,expectedVersion:outputVersion(baseline)})),a.id+":"+a.value);
   }
+  for(const a of customActions.slice(1))customButton(a);
+  disclose();
   restoreFocus(focusKey,strip,offset,top,topOffset,main,vertical);
 }
 function metricLabel(m){const gib=n=>(n/1073741824).toFixed(1);return "CPU "+m.cpu.toFixed(0)+"% · RAM "+gib(m.memory_used)+"/"+gib(m.memory_total)+" GiB";}
@@ -175,10 +207,10 @@ function updateWidgets(){
   if(n.dataset.widget==="countdown"&&countdown)n.textContent=countdownLabel(countdown);
  }
 }
-function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button)button.focus({preventScroll:true});}}
+function restoreFocus(key,strip,offset,top,topOffset,main,vertical){if(strip)strip.scrollLeft=offset;if(top)top.scrollLeft=topOffset;if(main)main.scrollTop=vertical;if(key){const button=[...document.querySelectorAll("[data-action-key]")].find(b=>b.dataset.actionKey===key);if(button&&!button.hidden&&!(toolsOpen&&key.startsWith("actions:"))&&!(!toolsOpen&&key.startsWith("widgets:")))button.focus({preventScroll:true});}}
 function applyProfile(p){
   const key=JSON.stringify(p);if(key===configKey)return false;
-  configKey=key;profile=p;document.body.dataset.theme=p.theme;
+  const previous=profile.context_first;configKey=key;profile=p;if(previous!==p.context_first)resetDisclosure();document.body.dataset.theme=p.theme;
   document.body.dataset.accent=p.accent||"blue";document.body.dataset.density=p.density||"comfortable";
   document.body.dataset.surface=p.surface||"glass";document.body.dataset.edge=p.edge;
   document.body.dataset.contextFirst=String(p.context_first!==false);
@@ -201,7 +233,7 @@ async function poll(){
     let redraw=!ready||suspended;suspended=false;ready=true;redraw=applyProfile(data.profile)||redraw;
     for(const id of ["capture","selection","source","refresh","settings","quit"])$(id).disabled=false;
      if(data.context){
-      const ctx=data.context;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
+      const ctx=data.context;if(signature!==data.context_stamp)expandedActions=false;signature=data.context_stamp;snapshot=ctx.snapshot;activeApp=ctx.executable;
       targetToken=ctx.target_token;customActions=ctx.actions;builtinActions=ctx.builtins;callControl=ctx.call_control;quickApps=ctx.quick_apps||[];
       redraw=true;
     }

@@ -1,0 +1,5 @@
+# OpenSill glass-inspired design
+
+References: [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials), [frontend-design](https://github.com/anthropics/skills/tree/main/skills/frontend-design), [Flow Launcher](https://www.flowlauncher.com/), [YASB](https://github.com/amnweb/yasb), [Zebar](https://github.com/glzr-io/zebar), [Windows AppBar](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars).
+
+Five ranked native-approved actions by default, More for secondary actions, Tools for widgets and controls. Horizontal panel has bounded rows and no vertical scrolling; horizontal overflow has a subtle thumb. Vertical dock scrolls only when necessary. Fresh profiles reserve work area; saved explicit overlay/auto-hide preferences remain. Glass-inspired CSS is not Apple Liquid Glass or guaranteed OS compositor blur. Verify actual Windows WebView2 layout at 64/92/320 logical pixels, mixed DPI, all edges, light/dark, keyboard navigation, context changes and reserved work area. No new external dependencies.

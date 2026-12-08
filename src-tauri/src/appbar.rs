@@ -1,5 +1,5 @@
 //! Optional native shell reservation. All operations run on the window UI thread.
-//! The default overlay mode does not register any AppBar.
+//! Docked profiles reserve desktop space; explicitly selected overlay profiles do not.
 use opensill_core::{settings::Edge, Rect};
 #[cfg(windows)]
 mod native {

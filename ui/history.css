@@ -2,10 +2,10 @@
 *{box-sizing:border-box}
 :root{
  color-scheme:dark;
- --bg:#172131;--surface:#202d40;--field:#26364b;--hover:#364b65;
- --line:#465970;--ink:#edf3fb;--muted:#b9c9dc;--accent:#8cc9ff;
+ --bg:#141a25;--surface:#1d2635;--field:#222e40;--hover:#304159;
+ --line:#3a495e;--ink:#f2f5fc;--muted:#aab7ca;--accent:#a9d8ff;
  --active:#2469a6;--active-ink:#fff;
- font:14px/1.5 system-ui,"Segoe UI",sans-serif;
+ font:14px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
 }
 @media (prefers-color-scheme:light){
  :root{color-scheme:light;--bg:#edf3fa;--surface:#fff;--field:#f4f8fc;--hover:#e1ecf7;
@@ -15,7 +15,7 @@ body{color:var(--ink);background:var(--bg);margin:0;padding:16px;overflow-wrap:a
 h1{font-size:21px;line-height:1.25;font-weight:650;margin:0 0 12px}
 h2{font-size:16px;line-height:1.3;margin:20px 0 8px;font-weight:650}
 p{color:var(--muted);margin:8px 0;line-height:1.5}
-button,input,textarea,select{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:100%}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:10px;padding:8px 10px;max-width:100%}
 button{cursor:pointer;min-height:34px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
 button:not(:disabled):hover{background:var(--hover);border-color:var(--accent)}
 button:not(:disabled):active{transform:translateY(1px)}
@@ -84,3 +84,6 @@ details[open]{padding-bottom:10px}
 
 #job-progress{display:block;width:100%;height:12px;accent-color:var(--active)}
 #job-progress-label:empty{display:none}
+
+body{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+::-webkit-scrollbar{width:7px;height:7px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--line);border-radius:12px;border:1px solid transparent;background-clip:padding-box}

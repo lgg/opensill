@@ -121,6 +121,7 @@ pub struct Profile {
     pub widget_order: Vec<Widget>,
     pub prefer_selection: bool,
     pub autohide: bool,
+    #[serde(default)]
     pub reserve_space: bool,
     pub show_media: bool,
     pub show_clipboard: bool,
@@ -149,7 +150,7 @@ impl Default for Profile {
             widget_order: DEFAULT_WIDGETS.to_vec(),
             prefer_selection: true,
             autohide: false,
-            reserve_space: false,
+            reserve_space: true,
             show_media: true,
             show_clipboard: true,
             show_context: true,
@@ -781,6 +782,14 @@ mod widget_migration_tests {
         )
         .unwrap();
         assert!(settings.validate().is_err());
+    }
+    #[test]
+    fn fresh_profiles_reserve_space_and_legacy_overlay_is_preserved() {
+        assert!(Profile::default().reserve_space);
+        let overlay: Profile = serde_json::from_str(r#"{"reserve_space":false}"#).unwrap();
+        assert!(!overlay.reserve_space);
+        let hidden: Profile = serde_json::from_str(r#"{"autohide":true}"#).unwrap();
+        assert!(hidden.autohide && !hidden.reserve_space);
     }
     #[test]
     fn missing_order_uses_all_defaults() {
