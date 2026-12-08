@@ -161,7 +161,13 @@ async function mockDomSelfTest(){
  document.addEventListener("visibilitychange",()=>seen.push("hide1"));
  document.addEventListener("visibilitychange",()=>seen.push("hide2"));
  document.events.visibilitychange();ensure(seen.slice(-2).join(",")==="hide1,hide2","mock replaced document listener");
- return 3;
+ const fixture=mockDom('<form id="form"><input id="field" value="default"><textarea id="notes">original</textarea><select id="choice"><option value="a">A</option><option value="b" selected>B</option></select><input id="flag" type="checkbox" checked></form><input id="outside" value="outside">').nodes;
+ fixture.get("field").value="changed";fixture.get("notes").value="changed";fixture.get("choice").value="a";fixture.get("flag").checked=false;fixture.get("outside").value="untouched";
+ fixture.get("form").reset();
+ ensure(fixture.get("field").value==="default"&&fixture.get("notes").value==="original","mock reset lost form text defaults");
+ ensure(fixture.get("choice").value==="b"&&fixture.get("flag").checked,"mock reset lost selection or checkbox default");
+ ensure(fixture.get("outside").value==="untouched","mock reset changed a control outside the form");
+ return 6;
 }
 function mockDom(html){
  const nodes=new Map();
@@ -174,11 +180,31 @@ function mockDom(html){
    addEventListener(name,fn){registerListener(this,name,fn);}
    setAttribute(){}
    removeAttribute(name){delete this[name];}
-   reset(){}
+   reset(){ensure(this.tagName==="form","reset called on non-form element");for(const control of this.controls){control.value=control.defaultValue;control.checked=control.defaultChecked;}}
    focus(){document.activeElement=this;}
    async click(){if(!this.disabled&&this.events.click)await this.events.click();}
  }
- for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],new Element("id"));
+ const attr=(source,name)=>source.match(new RegExp("(?:^|\\s)"+name+'="([^"]*)"'))?.[1];
+ for(const match of html.matchAll(/<([a-z][\w-]*)\b([^>]*\bid="[^"]+"[^>]*)>/gi))nodes.set(attr(match[2],"id"),new Element(match[1].toLowerCase()));
+ // Model static form defaults from the fixture, not from the application under test.
+ for(const match of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)){
+  const form=nodes.get(attr(match[1],"id"));if(!form)continue;
+  form.controls=[];
+  for(const field of match[2].matchAll(/<input\b([^>]*)>|<(textarea|select)\b([^>]*)>([\s\S]*?)<\/\2>/gi)){
+   const tag=field[2]||"input",attrs=field[1]??field[3],control=nodes.get(attr(attrs,"id"));
+   if(!control)continue;
+   let value=attr(attrs,"value")??"";
+   if(tag==="textarea")value=field[4];
+   if(tag==="select"){
+    const options=[...field[4].matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)];
+    const selected=options.find(option=>/(?:^|\s)selected(?:\s|=|$)/.test(option[1]))??options[0];
+    value=selected?(attr(selected[1],"value")??selected[2]):"";
+   }
+   control.defaultValue=control.value=value;
+   control.defaultChecked=control.checked=/(?:^|\s)checked(?:\s|=|$)/.test(attrs);
+   form.controls.push(control);
+  }
+ }
  const strip=new Element("div");
  document={body:new Element("body"),hidden:false,activeElement:null,events:{},addEventListener(name,fn){registerListener(this,name,fn);},getElementById:id=>nodes.get(id),createElement:t=>new Element(t),querySelector:()=>strip,querySelectorAll:()=>[...nodes.values()].flatMap(n=>n.children).filter(n=>n.dataset.actionKey)};
  return {document,nodes};
@@ -331,8 +357,7 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("action draft"),"saving silently ignored an unapplied rule edit");
  await nodes.get("cancel-edit").click();
- // The mock form reset does not clear individual fields; simulate the browser reset.
- nodes.get("name").value="";nodes.get("template").value="";
+ ensure(nodes.get("name").value===""&&nodes.get("template").value===""&&nodes.get("trigger").value==="always"&&nodes.get("action").value==="url","cancel edit did not restore form defaults");
  await nodes.get("import").click();await settle();await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===2&&nodes.get("status").textContent.includes("pending manifest"),"saving silently ignored pending manifest");
  await nodes.get("cancel-import").click();await nodes.get("save").click();await settle();
@@ -341,7 +366,8 @@ async function actionSmoke(page){
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===3&&nodes.get("status").textContent.includes("action draft"),"new draft silently ignored");
  ensure(nodes.get("cancel-edit").textContent==="Clear draft","new draft has no clear button");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";
+ await nodes.get("cancel-edit").click();
+ ensure(nodes.get("name").value==="","clear draft did not reset the name");
  await nodes.get("save").click();await settle();
  ensure(calls.filter(c=>c.cmd==="save_extensions").length===4,"new draft could not be cleared");
  failReload=true;await nodes.get("reload-extensions").click();await settle();
@@ -400,13 +426,13 @@ async function actionSmoke(page){
  ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","late import restored stale review after visibility change");
  await nodes.get("import").click();await settle();ensure(!nodes.get("accept-import").hidden,"import did not recover after visibility change");
  document.hidden=true;document.events.visibilitychange();document.hidden=false;document.events.visibilitychange();ensure(nodes.get("accept-import").hidden&&nodes.get("preview").textContent==="","hidden editor retained pending manifest approval");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ await nodes.get("cancel-edit").click();ensure(nodes.get("name").value===""&&nodes.get("template").value==="","cancel did not clear action draft");
  const originalCount=nodes.get("rules").children.length,firstRow=nodes.get("rules").children[0],firstLabel=firstRow.children[0].textContent;
  await firstRow.children.find(b=>b.textContent==="Duplicate").click();await settle();
  ensure(nodes.get("rules").children.length===originalCount+1&&nodes.get("rules").children[1].children[0].textContent===firstLabel+" (disabled)","duplicated rule was not inserted disabled");
  holdPreview=false;const duplicate=nodes.get("rules").children[1];await duplicate.children.find(b=>b.textContent==="Edit").click();await nodes.get("test-rule").click();await settle();
  ensure(calls.filter(c=>c.cmd==="preview_custom_rule").at(-1).args.rule.enabled===true&&nodes.get("sample-result").textContent.includes("Testing disabled draft"),"disabled duplicate could not be tested safely");
- await nodes.get("cancel-edit").click();nodes.get("name").value="";nodes.get("template").value="";
+ await nodes.get("cancel-edit").click();ensure(nodes.get("name").value===""&&nodes.get("template").value==="","cancel did not clear action draft");
  ensure(nodes.get("rules").children[1].children[0].textContent.endsWith("(disabled)"),"preview activated disabled rule");
  await nodes.get("rules").children[1].children.find(b=>b.textContent==="Up").click();await settle();
  ensure(nodes.get("rules").children[0].children[0].textContent.endsWith("(disabled)"),"rule reorder did not change panel order");
