@@ -20,7 +20,10 @@ jobs:
           (inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality'))) ||
       (github.event_name == 'push' && inputs.mode == 'verify' &&
         github.ref == 'refs/heads/refactor/post-mvp-quality' &&
-        startsWith(github.event.head_commit.message, 'ci: request Windows verification'))
+        startsWith(github.event.head_commit.message, 'ci: request Windows verification')) ||
+      (github.event_name == 'push' && inputs.mode == 'publish' &&
+        github.ref == 'refs/heads/master' && inputs.release_confirmed &&
+        github.event.head_commit.message == 'release: publish portable v0.1.1')
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 120
     defaults:
@@ -33,6 +36,8 @@ jobs:
           OPEN_SILL_RELEASE_CONFIRMED: ${{ inputs.release_confirmed }}
           OPEN_SILL_REQUESTED_VERIFY: >-
             ${{ github.event_name == 'push' && inputs.mode == 'verify' && github.ref == 'refs/heads/refactor/post-mvp-quality' && startsWith(github.event.head_commit.message, 'ci: request Windows verification') }}
+          OPEN_SILL_REQUESTED_RELEASE: >-
+            ${{ github.event_name == 'push' && inputs.mode == 'publish' && github.ref == 'refs/heads/master' && inputs.release_confirmed && github.event.head_commit.message == 'release: publish portable v0.1.1' }}
           GH_TOKEN: ${{ inputs.mode == 'publish' && secrets.GITHUB_TOKEN || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -48,11 +53,14 @@ jobs:
             $requestedVerification = $env:GITHUB_EVENT_NAME -eq 'push' -and
               $mode -eq 'verify' -and $env:GITHUB_REF -eq 'refs/heads/refactor/post-mvp-quality' -and
               $env:OPEN_SILL_REQUESTED_VERIFY -eq 'true'
-            if ($env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or -not ($dispatch -or $requestedVerification)) {
+            $requestedRelease = $env:GITHUB_EVENT_NAME -eq 'push' -and
+              $mode -eq 'publish' -and $env:GITHUB_REF -eq 'refs/heads/master' -and
+              $env:OPEN_SILL_REQUESTED_RELEASE -eq 'true'
+            if ($env:GITHUB_REPOSITORY -ne 'lgg/opensill' -or -not ($dispatch -or $requestedVerification -or $requestedRelease)) {
               throw 'Explicit verification or release request required.'
             }
             if ($mode -eq 'publish') {
-              if (-not $dispatch -or $env:GITHUB_REF -ne 'refs/heads/master' -or -not $releaseToken -or $env:OPEN_SILL_RELEASE_CONFIRMED -ne 'true') {
+              if (-not ($dispatch -or $requestedRelease) -or $env:GITHUB_REF -ne 'refs/heads/master' -or -not $releaseToken -or $env:OPEN_SILL_RELEASE_CONFIRMED -ne 'true') {
                 throw 'Explicit master release authorization required.'
               }
             } elseif ($mode -ne 'verify') {

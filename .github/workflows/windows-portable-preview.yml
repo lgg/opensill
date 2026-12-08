@@ -1,5 +1,8 @@
-name: Windows portable preview — v0.1.0
+name: Windows portable preview — v0.1.1
 on:
+  push:
+    branches: [master]
+    paths: ['.github/windows-portable-release-request.txt']
   workflow_dispatch:
     inputs:
       confirm_publish:
@@ -11,7 +14,10 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/master' && inputs.confirm_publish
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.confirm_publish) ||
+       (github.event_name == 'push' && github.event.head_commit.message == 'release: publish portable v0.1.1'))
     uses: ./.github/workflows/windows-build.yml
     with:
       mode: publish
